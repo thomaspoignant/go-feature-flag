@@ -56,11 +56,11 @@ GO Feature Flag is used by teams at:
 <p align="center">
   <img src="website/static/img/using-it/alternativepayment.png" width="130" alt="Alternative Payments" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/mecena.png" width="110" alt="Mecena" align="middle" />
+  <img src="website/static/img/using-it/solaris.png" width="140" alt="Solaris" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/helloworldcs.png" width="100" alt="HelloWorld CS" align="middle" />
+  <img src="website/static/img/using-it/kargo.png" width="80" alt="Kargo" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/stacklok.png" width="110" alt="Stacklok" align="middle" />
+  <img src="website/static/img/using-it/datagalaxy.png" width="150" alt="DataGalaxy" align="middle" />
 </p>
 
 See the full [adopters list](./ADOPTERS.md), or add your organization.
