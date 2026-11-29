@@ -15,47 +15,35 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 )
 
-func TestNikunjyEvaluatorCache_Validate(t *testing.T) {
+func TestNikunjyEvaluatorCache_CachesOnlyEvaluatedQueries(t *testing.T) {
+	const (
+		evaluated     = `key eq "evaluated"`
+		validatedOnly = `key eq "validated-only"`
+	)
+	queries := []string{evaluated, validatedOnly}
 	tests := []struct {
 		name       string
-		query      string
-		wantErr    assert.ErrorAssertionFunc
-		wantCached bool
+		evaluate   []string
+		wantCached []string
 	}{
 		{
-			name:       "valid query is cached for evaluation",
-			query:      `key eq "validated"`,
-			wantErr:    assert.NoError,
-			wantCached: true,
+			name: "validating a flag caches no evaluator",
 		},
 		{
-			name:    "query that does not parse fails every validation",
-			query:   `invalid query syntax`,
-			wantErr: assert.Error,
-		},
-		{
-			name:       "query that parses but fails on an empty context fails every validation",
-			query:      `key co 1`,
-			wantErr:    assert.Error,
-			wantCached: true,
+			name:       "evaluation caches the evaluated query only",
+			evaluate:   []string{evaluated},
+			wantCached: []string{evaluated},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := newNikunjyEvaluatorCache()
+			c := useFreshNikunjyEvaluators(t)
+			f := newFlagWithQueries(queries...)
+			require.NoError(t, f.IsValid())
+			evaluateQueries(t, tt.evaluate...)
 
-			tt.wantErr(t, c.validate(tt.query))
-			cached, ok := c.entries.Load(tt.query)
-			require.Equal(t, tt.wantCached, ok, "is the query cached after validation")
-
-			runtime.GC()
-			runtime.GC()
-			tt.wantErr(t, c.validate(tt.query), "validating a query again must give the same result")
-			if tt.wantCached {
-				ev, err := c.get(tt.query)
-				require.NoError(t, err)
-				assert.Same(t, cached, ev, "evaluation after a GC must reuse the evaluator parsed by validation")
-			}
+			assert.Equal(t, tt.wantCached, cachedQueries(c, queries))
+			runtime.KeepAlive(f)
 		})
 	}
 }
@@ -168,6 +156,16 @@ func haveRefs(c *nikunjyEvaluatorCache, queries []string, n int) bool {
 	return true
 }
 
+// evaluateQueries runs each query through the rule evaluation path, which caches the
+// evaluator of a nikunjy query.
+func evaluateQueries(tb testing.TB, queries ...string) {
+	tb.Cleanup(compiledQueryCache.Clear)
+	queryCtx := &queryContext{ctx: ffcontext.NewEvaluationContext("user-1")}
+	for _, query := range queries {
+		evaluateRule(getCompiledQuery(query), queryCtx)
+	}
+}
+
 // cachedQueries returns the queries that have a cache entry, in their order.
 func cachedQueries(c *nikunjyEvaluatorCache, queries []string) []string {
 	var cached []string
@@ -229,6 +227,7 @@ func TestNikunjyEvaluatorCache_Eviction(t *testing.T) {
 			newFlag := newFlagWithQueries(tt.newQueries...)
 			require.NoError(t, newFlag.IsValid())
 			require.Equal(t, tt.wantRefs, refCounts(c, queries), "references once both rule lists are validated")
+			evaluateQueries(t, queries...)
 
 			runtime.KeepAlive(oldFlag)
 			gcUntil(t, func() bool { return haveRefs(c, tt.newQueries, 1) },

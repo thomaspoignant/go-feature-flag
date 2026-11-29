@@ -1,18 +1,19 @@
 package flag
 
 import (
-	"fmt"
 	"runtime"
 	"sync"
 
 	"github.com/nikunjy/rules/parser"
 )
 
-// nikunjyEvaluatorCache keeps one parsed *parser.Evaluator per query string. Parsing the
-// query via ANTLR is the dominant cost of a nikunjy rule evaluation. An evaluator compiles
-// its rule on the first Process and is then safe for concurrent use, so one evaluator per
-// query serves every evaluation, and the garbage collector never drops it while the query
-// is cached.
+// nikunjyEvaluatorCache keeps one parsed *parser.Evaluator per evaluated query string.
+// Parsing the query via ANTLR is the dominant cost of a nikunjy rule evaluation. An
+// evaluator compiles its rule on the first Process and is then safe for concurrent use, so
+// one evaluator per query serves every evaluation, and the garbage collector never drops it
+// while the query is cached. Only evaluation stores evaluators: validation parses and
+// discards (see validateNikunjyQuery), because every configuration load validates every
+// rule, and most queries of a configuration are never evaluated by a given process.
 //
 // An entry is evicted once no validated rule list contains its query. refs counts those
 // rule lists per query: the cache is shared by every client of the process (e.g. every
@@ -40,19 +41,6 @@ func (c *nikunjyEvaluatorCache) get(query string) (*parser.Evaluator, error) {
 	}
 	actual, _ := c.entries.LoadOrStore(query, ev)
 	return actual.(*parser.Evaluator), nil
-}
-
-// validate parses the query through the cache and evaluates it on an empty context. That
-// first Process also compiles the rule, so its first evaluation does not pay for it.
-func (c *nikunjyEvaluatorCache) validate(query string) error {
-	ev, err := c.get(query)
-	if err != nil {
-		return fmt.Errorf("invalid query: %w", err)
-	}
-	if _, err := ev.Process(map[string]interface{}{}); err != nil {
-		return fmt.Errorf("invalid query: %w", err)
-	}
-	return nil
 }
 
 // retain keeps the entries of the nikunjy queries in rules until rules is garbage
