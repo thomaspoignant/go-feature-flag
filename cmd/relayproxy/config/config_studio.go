@@ -27,6 +27,20 @@ type Studio struct {
 
 	// CacheFile (optional) keeps the last valid document, it is used when the URL is unreachable.
 	CacheFile string `mapstructure:"cacheFile" koanf:"cachefile"`
+
+	// DisableNotifiers (optional) ignores the notifiers Studio sends, default: false.
+	DisableNotifiers bool `mapstructure:"disableNotifiers" koanf:"disablenotifiers"`
+}
+
+// withoutNotifiers returns a copy of the flagSets without their notifiers.
+func withoutNotifiers(flagSets []FlagSet) []FlagSet {
+	out := make([]FlagSet, len(flagSets))
+	copy(out, flagSets)
+	for i := range out {
+		out[i].Notifiers = nil
+		out[i].FixNotifiers = nil
+	}
+	return out
 }
 
 // parser returns the parser matching the extension of the URL path.

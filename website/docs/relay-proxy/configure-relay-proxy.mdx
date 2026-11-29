@@ -486,14 +486,18 @@ studio:
       - "Bearer my-token"
   pollingInterval: 60000
   cacheFile: /goff/studio-cache.yaml
+  disableNotifiers: false
 ```
 
 **Runtime updates**: the URL is polled every [`studio.pollingInterval`](#studiopollinginterval) milliseconds.
 When the `flagSets` change, they are applied the same way as a change of the [`flagSets`](#flagsets) in the configuration file.
 A document with invalid `flagSets` is rejected, an error is logged and the relay proxy keeps the previous flag sets.
 
+**Several relay proxies**: every relay proxy that loads the same Studio sends the notifications of the flag sets.
+Set [`studio.disableNotifiers`](#studiodisablenotifiers) to `true` on all of them but one to send each notification once.
+
 :::warning
-Changes to the `studio` configuration itself (`url`, `headers`, `pollingInterval`, `cacheFile`) require restarting the relay proxy.
+Changes to the `studio` configuration itself (`url`, `headers`, `pollingInterval`, `cacheFile`, `disableNotifiers`) require restarting the relay proxy.
 :::
 
 ### `envVariablePrefix`
@@ -906,6 +910,16 @@ When [`studio.url`](#studiourl) is unreachable, the flag sets are loaded from th
 - default: **none** _(no cache)_
 - mandatory: <NotMandatory />
 - example: `/goff/studio-cache.yaml`
+
+#### `studio.disableNotifiers`
+
+Ignores the `notifiers` that Studio sends with the flag sets, so this relay proxy does not send any notification.
+Use it when several relay proxies load the same Studio and you want each change to be notified once.
+
+- option name: `disableNotifiers`
+- type: **boolean**
+- default: **false**
+- mandatory: <NotMandatory />
 
 ### type `swagger`
 
