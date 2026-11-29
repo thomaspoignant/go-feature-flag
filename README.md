@@ -56,11 +56,11 @@ GO Feature Flag is used by teams at:
 <p align="center">
   <img src="website/static/img/using-it/alternativepayment.png" width="130" alt="Alternative Payments" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/mecena.png" width="110" alt="Mecena" align="middle" />
+  <img src="website/static/img/using-it/solaris.png" width="140" alt="Solaris" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/helloworldcs.png" width="100" alt="HelloWorld CS" align="middle" />
+  <img src="website/static/img/using-it/kargo.png" width="80" alt="Kargo" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/stacklok.png" width="110" alt="Stacklok" align="middle" />
+  <img src="website/static/img/using-it/datagalaxy.png" width="150" alt="DataGalaxy" align="middle" />
 </p>
 
 See the full [adopters list](./ADOPTERS.md), or add your organization.
@@ -687,7 +687,7 @@ Thanks so much to our contributors.
 [Become a sponsor](https://github.com/sponsors/thomaspoignant) and show your support to GO Feature Flag.
 
 These are our really cool sponsors!  
-<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><!-- sponsors -->
+<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><a href="https://github.com/andresmonc"><img src="https:&#x2F;&#x2F;github.com&#x2F;andresmonc.png" width="60px" alt="User avatar: Jaime Moncayo" /></a><!-- sponsors -->
 
 ## Adopters
 
