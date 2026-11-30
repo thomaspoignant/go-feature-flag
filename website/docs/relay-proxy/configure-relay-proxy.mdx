@@ -492,6 +492,11 @@ studio:
 When the `flagSets` change, they are applied the same way as a change of the [`flagSets`](#flagsets) in the configuration file.
 A document with invalid `flagSets` is rejected, an error is logged and the relay proxy keeps the previous flag sets.
 
+An empty `flagSets` list is valid: Studio sends one once no flag set has an API key (its last key revoked or its last flag set removed).
+The relay proxy then stops every flag set and refuses every evaluation request, since an API key is always required in Studio mode, until Studio sends flag sets again.
+A relay proxy can also start this way, for a company that has no flag set yet.
+A document without a `flagSets` key is rejected, so an answer that isn't Studio's can't remove the flag sets, and the relay proxy refuses to start if it can't load the flag sets from Studio or from its `cacheFile`.
+
 :::warning
 Changes to the `studio` configuration itself (`url`, `headers`, `pollingInterval`, `cacheFile`) require restarting the relay proxy.
 :::

@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
@@ -2206,4 +2208,76 @@ type countingWSConn struct{ writes atomic.Int32 }
 func (c *countingWSConn) WriteJSON(_ any) error {
 	c.writes.Add(1)
 	return nil
+}
+
+// Studio sends an empty flagSets list once a company has no flagset with an API key (its last key
+// revoked or its last flagset removed). The relay proxy must then serve nothing and keep requiring
+// an API key, and pick flagsets up again, without a restart.
+func TestFlagsetManager_StudioEmptyFlagSets(t *testing.T) {
+	flags, err := filepath.Abs("../testdata/goff/configuration_flags.yaml")
+	require.NoError(t, err)
+	teamA := `flagSets:
+  - name: team-a
+    apiKeys:
+      - key-a
+    retrievers:
+      - kind: file
+        path: ` + flags
+	const empty = "flagSets: []"
+
+	tests := []struct {
+		name      string
+		initial   string
+		next      string
+		wantStart bool // key-a routes once the manager has started
+		wantNext  bool // key-a routes once Studio serves next
+	}{
+		{name: "the last flagset goes away", initial: teamA, next: empty, wantStart: true, wantNext: false},
+		{name: "a company with no flagset yet starts, then gets one", initial: empty, next: teamA, wantStart: false, wantNext: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			body := tt.initial
+			studio := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(studio.Close)
+			configFile := filepath.Join(t.TempDir(), "goff-proxy.yaml")
+			require.NoError(t, os.WriteFile(configFile, []byte("studio:\n  url: "+studio.URL+
+				"/flagsets.yaml\n  pollingInterval: 50\n"), 0o600))
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "")
+			require.NoError(t, f.Parse([]string{"--config=" + configFile}))
+			cfg, err := config.New(f, zap.NewNop(), "1.0.0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cfg.StopConfigChangeWatcher() })
+			require.NoError(t, cfg.IsValid())
+
+			manager, _ := setupManager(t, cfg)
+			routes := func() bool {
+				_, err := manager.FlagSet("key-a")
+				return err == nil
+			}
+			assert.Equal(t, tt.wantStart, routes())
+			assert.Equal(t, tt.wantStart, cfg.APIKeyExists("key-a"))
+			assert.True(t, cfg.IsAuthenticationEnabled(), "studio mode requires an API key, even with none configured")
+
+			mu.Lock()
+			body = tt.next
+			mu.Unlock()
+			assert.Eventually(t, func() bool { return routes() == tt.wantNext }, 5*time.Second, 20*time.Millisecond)
+			assert.Equal(t, tt.wantNext, cfg.APIKeyExists("key-a"))
+			assert.True(t, cfg.IsAuthenticationEnabled(), "an empty list must lock the relay proxy, not open it")
+			all, err := manager.AllFlagSets()
+			require.NoError(t, err)
+			wantLen := 0
+			if tt.wantNext {
+				wantLen = 1
+			}
+			assert.Len(t, all, wantLen)
+		})
+	}
 }

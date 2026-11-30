@@ -194,7 +194,9 @@ func newFlagsetManagerWithFlagsets(
 		}
 	}
 
-	if len(flagsets) == 0 {
+	// No flagset at all is valid in Studio mode (see config.IsUsingFlagsets); configured
+	// flagsets that all failed to start are not.
+	if len(flagsets) == 0 && len(config.FlagSets) > 0 {
 		return nil, errors.New("no flagset configured")
 	}
 
@@ -262,9 +264,6 @@ func (m *flagsetManagerImpl) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, 
 	case flagsetManagerModeFlagsets:
 		m.flagsetsMutex.RLock()
 		defer m.flagsetsMutex.RUnlock()
-		if len(m.FlagSets) == 0 {
-			return nil, fmt.Errorf("no flagsets configured")
-		}
 		// Return a shallow copy so callers can iterate safely even if flagsets are
 		// added or removed concurrently.
 		out := make(map[string]*ffclient.GoFeatureFlag, len(m.FlagSets))
