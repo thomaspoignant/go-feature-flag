@@ -457,7 +457,7 @@ When the configuration file changes, the relay proxy detects it and reconciles t
 a newly added flag set is started immediately and a removed flag set is stopped.
 
 :::warning
-- **Modifying** an existing flag set (its `retrievers`, `exporters`, `notifiers`, `pollingInterval`, …) is **not supported at runtime**. The only exception is its `apiKeys`, which can be changed live. Any other modification is **ignored** and an error is logged; the change will only be applied the next time the relay proxy is **restarted**.
+- **Modifying** an existing flag set (its `retrievers`, `exporters`, `notifiers`, `pollingInterval`, …) is **not supported at runtime**. The only exception is its `apiKeys`, which can be changed live, even in the same change as an unsupported modification. Any other modification is **ignored** and an error is logged; the change will only be applied the next time the relay proxy is **restarted**.
 - Runtime add/remove only works for flag sets that have an explicit, unique [`name`](#flagsetname). Flag sets without a name (or named `default`) get a generated name at startup and cannot be added or removed at runtime.
 :::
 

@@ -341,7 +341,8 @@ func (m *flagsetManagerImpl) OnConfigChange(newConfig *config.Config) {
 //
 // Any other modification of an existing flagset (retriever, exporter, notifier, polling
 // interval, ...) is NOT supported and is rejected with an error: the change is ignored at
-// runtime and will only be applied the next time the relay proxy is restarted.
+// runtime and will only be applied the next time the relay proxy is restarted. An API-key
+// change made in the same reload is still applied, so a revoked key stops working at once.
 //
 // Flagsets are tracked by their explicit name. Flagsets without a name (or named "default")
 // get a generated name at startup and therefore cannot be added or removed at runtime.
@@ -467,6 +468,10 @@ func (m *flagsetManagerImpl) removeFlagset(flagset config.FlagSet) {
 // reconcileExistingFlagset reconciles a flagset that is present in both the current and the new
 // configuration. Only the API keys can be changed at runtime: any other modification is
 // rejected with an error and ignored until the next restart of the relay proxy.
+//
+// The API keys are applied even when the same reload also carries a rejected modification.
+// They only route requests to the running client and don't depend on its settings, and
+// holding them back would keep a revoked key working until the next restart.
 func (m *flagsetManagerImpl) reconcileExistingFlagset(current, newFlagset config.FlagSet) {
 	// slices.Equal is panic-safe on []string and treats nil and empty slices as equal.
 	apiKeysChanged := !slices.Equal(current.APIKeys, newFlagset.APIKeys)
@@ -482,15 +487,6 @@ func (m *flagsetManagerImpl) reconcileExistingFlagset(current, newFlagset config
 				"flagset can be changed without a restart.",
 			zap.String("flagset", newFlagset.Name),
 		)
-		if apiKeysChanged {
-			m.logger.Error(
-				"the API keys change for this flagset is also ignored because it is bundled with an "+
-					"unsupported flagset modification: revert the other changes to apply the API keys "+
-					"change at runtime, otherwise it will be applied on the next restart.",
-				zap.String("flagset", newFlagset.Name),
-			)
-		}
-		return
 	}
 
 	if apiKeysChanged {
@@ -572,11 +568,11 @@ func (m *flagsetManagerImpl) dropManagedAPIKeyRouting(currentByName, newByName m
 // flagsets that have a running client. It returns the unambiguous assignments and the keys that
 // are configured on more than one flagset.
 //
-// A key can collide here even though newConfig.IsValid() deduped the incoming config: when an
-// API-key move onto flagset A is accepted while a forbidden modification on flagset B (which still
-// holds that key) is rejected, the reconciled config ends up with the same key on both A and B.
-// Such a key must not route non-deterministically, so we fail closed — it is left out of the
-// returned assignments (resolves to no flagset) and reported as a collision.
+// newConfig.IsValid() dedupes the incoming keys and every API-key change is applied, so the
+// reconciled config should not hold a key twice. If it ever does (e.g. a failed API-key update
+// left a flagset with its previous keys), the key must not route non-deterministically, so we
+// fail closed — it is left out of the returned assignments (resolves to no flagset) and reported
+// as a collision.
 func resolveNamedAPIKeyRouting(
 	reconciled map[string]config.FlagSet,
 	running map[string]*ffclient.GoFeatureFlag,
@@ -607,8 +603,7 @@ func logAPIKeyCollisions(logger *zap.Logger, collisions map[string][2]string) {
 	for _, pair := range collisions {
 		logger.Error(
 			"an API key is configured on multiple flagsets after reconciliation; its routing is "+
-				"disabled until the configuration is fixed. This can happen when an API-key move is "+
-				"bundled with a rejected flagset modification.",
+				"disabled until the configuration is fixed.",
 			zap.String("flagset", pair[0]), zap.String("otherFlagset", pair[1]),
 		)
 	}
