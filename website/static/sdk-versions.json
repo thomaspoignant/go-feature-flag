@@ -14,7 +14,7 @@
         "providerWeb": "0.2.11"
     },
     "pypi": {
-        "sdk": "0.10.0",
+        "sdk": "0.11.0",
         "provider": "1.4.0"
     },
     "nuget": {
