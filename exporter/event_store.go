@@ -3,6 +3,8 @@ package exporter
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -199,13 +201,8 @@ func (e *eventStoreImpl[T]) cleanQueue() {
 		// nothing to remove
 		return
 	}
-	consumerMinOffset := minOffset
-	for _, currentConsumer := range e.consumers {
-		if consumerMinOffset == minOffset || currentConsumer.Offset < consumerMinOffset {
-			consumerMinOffset = currentConsumer.Offset
-		}
-	}
-	if consumerMinOffset <= minOffset {
+	consumerMinOffset, ok := lowestOffset(maps.Values(e.consumers))
+	if !ok || consumerMinOffset <= minOffset {
 		// nothing to remove
 		return
 	}
@@ -216,6 +213,15 @@ func (e *eventStoreImpl[T]) cleanQueue() {
 			break
 		}
 	}
+}
+
+// lowestOffset returns the lowest consumer offset and reports whether there are any consumers.
+func lowestOffset(consumers iter.Seq[*consumer]) (int64, bool) {
+	lowest, found := int64(math.MaxInt64), false
+	for c := range consumers {
+		lowest, found = min(lowest, c.Offset), true
+	}
+	return lowest, found
 }
 
 // periodicCleanQueue periodically cleans the queue
