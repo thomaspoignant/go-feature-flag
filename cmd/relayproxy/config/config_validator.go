@@ -32,8 +32,15 @@ func (c *Config) IsValid() error {
 	if c.flagSetMode == flagSetModeLocal && c.Studio.URL != "" {
 		return errors.New("flagSets and studio cannot be used together, remove flagSets from your configuration")
 	}
+	if c.flagSetMode == flagSetModeStudio && c.studioLoadErr != nil {
+		return fmt.Errorf("impossible to load the flagSets from studio: %w", c.studioLoadErr)
+	}
 	if len(c.FlagSets) > 0 {
 		return c.validateFlagSets()
+	}
+	if c.flagSetMode == flagSetModeStudio {
+		// An empty list from Studio is valid: the relay proxy serves no flagset (see IsUsingFlagsets).
+		return nil
 	}
 	return c.validateDefaultMode()
 }
