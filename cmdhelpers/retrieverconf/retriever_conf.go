@@ -41,6 +41,7 @@ type RetrieverConf struct {
 	Prefix             string              `mapstructure:"prefix"        koanf:"prefix"`
 	Pattern            string              `mapstructure:"pattern"       koanf:"pattern"`
 	Recursive          bool                `mapstructure:"recursive"     koanf:"recursive"`
+	PathStyle          bool                `mapstructure:"pathStyle"     koanf:"pathstyle"`
 	Namespace          string              `mapstructure:"namespace"     koanf:"namespace"`
 	ConfigMap          string              `mapstructure:"configmap"     koanf:"configmap"`
 	Key                string              `mapstructure:"key"           koanf:"key"`

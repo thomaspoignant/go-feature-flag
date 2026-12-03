@@ -44,19 +44,33 @@ export AWS_DEFAULT_REGION=us-east-1
 | `bucket`   | <Mandatory /> | string | **none** | This is the name of your MinIO bucket _(ex: `my-featureflag-bucket`)_.                               |
 | `item`     | <NotMandatory /> | string | **none** | Path to the file inside the bucket _(ex: `config/flag/my-flags.yaml`)_.<br/>_Leave it out to load a folder, see the [AWS S3 page](./aws-s3.mdx#load-several-files-from-a-folder)._ |
 | `prefix`, `pattern`, `recursive` | <NotMandatory /> | string, string, bool | **none** | Folder mode filters, only usable without `item`. `pattern` is matched against the file name only _(no `/`)_, and files with an unsupported extension are skipped with a warning. See the [AWS S3 page](./aws-s3.mdx#load-several-files-from-a-folder). |
+| `pathStyle` | <NotMandatory /> | bool | `false` | If `true`, buckets are addressed as `{endpoint}/{bucket}` _(path-style)_, which is what MinIO expects by default. Set it when `AWS_ENDPOINT_URL_S3` is a hostname. |
 
-:::warning Use an IP address in `AWS_ENDPOINT_URL_S3`, or read below
+:::warning Set `pathStyle: true` if `AWS_ENDPOINT_URL_S3` is a hostname
 The AWS SDK addresses buckets as `http://{bucket}.{your-endpoint}` _(virtual-host style)_, **except** when your
 endpoint is an IP address. So `http://127.0.0.1:9000` works out of the box, but `http://minio:9000` makes the relay
 proxy call `http://my-featureflag-bucket.minio:9000` and fail.
 
-The relay proxy has no setting to force path-style addressing today, so with a hostname endpoint you must make the
-virtual-host name resolve — see [Using a hostname endpoint](#using-a-hostname-endpoint).
+With a hostname endpoint, set `pathStyle: true` on the retriever so the relay proxy calls
+`http://minio:9000/my-featureflag-bucket` instead:
+
+```yaml title="goff-proxy.yaml"
+retrievers:
+  - kind: s3
+    bucket: my-featureflag-bucket
+    item: flag/flags.goff.yaml
+    # highlight-next-line
+    pathStyle: true
+```
+
+If you'd rather keep virtual-host addressing, you must make the virtual-host name resolve. See
+[Using a hostname endpoint](#using-a-hostname-endpoint).
 :::
 
 ### Using a hostname endpoint
 
-If you cannot use an IP address _(Docker Compose, Kubernetes, …)_, tell MinIO which domain it is served on with
+The simplest option is `pathStyle: true` _(see above)_, which needs no MinIO-side configuration. If you want to keep
+virtual-host addressing instead _(Docker Compose, Kubernetes, …)_, tell MinIO which domain it is served on with
 `MINIO_DOMAIN` **and** make `{bucket}.{host}` resolve to MinIO.
 
 In Docker Compose this means one environment variable and one network alias per bucket:
@@ -99,8 +113,8 @@ services:
 The network alias is required because Docker's DNS does not resolve wildcards: without
 `my-featureflag-bucket.minio` the relay proxy cannot reach the bucket even with `MINIO_DOMAIN` set.
 
-If you use the **GO Module** instead of the relay proxy, you don't need any of this: use `S3ClientOptions` to force
-path-style addressing _(see below)_.
+None of this is needed with `pathStyle: true` on the relay proxy, or with `S3ClientOptions` on the **GO Module**
+_(see below)_.
 :::
 
 ## Configure the GO Module
@@ -156,8 +170,8 @@ Retriever: &s3retrieverv2.Retriever{
 #### `NoSuchBucket: The specified bucket does not exist` — but the bucket does exist
 
 Your endpoint is a hostname, so the SDK is using virtual-host addressing and MinIO reads the first path segment as the
-bucket name. Use an IP endpoint, configure [`MINIO_DOMAIN` and a DNS alias](#using-a-hostname-endpoint), or set
-`UsePathStyle` if you are on the GO Module.
+bucket name. Use an IP endpoint, set `pathStyle: true` on the relay proxy retriever _(or `UsePathStyle` on the GO
+Module)_, or configure [`MINIO_DOMAIN` and a DNS alias](#using-a-hostname-endpoint).
 
 #### `dial tcp ...: no route to host` on `http://my-featureflag-bucket.minio:9000`
 
