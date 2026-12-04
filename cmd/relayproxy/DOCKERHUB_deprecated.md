@@ -10,10 +10,12 @@
   <img alt="Docker Image Version" src="https://img.shields.io/docker/v/thomaspoignant/go-feature-flag-relay-proxy?sort=semver&color=green"/>
   <img alt="Docker Image Size" src="https://img.shields.io/docker/image-size/thomaspoignant/go-feature-flag-relay-proxy?sort=semver"/>
   <img alt="Docker Hub downloads" src="https://img.shields.io/docker/pulls/thomaspoignant/go-feature-flag-relay-proxy?logo=docker"/>
+  <a href="https://github.com/thomaspoignant/go-feature-flag"><img alt="GitHub stars" src="https://img.shields.io/github/stars/thomaspoignant/go-feature-flag?style=social"/></a>
   <a href="https://github.com/thomaspoignant/go-feature-flag/blob/main/LICENSE"><img src="https://img.shields.io/github/license/thomaspoignant/go-feature-flag" alt="License"/></a>
   <a href="https://gofeatureflag.org/slack"><img src="https://img.shields.io/badge/join-us%20on%20slack-gray.svg?longCache=true&logo=slack&colorB=green" alt="Join us on slack"></a> 
 </p>
 
+If GO Feature Flag is useful to you, please consider [starring the project on GitHub](https://github.com/thomaspoignant/go-feature-flag). It helps others discover the project and means a lot to the maintainers.
 
 --- 
 
