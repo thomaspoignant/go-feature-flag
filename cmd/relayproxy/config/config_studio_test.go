@@ -223,6 +223,54 @@ flagSets:
 	}
 }
 
+func TestStudioDisableNotifiers(t *testing.T) {
+	const body = `flagSets:
+  - name: team-a
+    apiKeys:
+      - key-a
+    retrievers:
+      - kind: file
+        path: /tmp/flags.yaml
+    notifiers:
+      - kind: slack
+        slackWebhookUrl: https://hooks.slack.com/services/x
+    notifier:
+      - kind: webhook
+        endpointUrl: https://example.com/hook`
+	tests := []struct {
+		name         string
+		option       string
+		wantNotifier bool
+	}{
+		{name: "notifiers kept by default", option: "", wantNotifier: true},
+		{name: "notifiers kept when false", option: "  disableNotifiers: false\n", wantNotifier: true},
+		{name: "notifiers dropped when true", option: "  disableNotifiers: true\n", wantNotifier: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newStudioServer(t, body, "")
+			configFile := testutils.CopyContentToNewTempFile(t,
+				"studio:\n  url: "+srv.URL+"/flagsets.yaml\n"+tt.option)
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "Location of your config file")
+			require.NoError(t, f.Parse([]string{"--config=" + configFile.Name()}))
+
+			loader := config.NewConfigLoader(f, zap.NewNop(), "1.0.0", false)
+			first, err := loader.ToConfig()
+			require.NoError(t, err)
+			second, err := loader.ToConfig()
+			require.NoError(t, err)
+
+			for _, got := range []*config.Config{first, second} {
+				require.Len(t, got.FlagSets, 1)
+				assert.Equal(t, []string{"key-a"}, got.FlagSets[0].APIKeys)
+				assert.Equal(t, tt.wantNotifier, len(got.FlagSets[0].Notifiers) > 0)
+				assert.Equal(t, tt.wantNotifier, len(got.FlagSets[0].FixNotifiers) > 0)
+			}
+		})
+	}
+}
+
 func TestStudioReload(t *testing.T) {
 	const fileConfig = `server:
   port: 2031

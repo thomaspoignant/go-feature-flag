@@ -229,6 +229,9 @@ func (c *ConfigLoader) ToConfig() (*Config, error) {
 	case proxyConf.Studio.URL != "":
 		proxyConf.flagSetMode = flagSetModeStudio
 		proxyConf.FlagSets = c.studioFlagSets
+		if proxyConf.Studio.DisableNotifiers {
+			proxyConf.FlagSets = withoutNotifiers(c.studioFlagSets)
+		}
 	default:
 		proxyConf.flagSetMode = flagSetModeNone
 	}
