@@ -166,7 +166,7 @@ pre-commit install   # Install pre-commit hooks
 
 **Multi-module gotchas:**
 - CI sets `GOWORK=off`, so the root module builds against the **published** `modules/core` version pinned in the root `go.mod`, not the working copy. A change spanning both modules passes locally and fails in CI until `modules/core` is released and the root `go.mod` is bumped.
-- `modules/core` and `cmd/wasm` stay on `go 1.25` so they build with TinyGo (the root module is on 1.26). `go work sync` (run by `make workspace-init`, and by `make tidy`/`make vendor` outside CI) bumps their `go` directive and some dependencies; revert with `git checkout -- go.mod go.sum modules/core/go.mod modules/core/go.sum cmd/wasm/go.mod cmd/wasm/go.sum`, keeping `go.work`.
+- `modules/core` and `cmd/wasm` stay on `go 1.25` so they build with TinyGo (the root module is on 1.26). `go work sync` (run by `make workspace-init`, and by `make tidy`/`make vendor` outside CI) bumps their `go` directive and some dependencies. Undo only those edits, keeping `go.work`: on a clean working tree, `git checkout -- go.mod go.sum modules/core/go.mod modules/core/go.sum cmd/wasm/go.mod cmd/wasm/go.sum`; if you have your own dependency changes, review `git diff` on those files and revert just the sync's edits.
 
 **Common Commands:**
 - **Build:** `make build`, `make build-relayproxy`, `make build-cli`, `make build-wasm`, `make build-wasi`, `make build-jsonschema-generator`, `make build-modules`
