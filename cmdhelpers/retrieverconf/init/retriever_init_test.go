@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
@@ -318,6 +319,54 @@ func Test_InitRetriever(t *testing.T) {
 					assert.Equal(t, tt.want, got)
 				}
 			}
+		})
+	}
+}
+
+func Test_InitRetriever_S3PathStyle(t *testing.T) {
+	tests := []struct {
+		name             string
+		conf             *retrieverconf.RetrieverConf
+		wantOptionsCount int
+		wantUsePathStyle bool
+	}{
+		{
+			name: "path-style addressing is enabled when pathStyle is true",
+			conf: &retrieverconf.RetrieverConf{
+				Kind:      "s3",
+				Bucket:    "my-bucket-name",
+				Item:      "testdata/flag-config.yaml",
+				PathStyle: true,
+			},
+			wantOptionsCount: 1,
+			wantUsePathStyle: true,
+		},
+		{
+			name: "virtual-hosted-style addressing is kept when pathStyle is not set",
+			conf: &retrieverconf.RetrieverConf{
+				Kind:   "s3",
+				Bucket: "my-bucket-name",
+				Item:   "testdata/flag-config.yaml",
+			},
+			wantOptionsCount: 0,
+			wantUsePathStyle: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := InitRetriever(tt.conf)
+			require.NoError(t, err)
+			s3Retriever, ok := got.(*s3retrieverv2.Retriever)
+			require.True(t, ok, "expected *s3retrieverv2.Retriever, got %T", got)
+			assert.Equal(t, tt.conf.Bucket, s3Retriever.Bucket)
+			assert.Equal(t, tt.conf.Item, s3Retriever.Item)
+			assert.Len(t, s3Retriever.S3ClientOptions, tt.wantOptionsCount)
+
+			opts := s3.Options{}
+			for _, apply := range s3Retriever.S3ClientOptions {
+				apply(&opts)
+			}
+			assert.Equal(t, tt.wantUsePathStyle, opts.UsePathStyle)
 		})
 	}
 }
