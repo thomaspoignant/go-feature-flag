@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	ffclient "github.com/thomaspoignant/go-feature-flag"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/helper"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/testdata/mock"
@@ -216,7 +217,7 @@ func TestFlagSet(t *testing.T) {
 		},
 		{
 			name:           "successful flagset retrieval should return flagset",
-			flagsetManager: &mock.MockFlagsetManager{FlagSets: map[string]*ffclient.GoFeatureFlag{"valid-key": &ffclient.GoFeatureFlag{}}},
+			flagsetManager: &mock.MockFlagsetManager{FlagSets: map[string]flagset.Client{"valid-key": &ffclient.GoFeatureFlag{}}},
 			apiKey:         "valid-api-key",
 			wantError:      false,
 		},
@@ -259,7 +260,7 @@ func TestFlagSetIntegration(t *testing.T) {
 	})
 
 	t.Run("should return flagset when manager returns valid flagset", func(t *testing.T) {
-		mockManager := &mock.MockFlagsetManager{FlagSets: map[string]*ffclient.GoFeatureFlag{"valid-key": &ffclient.GoFeatureFlag{}}}
+		mockManager := &mock.MockFlagsetManager{FlagSets: map[string]flagset.Client{"valid-key": &ffclient.GoFeatureFlag{}}}
 		flagset, err := helper.FlagSet(mockManager, "valid-key")
 		if err != nil || flagset == nil {
 			t.Logf("DEBUG: err=%v, flagset=%v", err, flagset)

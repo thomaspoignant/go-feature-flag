@@ -14,11 +14,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/ofrep"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/model"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/testdata/mock"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
+	"github.com/thomaspoignant/go-feature-flag/flagstate"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
+	coremodel "github.com/thomaspoignant/go-feature-flag/modules/core/model"
 	"go.uber.org/zap"
 )
 
@@ -439,6 +444,59 @@ func Test_Evaluate(t *testing.T) {
 			assert.NoError(t, err, "Impossible the expected wantBody file %s", tt.want.bodyFile)
 			assert.Equal(t, tt.want.httpCode, rec.Code, "Invalid HTTP Code")
 			assert.JSONEq(t, string(wantBody), rec.Body.String(), "Invalid response wantBody")
+		})
+	}
+}
+
+func Test_Evaluate_CustomFlagsetClient(t *testing.T) {
+	flagStates := flagstate.NewAllFlags()
+	flagStates.AddFlag("my-flag", flagstate.FlagState{
+		Value:         "blue",
+		VariationType: "blue_var",
+		Reason:        flag.ReasonTargetingMatch,
+	})
+	client := &mock.FlagsetClient{
+		Variation: coremodel.RawVarResult{
+			Value:         "blue",
+			VariationType: "blue_var",
+			Reason:        flag.ReasonTargetingMatch,
+		},
+		FlagStates: flagStates,
+	}
+	flagsetManager := &mock.MockFlagsetManager{FlagSets: map[string]flagset.Client{"custom": client}}
+	ctrl := ofrep.NewOFREPEvaluate(flagsetManager, metric.Metrics{}, config.OfrepEventStream{})
+	e := echo.New()
+	e.POST("/ofrep/v1/evaluate/flags/:flagKey", ctrl.Evaluate)
+	e.POST("/ofrep/v1/evaluate/flags", ctrl.BulkEvaluate)
+
+	tests := []struct {
+		name     string
+		path     string
+		wantBody string
+	}{
+		{
+			name:     "evaluate one flag",
+			path:     "/ofrep/v1/evaluate/flags/my-flag",
+			wantBody: `{"key":"my-flag","value":"blue","reason":"TARGETING_MATCH","variant":"blue_var"}`,
+		},
+		{
+			name:     "evaluate all flags",
+			path:     "/ofrep/v1/evaluate/flags",
+			wantBody: `{"flags":[{"key":"my-flag","value":"blue","reason":"TARGETING_MATCH","variant":"blue_var"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := os.ReadFile(testdataDir + "/ofrep/valid_request.json")
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(string(body)))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, tt.wantBody, rec.Body.String())
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/proxynotifier"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service/stream"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -31,15 +32,15 @@ const (
 // It is used to retrieve the flagset linked to the API Key.
 type FlagsetManager interface {
 	// FlagSet returns the flag set linked to the API Key
-	FlagSet(apiKey string) (*ffclient.GoFeatureFlag, error)
+	FlagSet(apiKey string) (flagset.Client, error)
 	// FlagSetName returns the name of the flagset linked to the API Key.
 	// In default mode it returns the default flagset name, with flagsets it returns an
 	// error if the API Key is empty or not linked to a flagset.
 	FlagSetName(apiKey string) (string, error)
 	// AllFlagSets returns all flag sets of the flagset manager
-	AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error)
-	// Default returns the default flagset
-	Default() *ffclient.GoFeatureFlag
+	AllFlagSets() (map[string]flagset.Client, error)
+	// Default returns the default flagset, nil when there is none
+	Default() flagset.Client
 	// IsDefaultFlagSet returns true if the manager is in default mode (no flagsets configured)
 	IsDefaultFlagSet() bool
 	// Close closes the flagset manager
@@ -211,7 +212,7 @@ func newFlagsetManagerWithFlagsets(
 }
 
 // FlagSet is returning the flag set linked to the API Key
-func (m *flagsetManagerImpl) FlagSet(apiKey string) (*ffclient.GoFeatureFlag, error) {
+func (m *flagsetManagerImpl) FlagSet(apiKey string) (flagset.Client, error) {
 	switch m.mode {
 	case flagsetManagerModeFlagsets:
 		if apiKey == "" {
@@ -220,7 +221,7 @@ func (m *flagsetManagerImpl) FlagSet(apiKey string) (*ffclient.GoFeatureFlag, er
 
 		m.flagsetsMutex.RLock()
 		flagsetName, exists := m.APIKeysToFlagSetName[apiKey]
-		flagset, flagsetExists := m.FlagSets[flagsetName]
+		client, flagsetExists := m.FlagSets[flagsetName]
 		m.flagsetsMutex.RUnlock()
 		if !exists {
 			return nil, fmt.Errorf("flagset not found for API key")
@@ -228,7 +229,7 @@ func (m *flagsetManagerImpl) FlagSet(apiKey string) (*ffclient.GoFeatureFlag, er
 		if !flagsetExists {
 			return nil, fmt.Errorf("impossible to find the flagset with the name %s", flagsetName)
 		}
-		return flagset, nil
+		return client, nil
 	default:
 		if m.DefaultFlagSet == nil {
 			return nil, fmt.Errorf("no configured flagset")
@@ -257,7 +258,7 @@ func (m *flagsetManagerImpl) FlagSetName(apiKey string) (string, error) {
 }
 
 // AllFlagSets returns the flag sets of the flagset manager.
-func (m *flagsetManagerImpl) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error) {
+func (m *flagsetManagerImpl) AllFlagSets() (map[string]flagset.Client, error) {
 	switch m.mode {
 	case flagsetManagerModeFlagsets:
 		m.flagsetsMutex.RLock()
@@ -267,21 +268,27 @@ func (m *flagsetManagerImpl) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, 
 		}
 		// Return a shallow copy so callers can iterate safely even if flagsets are
 		// added or removed concurrently.
-		out := make(map[string]*ffclient.GoFeatureFlag, len(m.FlagSets))
-		maps.Copy(out, m.FlagSets)
+		out := make(map[string]flagset.Client, len(m.FlagSets))
+		for name, client := range m.FlagSets {
+			out[name] = client
+		}
 		return out, nil
 	default:
 		if m.DefaultFlagSet == nil {
 			return nil, fmt.Errorf("no default flagset configured")
 		}
-		return map[string]*ffclient.GoFeatureFlag{
+		return map[string]flagset.Client{
 			utils.DefaultFlagSetName: m.DefaultFlagSet,
 		}, nil
 	}
 }
 
-// Default returns the default flagset
-func (m *flagsetManagerImpl) Default() *ffclient.GoFeatureFlag {
+// Default returns the default flagset, nil in flagsets mode
+func (m *flagsetManagerImpl) Default() flagset.Client {
+	// A nil *ffclient.GoFeatureFlag would make a non-nil flagset.Client.
+	if m.DefaultFlagSet == nil {
+		return nil
+	}
 	return m.DefaultFlagSet
 }
 

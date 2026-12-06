@@ -1,19 +1,19 @@
 package mock
 
 import (
-	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 )
 
 // MockFlagsetManager is a mock implementation for testing error scenarios
 type MockFlagsetManager struct {
-	FlagSets            map[string]*ffclient.GoFeatureFlag
-	DefaultFlagSet      *ffclient.GoFeatureFlag
+	FlagSets            map[string]flagset.Client
+	DefaultFlagSet      flagset.Client
 	IsDefaultFlagSeItem bool
 	GetFlagSetsErr      error
 }
 
-func (m *MockFlagsetManager) FlagSet(_ string) (*ffclient.GoFeatureFlag, error) {
+func (m *MockFlagsetManager) FlagSet(_ string) (flagset.Client, error) {
 	if len(m.FlagSets) == 0 {
 		return nil, m.GetFlagSetsErr
 	}
@@ -34,11 +34,11 @@ func (m *MockFlagsetManager) FlagSetName(_ string) (string, error) {
 	return "", nil
 }
 
-func (m *MockFlagsetManager) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error) {
+func (m *MockFlagsetManager) AllFlagSets() (map[string]flagset.Client, error) {
 	return m.FlagSets, m.GetFlagSetsErr
 }
 
-func (m *MockFlagsetManager) Default() *ffclient.GoFeatureFlag {
+func (m *MockFlagsetManager) Default() flagset.Client {
 	return m.DefaultFlagSet
 }
 
