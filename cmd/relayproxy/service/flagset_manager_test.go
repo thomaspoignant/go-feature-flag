@@ -2215,3 +2215,101 @@ func (c *countingWSConn) WriteJSON(_ any) error {
 	c.writes.Add(1)
 	return nil
 }
+
+func TestFlagsetManager_Environment(t *testing.T) {
+	flagFile := t.TempDir() + "/flags.yaml"
+	require.NoError(t, os.WriteFile(flagFile, []byte(`
+env-flag:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - query: env eq "prod"
+      variation: enabled
+  defaultRule:
+    variation: disabled
+`), 0o600))
+	retriever := &retrieverconf.RetrieverConf{Kind: "file", Path: flagFile}
+
+	tests := []struct {
+		name   string
+		config *config.Config
+		apiKey string
+		want   bool
+	}{
+		{
+			name: "default mode: top-level environment is used in targeting",
+			config: &config.Config{
+				CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "prod"},
+			},
+			want: true,
+		},
+		{
+			name: "default mode: other environment does not match",
+			config: &config.Config{
+				CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "dev"},
+			},
+			want: false,
+		},
+		{
+			name: "default mode: no environment",
+			config: &config.Config{
+				CommonFlagSet: config.CommonFlagSet{Retriever: retriever},
+			},
+			want: false,
+		},
+		{
+			name: "flagset mode: flagset environment is used in targeting",
+			config: &config.Config{
+				FlagSets: []config.FlagSet{
+					{
+						Name:          "prod-flagset",
+						APIKeys:       []string{"prod-key"},
+						CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "prod"},
+					},
+					{
+						Name:          "dev-flagset",
+						APIKeys:       []string{"dev-key"},
+						CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "dev"},
+					},
+				},
+			},
+			apiKey: "prod-key",
+			want:   true,
+		},
+		{
+			name: "flagset mode: each flagset keeps its own environment",
+			config: &config.Config{
+				FlagSets: []config.FlagSet{
+					{
+						Name:          "prod-flagset",
+						APIKeys:       []string{"prod-key"},
+						CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "prod"},
+					},
+					{
+						Name:          "dev-flagset",
+						APIKeys:       []string{"dev-key"},
+						CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "dev"},
+					},
+				},
+			},
+			apiKey: "dev-key",
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, err := service.NewFlagsetManager(tt.config, zap.NewNop(), nil, nil, nil)
+			require.NoError(t, err)
+			defer manager.Close()
+
+			client, err := manager.FlagSet(tt.apiKey)
+			require.NoError(t, err)
+
+			got, err := client.BoolVariation("env-flag", ffcontext.NewEvaluationContext("user-key"), false)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
