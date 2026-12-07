@@ -79,8 +79,7 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 
 	var flagsData = make(map[string]any)
 	iter := r.client.Scan(ctx, 0, r.Prefix+"*", 0).Iterator()
-	for iter.Next(ctx) {
-		key := iter.Val()
+	for key := range iter.Vals(ctx) {
 		keyWithoutPrefix := strings.Replace(key, r.Prefix, "", 1)
 		value, err := r.client.Get(ctx, key).Result()
 		if err != nil {
