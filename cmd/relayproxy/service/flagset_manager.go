@@ -137,6 +137,7 @@ func newFlagsetManagerWithDefaultConfig(
 			DisableNotifierOnInit:           c.DisableNotifierOnInit,
 			EvaluationContextEnrichment:     c.EvaluationContextEnrichment,
 			PersistentFlagConfigurationFile: c.PersistentFlagConfigurationFile,
+			Environment:                     c.Environment,
 		},
 	}
 	allNotifiers := appendStreamNotifiers(notifiers, sseService, wsService, utils.DefaultFlagSetName)

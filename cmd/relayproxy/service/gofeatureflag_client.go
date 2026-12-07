@@ -92,6 +92,7 @@ func NewGoFeatureFlagClient(
 		DisableNotifierOnInit:           cFlagSet.DisableNotifierOnInit,
 		EvaluationContextEnrichment:     cFlagSet.EvaluationContextEnrichment,
 		PersistentFlagConfigurationFile: cFlagSet.PersistentFlagConfigurationFile,
+		Environment:                     cFlagSet.Environment,
 		Name:                            &cFlagSet.Name,
 	}
 	client, err := ffclient.New(f)
