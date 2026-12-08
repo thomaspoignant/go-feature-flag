@@ -98,6 +98,7 @@ See the full [adopters list](./ADOPTERS.md), or add your organization.
     - [Complex rollout strategy available](#complex-rollout-strategy-available)
   - [Notifiers](#notifiers)
   - [Export data](#export-data)
+  - [Coming soon: GO Feature Flag Studio](#-coming-soon-go-feature-flag-studio)
   - [Cli](#cli)
 - [How can I contribute?](#how-can-i-contribute)
   - [Contributors](#contributors)
@@ -666,6 +667,16 @@ It represents individual flag evaluations and is considered "full fidelity" even
 ```
 The format of the data is [described in the documentation](https://gofeatureflag.org/docs/).
 Events are collected and sent in bulk to avoid spamming your exporter.
+
+
+## ✨ Coming soon: GO Feature Flag Studio
+
+GO Feature Flag was built without any UI. Your flags live in a file you version, review and store wherever you want, with no backend to run.
+
+That works well, but many teams have asked for a visual way to manage their flags. So we are building **GO Feature Flag Studio**, a full flag management system for GO Feature Flag.
+
+> [!NOTE]
+> Studio is still in **beta**. Check it out at [go-feature-flag/studio](https://github.com/go-feature-flag/studio), and tell us what you think!
 
 ## Cli
 A command line tool is available to help you lint your configuration file: [go-feature-flag-cli](cmd/cli/README.md).
