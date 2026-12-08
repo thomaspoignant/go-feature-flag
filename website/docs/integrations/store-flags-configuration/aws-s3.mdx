@@ -44,6 +44,7 @@ export AWS_DEFAULT_REGION=eu-west-1
 | `prefix`   | <NotMandatory /> | string | **none** | _Folder mode only._ Key prefix _(ex: `flags/`)_ restricting the files loaded. Empty or `/` is the root of the bucket. |
 | `pattern`  | <NotMandatory /> | string | **none** | _Folder mode only._ Optional glob matched against the file name only, not the whole path _(ex: `*.yaml`)_, so it can't contain a `/`. If empty, every file is used. |
 | `recursive` | <NotMandatory /> | bool  | `false`  | _Folder mode only._ If `true`, files in nested "folders" are also loaded, otherwise only the direct children of the prefix. |
+| `pathStyle` | <NotMandatory /> | bool  | `false`  | If `true`, buckets are addressed as `{endpoint}/{bucket}` _(path-style)_ instead of `{bucket}.{endpoint}` _(virtual-hosted-style)_. Useful for S3-compatible storage, see [Compatibility with S3-Compatible Solutions](#compatibility-with-s3-compatible-solutions). |
 
 **Set `item` to load a single file, leave it out to load a folder.** `prefix`, `pattern` and `recursive` can only be
 used without `item`.
@@ -99,6 +100,19 @@ in addition to `s3:GetObject` on the objects _(`arn:aws:s3:::my-featureflag-buck
 
 The S3 retriever also works with S3-compatible object stores such as **MinIO**, Ceph or Garage: keep `kind: s3` and
 point the AWS SDK at your server with `AWS_ENDPOINT_URL_S3`.
+
+By default the AWS SDK addresses buckets as `{bucket}.{endpoint}` _(virtual-hosted-style)_. If your endpoint is a
+hostname whose DNS and TLS certificate only cover the bare hostname, set `pathStyle: true` so the relay proxy calls
+`{endpoint}/{bucket}` instead:
+
+```yaml title="goff-proxy.yaml"
+retrievers:
+  - kind: s3
+    bucket: my-featureflag-bucket
+    item: flag/flags.goff.yaml
+    # highlight-next-line
+    pathStyle: true
+```
 
 :::info
 Read the [**MinIO** page](./minio.mdx) for the full setup, including the bucket addressing gotcha you will hit if your

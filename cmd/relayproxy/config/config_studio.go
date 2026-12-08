@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -61,11 +62,33 @@ func validateStudioFlagSets(content []byte, parser koanf.Parser) error {
 	if err := k.Load(confmap.Provider(values, "."), nil); err != nil {
 		return err
 	}
+	_, err = studioFlagSets(k)
+	return err
+}
+
+// studioFlagSets reads and checks the flagSets of a studio document.
+//
+// An empty list is valid: Studio sends none once no flagset of the company has an API key, and
+// the running flagSets and their API keys must then be removed (see Config.IsUsingFlagsets).
+// A document without the flagSets key is not, so an answer that isn't Studio's (a wrong URL)
+// can't clear them.
+func studioFlagSets(k *koanf.Koanf) ([]FlagSet, error) {
+	hasKey := false
+	for key := range k.Raw() {
+		// in any case, as the unmarshalling below matches it
+		hasKey = hasKey || strings.EqualFold(key, "flagSets")
+	}
+	if !hasKey {
+		return nil, errors.New("the studio document has no flagSets key")
+	}
 	var studioConf struct {
 		FlagSets []FlagSet `koanf:"flagsets"`
 	}
 	if err := k.Unmarshal("", &studioConf); err != nil {
-		return err
+		return nil, err
 	}
-	return (&Config{FlagSets: studioConf.FlagSets}).validateFlagSets()
+	if len(studioConf.FlagSets) == 0 {
+		return studioConf.FlagSets, nil
+	}
+	return studioConf.FlagSets, (&Config{FlagSets: studioConf.FlagSets}).validateFlagSets()
 }
