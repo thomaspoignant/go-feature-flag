@@ -6,6 +6,7 @@ import (
 	"time"
 
 	awsConf "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/redis/go-redis/v9"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
@@ -123,13 +124,18 @@ func createFileRetriever(c *retrieverconf.RetrieverConf, _ time.Duration) (retri
 
 func createS3Retriever(c *retrieverconf.RetrieverConf, _ time.Duration) (retriever.Retriever, error) {
 	awsConfig, err := awsConf.LoadDefaultConfig(context.Background())
+	var s3ClientOptions []func(*s3.Options)
+	if c.PathStyle {
+		s3ClientOptions = append(s3ClientOptions, func(o *s3.Options) { o.UsePathStyle = true })
+	}
 	return &s3retrieverv2.Retriever{
-		Bucket:    c.Bucket,
-		Item:      c.Item,
-		Prefix:    c.Prefix,
-		Pattern:   c.Pattern,
-		Recursive: c.Recursive,
-		AwsConfig: &awsConfig,
+		Bucket:          c.Bucket,
+		Item:            c.Item,
+		Prefix:          c.Prefix,
+		Pattern:         c.Pattern,
+		Recursive:       c.Recursive,
+		AwsConfig:       &awsConfig,
+		S3ClientOptions: s3ClientOptions,
 	}, err
 }
 

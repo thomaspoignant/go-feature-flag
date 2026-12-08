@@ -30,6 +30,7 @@ var (
 	baseURL        string
 	bucket         string
 	item           string
+	pathStyle      bool
 	url            string
 	method         string
 	body           string
@@ -83,6 +84,10 @@ evaluate --kind bitbucket --repository-slug thomaspoignant/go-feature-flag --bra
 # Evaluate a specific flag using s3 retriever
 evaluate --kind s3 --bucket my-bucket --item my-item.yaml --flag flag1 --ctx '{"targetingKey": "user-123"}'
 
+# Evaluate a specific flag using s3 retriever with path-style addressing (e.g. MinIO behind a hostname)
+evaluate --kind s3 --bucket my-bucket --item my-item.yaml --path-style --flag flag1
+--ctx '{"targetingKey": "user-123"}'
+
 # Evaluate a specific flag using gcs retriever
 evaluate --kind googleStorage --bucket my-bucket --object my-item.yaml --flag flag1 --ctx
 '{"targetingKey": "user-123"}'
@@ -124,6 +129,7 @@ evaluate --kind postgres --table my-table --column my-column:my-column-type --fl
 				BaseURL:     baseURL,
 				Bucket:      bucket,
 				Item:        item,
+				PathStyle:   pathStyle,
 				URL:         url,
 				Timeout:     timeout,
 				HTTPMethod:  method,
@@ -181,6 +187,8 @@ evaluate --kind postgres --table my-table --column my-column:my-column-type --fl
 		"bucket", "", "Bucket of your configuration file on S3")
 	evaluateCmd.Flags().StringVar(&item,
 		"item", "", "Item of your configuration file on S3")
+	evaluateCmd.Flags().BoolVar(&pathStyle,
+		"path-style", false, "Use path-style addressing ({endpoint}/{bucket}) for S3, e.g. for MinIO")
 	evaluateCmd.Flags().StringVar(&url,
 		"url", "", "URL of your configuration file on HTTP")
 	evaluateCmd.Flags().StringVar(&method,

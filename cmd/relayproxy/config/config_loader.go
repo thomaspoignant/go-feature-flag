@@ -229,6 +229,7 @@ func (c *ConfigLoader) ToConfig() (*Config, error) {
 	case proxyConf.Studio.URL != "":
 		proxyConf.flagSetMode = flagSetModeStudio
 		proxyConf.FlagSets = c.studioFlagSets
+		proxyConf.studioLoadErr = c.studioLoadErr
 	default:
 		proxyConf.flagSetMode = flagSetModeNone
 	}
@@ -306,15 +307,10 @@ func (c *ConfigLoader) loadStudioFlagSets() {
 	}
 
 	studio := koanf.New(".")
-	var studioConf struct {
-		FlagSets []FlagSet `koanf:"flagsets"`
-	}
+	var flagSets []FlagSet
 	err := studio.Load(c.studioProvider, c.studioParser)
 	if err == nil {
-		err = studio.Unmarshal("", &studioConf)
-	}
-	if err == nil {
-		err = (&Config{FlagSets: studioConf.FlagSets}).validateFlagSets()
+		flagSets, err = studioFlagSets(studio)
 	}
 	if err != nil {
 		// Polling may already have accepted this document. Retry it even if its
@@ -324,7 +320,7 @@ func (c *ConfigLoader) loadStudioFlagSets() {
 		c.log.Error("error loading the flagSets from studio", zap.Error(err))
 		return
 	}
-	c.studioFlagSets = studioConf.FlagSets
+	c.studioFlagSets = flagSets
 }
 
 // locateConfigFile is selecting the configuration file we will use.
