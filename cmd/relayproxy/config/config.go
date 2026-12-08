@@ -180,6 +180,8 @@ type Config struct {
 
 	// flagSetMode is where the flagSets come from.
 	flagSetMode flagSetMode
+	// studioLoadErr is why the flagSets could not be loaded from Studio, in Studio mode.
+	studioLoadErr error
 	// ---------- End of private fields ----------
 }
 
@@ -217,11 +219,14 @@ func (c *Config) ZapLogLevel() zapcore.Level {
 	return level
 }
 
-// IsUsingFlagsets returns true if the configuration is using flagsets
+// IsUsingFlagsets returns true if the configuration is using flagsets.
+// In Studio mode it is true even without any flagSet: Studio sends none once a company has no
+// flagset with an API key, and the relay proxy must then serve nothing rather than switch to
+// the top-level retrievers.
 func (c *Config) IsUsingFlagsets() bool {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
-	return len(c.FlagSets) > 0
+	return len(c.FlagSets) > 0 || c.flagSetMode == flagSetModeStudio
 }
 
 // Deprecated: use SetAuthorizedKeys instead
