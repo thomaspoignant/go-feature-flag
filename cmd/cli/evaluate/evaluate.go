@@ -43,11 +43,11 @@ func (e evaluate) Evaluate() (map[string]model.RawVarResult, error) {
 // initGOFF initializes the GO Feature Flag client
 func (e evaluate) initGOFF() (*ffclient.GoFeatureFlag, error) {
 	c := ffclient.Config{
-		PollingInterval:       10 * time.Minute,
+		PollingInterval: 10 * time.Minute,
 		DisableNotifier: notifier.DisableOnInit,
-		Context:               context.Background(),
-		Retriever:             e.retriever,
-		FileFormat:            e.fileFormat,
+		Context:         context.Background(),
+		Retriever:       e.retriever,
+		FileFormat:      e.fileFormat,
 	}
 	return ffclient.New(c)
 }
