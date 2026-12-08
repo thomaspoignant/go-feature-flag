@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
@@ -1763,11 +1765,9 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 		assert.Equal(t, 1, rejectedLogs.Len(), "expected an error log about the rejected modification")
 		assert.Contains(t, rejectedLogs.All()[0].Message, "next time the relay proxy is restarted")
 		assert.Equal(t, "flagset-1", rejectedLogs.All()[0].ContextMap()["flagset"])
-		// No bundled API-key error since the API keys did not change.
-		assert.Equal(t, 0, logs.FilterMessageSnippet("API keys change for this flagset is also ignored").Len())
 	})
 
-	t.Run("should reject a bundled API key and configuration change", func(t *testing.T) {
+	t.Run("should apply an API key change bundled with a rejected configuration change", func(t *testing.T) {
 		cfg := &config.Config{
 			FlagSets: []config.FlagSet{
 				{
@@ -1782,7 +1782,8 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 		}
 		manager, logs := setupManager(t, cfg)
 
-		// Change both the polling interval and the API key -> the whole change is rejected.
+		// Change both the polling interval (rejected) and the API key (applied): a revoked key
+		// must stop working without waiting for a restart.
 		newConfig := &config.Config{
 			FlagSets: []config.FlagSet{
 				{
@@ -1798,16 +1799,18 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 
 		manager.OnConfigChange(newConfig)
 
-		// The old key still works and the new key is NOT applied.
-		flagset, err := manager.FlagSet("old-key")
-		assert.NoError(t, err, "the old API key must still work because the change is rejected")
+		_, err := manager.FlagSet("old-key")
+		assert.Error(t, err, "the revoked API key must stop working at once")
+		flagset, err := manager.FlagSet("new-key")
+		assert.NoError(t, err, "the new API key must work at once")
 		assert.NotNil(t, flagset)
-		_, err = manager.FlagSet("new-key")
-		assert.Error(t, err, "the bundled API key change must not be applied")
 
-		// Two error logs: the modification rejection and the explicit bundled-key rejection.
+		// The rejected modification is still reported, and the running flagset keeps its settings.
 		assert.Equal(t, 1, logs.FilterMessageSnippet("modifying a flagset is not supported at runtime").Len())
-		assert.Equal(t, 1, logs.FilterMessageSnippet("API keys change for this flagset is also ignored").Len())
+		running := cfg.GetFlagSets()
+		require.Len(t, running, 1)
+		assert.Equal(t, 0, running[0].PollingInterval)
+		assert.Equal(t, []string{"new-key"}, running[0].APIKeys)
 	})
 
 	t.Run("should apply add, remove and key change while rejecting a modification in one reload", func(t *testing.T) {
@@ -1939,11 +1942,10 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 		assert.Equal(t, 1, warnLogs.Len(), "expected a warning about unnamed flagsets")
 	})
 
-	t.Run("should fail closed when an accepted key move collides with a rejected modification", func(t *testing.T) {
-		// fs-a gains "k-move" (accepted) while fs-b — which still holds "k-move" — also gets a
-		// forbidden retriever change (rejected, so it keeps its old keys). The reconciled config
-		// then has "k-move" on BOTH flagsets even though the incoming config was valid. The key
-		// must not route non-deterministically: it is left unrouted (fail closed).
+	t.Run("should move an API key away from a flagset whose modification is rejected", func(t *testing.T) {
+		// fs-a gains "k-move" while fs-b gives it up in the same reload as a forbidden retriever
+		// change. The retriever change is rejected but fs-b's API keys are still applied, so
+		// "k-move" routes to fs-a only, with no collision.
 		otherFlagConfig := "../../../testdata/flag-config.yaml"
 		cfg := &config.Config{
 			FlagSets: []config.FlagSet{
@@ -1977,8 +1979,7 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 				{
 					Name: "fs-b",
 					CommonFlagSet: config.CommonFlagSet{
-						// Forbidden retriever change -> the whole fs-b change is rejected, so it
-						// keeps its old keys [k-b, k-move].
+						// Forbidden retriever change: rejected, but the key change is applied.
 						Retriever: &retrieverconf.RetrieverConf{Kind: "file", Path: otherFlagConfig},
 					},
 					APIKeys: []string{"k-b"},
@@ -1988,20 +1989,13 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 
 		manager.OnConfigChange(newConfig)
 
-		// Non-colliding keys still route deterministically.
-		_, err := manager.FlagSet("k-a")
-		assert.NoError(t, err)
-		_, err = manager.FlagSet("k-b")
-		assert.NoError(t, err)
-		// The colliding key is failed closed: it routes to no flagset.
-		_, err = manager.FlagSet("k-move")
-		assert.Error(t, err, "a key present on two flagsets after reconciliation must not route")
-
-		assert.GreaterOrEqual(t,
-			logs.FilterMessageSnippet("configured on multiple flagsets after reconciliation").Len(), 1,
-			"expected an error log about the colliding API key")
-		assert.GreaterOrEqual(t,
-			logs.FilterMessageSnippet("modifying a flagset is not supported at runtime").Len(), 1,
+		for key, want := range map[string]string{"k-a": "fs-a", "k-move": "fs-a", "k-b": "fs-b"} {
+			name, err := manager.FlagSetName(key)
+			assert.NoError(t, err, key)
+			assert.Equal(t, want, name, key)
+		}
+		assert.Equal(t, 0, logs.FilterMessageSnippet("configured on multiple flagsets after reconciliation").Len())
+		assert.Equal(t, 1, logs.FilterMessageSnippet("modifying a flagset is not supported at runtime").Len(),
 			"expected the forbidden modification of fs-b to be rejected")
 	})
 
@@ -2214,4 +2208,76 @@ type countingWSConn struct{ writes atomic.Int32 }
 func (c *countingWSConn) WriteJSON(_ any) error {
 	c.writes.Add(1)
 	return nil
+}
+
+// Studio sends an empty flagSets list once a company has no flagset with an API key (its last key
+// revoked or its last flagset removed). The relay proxy must then serve nothing and keep requiring
+// an API key, and pick flagsets up again, without a restart.
+func TestFlagsetManager_StudioEmptyFlagSets(t *testing.T) {
+	flags, err := filepath.Abs("../testdata/goff/configuration_flags.yaml")
+	require.NoError(t, err)
+	teamA := `flagSets:
+  - name: team-a
+    apiKeys:
+      - key-a
+    retrievers:
+      - kind: file
+        path: ` + flags
+	const empty = "flagSets: []"
+
+	tests := []struct {
+		name      string
+		initial   string
+		next      string
+		wantStart bool // key-a routes once the manager has started
+		wantNext  bool // key-a routes once Studio serves next
+	}{
+		{name: "the last flagset goes away", initial: teamA, next: empty, wantStart: true, wantNext: false},
+		{name: "a company with no flagset yet starts, then gets one", initial: empty, next: teamA, wantStart: false, wantNext: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			body := tt.initial
+			studio := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(studio.Close)
+			configFile := filepath.Join(t.TempDir(), "goff-proxy.yaml")
+			require.NoError(t, os.WriteFile(configFile, []byte("studio:\n  url: "+studio.URL+
+				"/flagsets.yaml\n  pollingInterval: 50\n"), 0o600))
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "")
+			require.NoError(t, f.Parse([]string{"--config=" + configFile}))
+			cfg, err := config.New(f, zap.NewNop(), "1.0.0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cfg.StopConfigChangeWatcher() })
+			require.NoError(t, cfg.IsValid())
+
+			manager, _ := setupManager(t, cfg)
+			routes := func() bool {
+				_, err := manager.FlagSet("key-a")
+				return err == nil
+			}
+			assert.Equal(t, tt.wantStart, routes())
+			assert.Equal(t, tt.wantStart, cfg.APIKeyExists("key-a"))
+			assert.True(t, cfg.IsAuthenticationEnabled(), "studio mode requires an API key, even with none configured")
+
+			mu.Lock()
+			body = tt.next
+			mu.Unlock()
+			assert.Eventually(t, func() bool { return routes() == tt.wantNext }, 5*time.Second, 20*time.Millisecond)
+			assert.Equal(t, tt.wantNext, cfg.APIKeyExists("key-a"))
+			assert.True(t, cfg.IsAuthenticationEnabled(), "an empty list must lock the relay proxy, not open it")
+			all, err := manager.AllFlagSets()
+			require.NoError(t, err)
+			wantLen := 0
+			if tt.wantNext {
+				wantLen = 1
+			}
+			assert.Len(t, all, wantLen)
+		})
+	}
 }

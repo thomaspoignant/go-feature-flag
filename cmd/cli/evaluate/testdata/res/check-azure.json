@@ -36,5 +36,6 @@
   "GitHubAppPrivateKeyFile": "",
   "Pattern": "",
   "Prefix": "",
-  "Recursive": false
+  "Recursive": false,
+  "PathStyle": false
 }
