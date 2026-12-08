@@ -126,6 +126,7 @@ the path to the remote file.
 |------------|--------------------|---------|
 | `--bucket` | Name of the bucket | ""      |
 | `--item`   | Item of the bucket | ""      |
+| `--path-style` | Use path-style addressing (`{endpoint}/{bucket}`) instead of virtual-hosted-style (`{bucket}.{endpoint}`), e.g. for MinIO behind a hostname | `false` |
 
 #### Google Storage
 

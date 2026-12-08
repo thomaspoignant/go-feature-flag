@@ -1,0 +1,5 @@
+retrievers:
+  - kind: s3
+    bucket: my-featureflag-bucket
+    item: flags.goff.yaml
+    pathStyle: true
