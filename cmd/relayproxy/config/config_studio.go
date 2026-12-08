@@ -30,6 +30,21 @@ type Studio struct {
 	CacheFile string `mapstructure:"cacheFile" koanf:"cachefile"`
 }
 
+// withRootDisableNotifier returns a copy of the flagSets where the disableNotifier of the relay proxy replaces
+// the one of Studio, it is how a relay proxy opts out of notifiers that another relay proxy already sends.
+func withRootDisableNotifier(flagSets []FlagSet, root CommonFlagSet) []FlagSet {
+	if root.DisableNotifier == "" && !root.DisableNotifierOnInit {
+		return flagSets
+	}
+	out := make([]FlagSet, len(flagSets))
+	copy(out, flagSets)
+	for i := range out {
+		out[i].DisableNotifier = root.DisableNotifier
+		out[i].DisableNotifierOnInit = root.DisableNotifierOnInit
+	}
+	return out
+}
+
 // parser returns the parser matching the extension of the URL path.
 func (s Studio) parser() koanf.Parser {
 	path, _, _ := strings.Cut(s.URL, "?") // pre-signed URLs have a query string after the extension

@@ -89,6 +89,7 @@ func NewGoFeatureFlagClient(
 		DataExporters:                   exporters,
 		StartWithRetrieverError:         cFlagSet.StartWithRetrieverError,
 		EnablePollingJitter:             cFlagSet.EnablePollingJitter,
+		DisableNotifier:                 cFlagSet.DisableNotifier,
 		DisableNotifierOnInit:           cFlagSet.DisableNotifierOnInit,
 		EvaluationContextEnrichment:     cFlagSet.EvaluationContextEnrichment,
 		PersistentFlagConfigurationFile: cFlagSet.PersistentFlagConfigurationFile,

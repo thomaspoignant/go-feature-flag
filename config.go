@@ -28,11 +28,16 @@ type Config struct {
 	// Default: false
 	EnablePollingJitter bool
 
+	// DisableNotifier (optional) controls when the notifiers are skipped:
+	// "never" calls them on every change, "onInit" skips them when the flags are loaded for the first time
+	// (useful to avoid a Slack/Webhook notification every time you start the application),
+	// and "always" never calls them (useful when another instance already notifies the same changes).
+	// Default: never
+	DisableNotifier notifier.DisableMode
+
+	// Deprecated: Use DisableNotifier set to "onInit" instead.
 	// DisableNotifierOnInit (optional) set to true if you do not want to call any notifier
-	// when the flags are loaded.
-	// This is useful if you do not want a Slack/Webhook notification saying that
-	// the flags have been added every time you start the application.
-	// Default is set to false for backward compatibility.
+	// when the flags are loaded. It is ignored when DisableNotifier is set.
 	// Default: false
 	DisableNotifierOnInit bool
 

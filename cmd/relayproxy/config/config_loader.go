@@ -228,7 +228,7 @@ func (c *ConfigLoader) ToConfig() (*Config, error) {
 		proxyConf.flagSetMode = flagSetModeLocal
 	case proxyConf.Studio.URL != "":
 		proxyConf.flagSetMode = flagSetModeStudio
-		proxyConf.FlagSets = c.studioFlagSets
+		proxyConf.FlagSets = withRootDisableNotifier(c.studioFlagSets, proxyConf.CommonFlagSet)
 		proxyConf.studioLoadErr = c.studioLoadErr
 	default:
 		proxyConf.flagSetMode = flagSetModeNone

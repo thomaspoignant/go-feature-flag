@@ -268,9 +268,28 @@ Notifiers is the configuration on where to notify a flag changes.
 - mandatory: <NotMandatory />
 - Configuration of a notifier depends on the one you are choosing. Check the [list of notifiers](../integrations/notify-flags-changes#available-notifiers) and go on the detail page of your choice to configure it.
 
+### `disableNotifier`
+
+`disableNotifier` controls when the relay proxy skips its notifiers.
+
+- `never`: the notifiers are called on every change.
+- `onInit`: the notifiers are not called when the flags are loaded for the 1st time _(during initialization)_. This is useful if you do not want a Slack/Webhook notification saying that the flags have been added every time you start the proxy.
+- `always`: the notifiers are never called. This is useful when several relay proxies load the same flags and you want only one of them to notify.
+
+- option name: `disableNotifier`
+- type: **string** _(`never`, `onInit` or `always`)_
+- default: **`never`**
+- mandatory: <NotMandatory />
+
+When the flag sets come from [`studio`](#studio), the `disableNotifier` of the relay proxy replaces the one of every flag set.
+
 ### `disableNotifierOnInit`
 
-If `disableNotifierOnInit` is set to **true**, the relay proxy will not call any notifier when the flags are loaded for the 1st time _(during initialization)_. This is useful if you do not want a Slack/Webhook notification saying that the flags have been added every time you start the proxy.
+:::warning Deprecated
+Use [`disableNotifier: onInit`](#disablenotifier) instead. `disableNotifierOnInit` is ignored when `disableNotifier` is set.
+:::
+
+If `disableNotifierOnInit` is set to **true**, the relay proxy will not call any notifier when the flags are loaded for the 1st time _(during initialization)_.
 
 - option name: `disableNotifierOnInit`
 - type: **boolean**
@@ -803,6 +822,12 @@ If true, the flag set will start even if the retriever fails initially.
 Set to true if you want to avoid having true periodicity when retrieving your flags.
 
 - [_see `enablePollingJitter`_](#enablepollingjitter)
+
+#### `flagSet.disableNotifier`
+
+Set to `always` or `onInit` to skip the notifiers of this flag set.
+
+- [_see `disableNotifier`_](#disablenotifier)
 
 #### `flagSet.disableNotifierOnInit`
 
