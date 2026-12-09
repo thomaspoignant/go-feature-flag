@@ -21,9 +21,13 @@ func TestGetFlagMetadata(t *testing.T) {
     owner: team
     groups: [{name: original}]
     weights: {3: [4]}
-empty:
+without-metadata:
   variations: {on: true}
   defaultRule: {variation: on}
+empty-metadata:
+  variations: {on: true}
+  defaultRule: {variation: on}
+  metadata: {}
 `
 	require.NoError(t, os.WriteFile(path, []byte(config), 0600))
 	require.NoError(t, ffclient.Init(ffclient.Config{Retriever: &fileretriever.Retriever{Path: path}}))
@@ -42,10 +46,16 @@ empty:
 	require.Equal(t, []any{map[string]any{"name": "original"}}, again["groups"])
 	require.Equal(t, map[any]any{3: []any{4}}, again["weights"])
 
-	none, err := ffclient.GetFlagMetadata("empty")
-	require.NoError(t, err)
-	require.Nil(t, none)
-	none, err = ffclient.GetFlagMetadata("missing")
+	for _, flagKey := range []string{"without-metadata", "empty-metadata"} {
+		t.Run(flagKey, func(t *testing.T) {
+			metadata, err := ffclient.GetFlagMetadata(flagKey)
+			require.NoError(t, err)
+			require.NotNil(t, metadata)
+			require.Empty(t, metadata)
+		})
+	}
+
+	none, err := ffclient.GetFlagMetadata("missing")
 	require.Error(t, err)
 	require.Nil(t, none)
 }
