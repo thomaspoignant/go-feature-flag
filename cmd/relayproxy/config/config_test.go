@@ -1935,3 +1935,58 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 		assert.Equal(t, "https://example.com/flags.goff.yaml", (*got.FlagSets[0].Retrievers)[0].URL)
 	})
 }
+
+func TestParseConfig_S3RetrieverPathStyle(t *testing.T) {
+	tests := []struct {
+		name          string
+		fileLocation  string
+		envVars       map[string]string
+		wantPathStyle bool
+	}{
+		{
+			name:          "pathStyle set in the configuration file",
+			fileLocation:  "../testdata/config/valid-s3-retriever-path-style.yaml",
+			wantPathStyle: true,
+		},
+		{
+			name: "pathStyle set with an environment variable",
+			envVars: map[string]string{
+				"RETRIEVERS_0_KIND":      "s3",
+				"RETRIEVERS_0_BUCKET":    "my-featureflag-bucket",
+				"RETRIEVERS_0_ITEM":      "flags.goff.yaml",
+				"RETRIEVERS_0_PATHSTYLE": "true",
+			},
+			wantPathStyle: true,
+		},
+		{
+			name: "pathStyle defaults to false",
+			envVars: map[string]string{
+				"RETRIEVERS_0_KIND":   "s3",
+				"RETRIEVERS_0_BUCKET": "my-featureflag-bucket",
+				"RETRIEVERS_0_ITEM":   "flags.goff.yaml",
+			},
+			wantPathStyle: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.envVars {
+				t.Setenv(k, v)
+			}
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "Location of your config file")
+			if tt.fileLocation != "" {
+				require.NoError(t, f.Parse([]string{fmt.Sprintf("--config=%s", tt.fileLocation)}))
+			}
+
+			got, err := config.New(f, zap.L(), "1.X.X")
+			require.NoError(t, err)
+			require.NotNil(t, got.Retrievers)
+			require.Len(t, *got.Retrievers, 1)
+			retriever := (*got.Retrievers)[0]
+			assert.Equal(t, retrieverconf.S3Retriever, retriever.Kind)
+			assert.Equal(t, "my-featureflag-bucket", retriever.Bucket)
+			assert.Equal(t, tt.wantPathStyle, retriever.PathStyle)
+		})
+	}
+}

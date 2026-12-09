@@ -89,7 +89,7 @@ func TestStudio(t *testing.T) {
 		cache        string            // content of the cache file
 		env          map[string]string // environment variables
 		wantFlagSets []string
-		wantInvalid  bool // flagSets and studio are both set
+		wantErr      string // IsValid's error, "" when the configuration is valid
 	}{
 		{
 			name: "flagSets from the URL, the rest from the file",
@@ -112,7 +112,7 @@ studio:
   url: {{URL}}/flagsets.yaml`,
 			body:         studioYaml,
 			wantFlagSets: []string{"team-file"},
-			wantInvalid:  true,
+			wantErr:      "flagSets and studio cannot be used together",
 		},
 		{
 			name: "toml URL with a query string",
@@ -160,6 +160,29 @@ studio:
 			body:         studioYaml,
 			authHeader:   "Bearer secret",
 			wantFlagSets: []string{},
+			wantErr:      "impossible to load the flagSets from studio",
+		},
+		{
+			// Studio sends no flagSet once no flagset has an API key: the relay proxy serves
+			// nothing, and keeps requiring an API key.
+			name: "an empty flagSets list from studio",
+			fileConfig: `server:
+  port: 2031
+studio:
+  url: {{URL}}/flagsets.json`,
+			body:         `{"flagSets":[]}`,
+			wantFlagSets: []string{},
+		},
+		{
+			// A wrong URL answering with another document must not clear the flagSets.
+			name: "a studio document without flagSets",
+			fileConfig: `server:
+  port: 2031
+studio:
+  url: {{URL}}/flagsets.json`,
+			body:         `{"status":"ok"}`,
+			wantFlagSets: []string{},
+			wantErr:      "the studio document has no flagSets key",
 		},
 		{
 			name: "server down, flagSets from the cache",
@@ -182,7 +205,7 @@ flagSets:
 studio:
   url: {{URL}}/flagsets.yaml`,
 			wantFlagSets: []string{"team-file"},
-			wantInvalid:  true,
+			wantErr:      "flagSets and studio cannot be used together",
 		},
 		{
 			name: "no studio, flagSets from the file",
@@ -216,8 +239,15 @@ flagSets:
 			require.NoError(t, err)
 			assert.Equal(t, 2031, got.Server.Port)
 			assert.Equal(t, tt.wantFlagSets, flagSetNames(got))
-			if tt.wantInvalid {
-				assert.ErrorContains(t, got.IsValid(), "flagSets and studio cannot be used together")
+			assert.True(t, got.IsUsingFlagsets(), "studio and file flagSets never fall back to the top-level retrievers")
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, got.IsValid(), tt.wantErr)
+				return
+			}
+			if strings.Contains(tt.fileConfig, "studio:") {
+				assert.NoError(t, got.IsValid())
+				got.ForceReloadAPIKeys()
+				assert.True(t, got.IsAuthenticationEnabled(), "studio mode always requires an API key")
 			}
 		})
 	}
@@ -249,6 +279,12 @@ studio:
 			newBody:      twoFlagSets,
 			wantPort:     2031,
 			wantFlagSets: []string{"team-a", "team-b"},
+		},
+		{
+			name:         "the URL serves no flagset",
+			newBody:      "flagSets: []",
+			wantPort:     2031,
+			wantFlagSets: []string{},
 		},
 		{
 			name:         "the file changes, flagSets still from the URL",

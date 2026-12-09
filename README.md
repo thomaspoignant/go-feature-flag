@@ -56,11 +56,11 @@ GO Feature Flag is used by teams at:
 <p align="center">
   <img src="website/static/img/using-it/alternativepayment.png" width="130" alt="Alternative Payments" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/mecena.png" width="110" alt="Mecena" align="middle" />
+  <img src="website/static/img/using-it/solaris.png" width="140" alt="Solaris" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/helloworldcs.png" width="100" alt="HelloWorld CS" align="middle" />
+  <img src="website/static/img/using-it/kargo.png" width="80" alt="Kargo" align="middle" />
   &emsp;&emsp;
-  <img src="website/static/img/using-it/stacklok.png" width="110" alt="Stacklok" align="middle" />
+  <img src="website/static/img/using-it/datagalaxy.png" width="150" alt="DataGalaxy" align="middle" />
 </p>
 
 See the full [adopters list](./ADOPTERS.md), or add your organization.
@@ -98,6 +98,7 @@ See the full [adopters list](./ADOPTERS.md), or add your organization.
     - [Complex rollout strategy available](#complex-rollout-strategy-available)
   - [Notifiers](#notifiers)
   - [Export data](#export-data)
+  - [Coming soon: GO Feature Flag Studio](#-coming-soon-go-feature-flag-studio)
   - [Cli](#cli)
 - [How can I contribute?](#how-can-i-contribute)
   - [Contributors](#contributors)
@@ -667,6 +668,16 @@ It represents individual flag evaluations and is considered "full fidelity" even
 The format of the data is [described in the documentation](https://gofeatureflag.org/docs/).
 Events are collected and sent in bulk to avoid spamming your exporter.
 
+
+## ✨ Coming soon: GO Feature Flag Studio
+
+GO Feature Flag was built without any UI. Your flags live in a file you version, review and store wherever you want, with no backend to run.
+
+That works well, but many teams have asked for a visual way to manage their flags. So we are building **GO Feature Flag Studio**, a full flag management system for GO Feature Flag.
+
+> [!NOTE]
+> Studio is still in **beta**. Check it out at [go-feature-flag/studio](https://github.com/go-feature-flag/studio), and tell us what you think!
+
 ## Cli
 A command line tool is available to help you lint your configuration file: [go-feature-flag-cli](cmd/cli/README.md).
 
@@ -687,7 +698,7 @@ Thanks so much to our contributors.
 [Become a sponsor](https://github.com/sponsors/thomaspoignant) and show your support to GO Feature Flag.
 
 These are our really cool sponsors!  
-<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><!-- sponsors -->
+<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><a href="https://github.com/andresmonc"><img src="https:&#x2F;&#x2F;github.com&#x2F;andresmonc.png" width="60px" alt="User avatar: Jaime Moncayo" /></a><!-- sponsors -->
 
 ## Adopters
 

@@ -58,7 +58,9 @@ func (c *Config) preloadAPIKeysLocked() {
 
 	// it has to be before adding the admin keys, because when we add only the admin keys,
 	// we don't want to force the authentication (except for the admin endpoints).
-	if len(apiKeySet) > 0 {
+	// In Studio mode authentication stays on without any key: an empty flagSets list (every
+	// API key revoked) must lock the relay proxy, not open it.
+	if len(apiKeySet) > 0 || c.flagSetMode == flagSetModeStudio {
 		c.forceAuthenticatedRequests = true
 	} else {
 		c.forceAuthenticatedRequests = false
