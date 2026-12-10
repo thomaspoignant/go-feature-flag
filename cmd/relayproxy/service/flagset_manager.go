@@ -134,7 +134,8 @@ func newFlagsetManagerWithDefaultConfig(
 			PollingInterval:                 c.PollingInterval,
 			StartWithRetrieverError:         c.StartWithRetrieverError,
 			EnablePollingJitter:             c.EnablePollingJitter,
-			DisableNotifierOnInit:           c.DisableNotifierOnInit,
+			DisableNotifier:                 c.DisableNotifier,
+			DisableNotifierOnInit:           c.DisableNotifierOnInit, //nolint:staticcheck // deprecated
 			EvaluationContextEnrichment:     c.EvaluationContextEnrichment,
 			PersistentFlagConfigurationFile: c.PersistentFlagConfigurationFile,
 		},

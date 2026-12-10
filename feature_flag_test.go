@@ -873,6 +873,44 @@ func Test_DisableNotifierOnInit(t *testing.T) {
 	}
 }
 
+func Test_DisableNotifier(t *testing.T) {
+	tests := []struct {
+		name                 string
+		mode                 notifier.DisableMode
+		legacyOnInit         bool
+		expectedNotifyCalled bool
+		wantErr              bool
+	}{
+		{name: "never", mode: notifier.DisableNever, expectedNotifyCalled: true},
+		{name: "onInit", mode: notifier.DisableOnInit, expectedNotifyCalled: false},
+		{name: "always", mode: notifier.DisableAlways, expectedNotifyCalled: false},
+		{name: "legacy onInit", legacyOnInit: true, expectedNotifyCalled: false},
+		{name: "mode wins over legacy", mode: notifier.DisableNever, legacyOnInit: true, expectedNotifyCalled: true},
+		{name: "invalid", mode: "sometimes", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockNotifier := &mock.Notifier{}
+			gffClient, err := ffclient.New(ffclient.Config{
+				PollingInterval:       60 * time.Second,
+				Retriever:             &fileretriever.Retriever{Path: "testdata/flag-config.yaml"},
+				Notifiers:             []notifier.Notifier{mockNotifier},
+				DisableNotifier:       tt.mode,
+				DisableNotifierOnInit: tt.legacyOnInit,
+			})
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			defer gffClient.Close()
+
+			time.Sleep(2 * time.Second) // wait for the goroutine to call Notify()
+			assert.Equal(t, tt.expectedNotifyCalled, mockNotifier.GetNotifyCalls() > 0)
+		})
+	}
+}
+
 func TestStartWithNegativeIntervalToDisablePolling(t *testing.T) {
 	content, err := os.ReadFile("testdata/flag-config.yaml")
 	assert.NoError(t, err)

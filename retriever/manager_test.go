@@ -2,6 +2,7 @@ package retriever_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/internal/notification"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
+	"github.com/thomaspoignant/go-feature-flag/testutils/mock"
 	"github.com/thomaspoignant/go-feature-flag/testutils/mock/mockretriever"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
 )
@@ -347,4 +349,63 @@ func TestManagerStopPollingWithPollingDisabled(t *testing.T) {
 		manager.StopPolling()
 		_ = manager.Shutdown(ctx)
 	})
+}
+
+type changingRetriever struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *changingRetriever) Retrieve(_ context.Context) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return []byte(fmt.Sprintf(`{"flag-%d":{"variations":{"A":true,"B":false},`+
+		`"defaultRule":{"variation":"A"}}}`, r.calls)), nil
+}
+
+func (r *changingRetriever) Calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func TestManagerDisableNotifier(t *testing.T) {
+	tests := []struct {
+		name         string
+		mode         notifier.DisableMode
+		wantOnUpdate bool
+	}{
+		{name: "never", mode: notifier.DisableNever, wantOnUpdate: true},
+		{name: "empty behaves as never", mode: "", wantOnUpdate: true},
+		{name: "onInit", mode: notifier.DisableOnInit, wantOnUpdate: true},
+		{name: "always", mode: notifier.DisableAlways, wantOnUpdate: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			logger := fflog.FFLogger{}
+			mockNotifier := &mock.Notifier{}
+			r := &changingRetriever{}
+			cacheManager := cache.New(notification.NewService([]notifier.Notifier{mockNotifier}), "", &logger)
+			manager := retriever.NewManager(retriever.ManagerConfig{
+				FileFormat:      "json",
+				DisableNotifier: tt.mode,
+				PollingInterval: 10 * time.Millisecond,
+			}, []retriever.Retriever{r}, cacheManager, &logger)
+			require.NoError(t, manager.Init(ctx))
+			defer func() { _ = manager.Shutdown(ctx) }()
+
+			require.Eventually(t, func() bool { return r.Calls() > 3 },
+				2*time.Second, 10*time.Millisecond, "the polling never started")
+			time.Sleep(100 * time.Millisecond)
+
+			calls := mockNotifier.GetNotifyCalls()
+			if tt.wantOnUpdate {
+				assert.Positive(t, calls, "updates after init must notify")
+			} else {
+				assert.Zero(t, calls, "no notifier call expected")
+			}
+		})
+	}
 }
