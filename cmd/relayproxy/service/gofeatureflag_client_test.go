@@ -597,6 +597,44 @@ func TestNewGoFeatureFlagClient_ProxyConfNil(t *testing.T) {
 	)
 }
 
+func TestNewGoFeatureFlagClient_InvalidNotifierConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  config.CommonFlagSet
+		wantErr string
+	}{
+		{
+			name:    "invalid disable mode",
+			config:  config.CommonFlagSet{DisableNotifier: "invalid"},
+			wantErr: `invalid disableNotifier "invalid"`,
+		},
+		{
+			name: "unsupported notifier kind",
+			config: config.CommonFlagSet{
+				Notifiers: []config.NotifierConf{{Kind: "unsupported"}},
+			},
+			wantErr: `invalid notifier: kind "unsupported" is not supported`,
+		},
+		{
+			name: "unsupported legacy notifier kind",
+			config: config.CommonFlagSet{
+				FixNotifiers: []config.NotifierConf{{Kind: "unsupported"}}, //nolint:staticcheck // test the deprecated notifier field
+			},
+			wantErr: `invalid notifier: kind "unsupported" is not supported`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, err := NewGoFeatureFlagClient(&config.FlagSet{CommonFlagSet: tt.config}, zap.NewNop(), nil)
+			if client != nil {
+				t.Cleanup(client.Close)
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, client)
+		})
+	}
+}
+
 func TestSetKafkaConfig(t *testing.T) {
 	t.Run(
 		"should have a SCRAMClientGeneratorFunc if SCRAM is enabled and use SCRAM-SHA-512 mechanism",
