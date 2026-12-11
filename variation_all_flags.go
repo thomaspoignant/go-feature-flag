@@ -2,6 +2,7 @@ package ffclient
 
 import (
 	"context"
+	"maps"
 
 	"github.com/thomaspoignant/go-feature-flag/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/internal/flagstate"
@@ -43,7 +44,7 @@ func (g *GoFeatureFlag) GetFlagStates(
 
 	// prepare evaluation context enrichment
 	flagCtx := flag.Context{
-		EvaluationContextEnrichment: g.config.EvaluationContextEnrichment,
+		EvaluationContextEnrichment: maps.Clone(g.config.EvaluationContextEnrichment),
 		DefaultSdkValue:             nil,
 	}
 	if g.config.Environment != "" {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,4 +322,31 @@ func TestAllFlagsFromCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetFlagStates_EnvironmentDoesNotMutateConfigEnrichment(t *testing.T) {
+	enrichment := map[string]any{"region": "eu"}
+	client, err := ffclient.New(ffclient.Config{
+		PollingInterval: 10 * time.Second,
+		Retriever: &fileretriever.Retriever{
+			Path: "./testdata/ffclient/all_flags/config_flag/flag-config-all-flags.yaml",
+		},
+		EvaluationContextEnrichment: enrichment,
+		Environment:                 "prod",
+	})
+	require.NoError(t, err)
+	defer client.Close()
+
+	// concurrent calls used to write "env" into the shared config map and crash with concurrent map writes
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = client.AllFlagsState(ffcontext.NewEvaluationContext("user-key"))
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, map[string]any{"region": "eu"}, enrichment)
 }
