@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.1](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.4.0...openfeature/providers/python-provider/v1.4.1) (2026-12-11)
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump github.com/apache/thrift to v0.25.0 ([#6629](https://github.com/thomaspoignant/go-feature-flag/issues/6629)) ([f47b69f](https://github.com/thomaspoignant/go-feature-flag/commit/f47b69fe736cf967a41d38460f9cbdcc04d81ae9))
+
+
+### 🔧 Chores
+
+* Update openfeature-sdk requirement ([#6671](https://github.com/thomaspoignant/go-feature-flag/issues/6671)) ([bd2a407](https://github.com/thomaspoignant/go-feature-flag/commit/bd2a4070f84a89ae9d9c79eba9c66201a02af187))
+
 ## [1.4.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.3.0...openfeature/providers/python-provider/v1.4.0) (2026-11-17)
 
 
