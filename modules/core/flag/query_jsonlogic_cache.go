@@ -78,34 +78,42 @@ func asJSONData(v any, depth int) (any, bool) {
 	case int32:
 		return float64(val), true
 	case map[string]any:
-		if val == nil {
-			return nil, true
-		}
-		out := make(map[string]any, len(val))
-		for k, e := range val {
-			if !utf8.ValidString(k) {
-				return nil, false
-			}
-			d, ok := asJSONData(e, depth+1)
-			if !ok {
-				return nil, false
-			}
-			out[k] = d
-		}
-		return out, true
+		return asJSONDataMap(val, depth)
 	case []any:
-		if val == nil {
-			return nil, true
-		}
-		out := make([]any, len(val))
-		for i, e := range val {
-			d, ok := asJSONData(e, depth+1)
-			if !ok {
-				return nil, false
-			}
-			out[i] = d
-		}
-		return out, true
+		return asJSONDataSlice(val, depth)
 	}
 	return nil, false
+}
+
+func asJSONDataMap(val map[string]any, depth int) (any, bool) {
+	if val == nil {
+		return nil, true
+	}
+	out := make(map[string]any, len(val))
+	for k, e := range val {
+		if !utf8.ValidString(k) {
+			return nil, false
+		}
+		d, ok := asJSONData(e, depth+1)
+		if !ok {
+			return nil, false
+		}
+		out[k] = d
+	}
+	return out, true
+}
+
+func asJSONDataSlice(val []any, depth int) (any, bool) {
+	if val == nil {
+		return nil, true
+	}
+	out := make([]any, len(val))
+	for i, e := range val {
+		d, ok := asJSONData(e, depth+1)
+		if !ok {
+			return nil, false
+		}
+		out[i] = d
+	}
+	return out, true
 }
