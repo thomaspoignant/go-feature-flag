@@ -67,7 +67,7 @@ jobs:
         if: >-
           fromJSON(steps.previous_pr.outputs.data).total_count == 0 &&
           fromJSON(steps.sonar.outputs.response).total > 0
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
 
@@ -75,7 +75,7 @@ jobs:
         if: >-
           fromJSON(steps.previous_pr.outputs.data).total_count == 0 &&
           fromJSON(steps.sonar.outputs.response).total > 0
-        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
