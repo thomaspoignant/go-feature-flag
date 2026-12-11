@@ -36,7 +36,7 @@
     "autoprefixer": "^10.7.1",
     "babel-loader": "^10.1.1",
     "browser-sync": "^3.0.4",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-webpack-plugin": "^6.0.0",
     "htmlnano": "^3.7.0",
     "npm-run-all": "^4.1.5",
