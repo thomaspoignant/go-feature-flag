@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.3](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.2...modules/core/v0.8.3) (2026-12-11)
+
+
+### 💨 Performances
+
+* **core:** cache the decoded JsonLogic query instead of re-parsing it on every evaluation ([#6565](https://github.com/thomaspoignant/go-feature-flag/issues/6565)) ([4b01ee5](https://github.com/thomaspoignant/go-feature-flag/commit/4b01ee52ecebff4a7cd6760623fbcb3f5a14b234))
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump github.com/apache/thrift to v0.25.0 ([#6629](https://github.com/thomaspoignant/go-feature-flag/issues/6629)) ([f47b69f](https://github.com/thomaspoignant/go-feature-flag/commit/f47b69fe736cf967a41d38460f9cbdcc04d81ae9))
+* **sonar:** resolve SonarCloud issues reported on main ([#6562](https://github.com/thomaspoignant/go-feature-flag/issues/6562)) ([7885c66](https://github.com/thomaspoignant/go-feature-flag/commit/7885c6697cecd698ecde426fa0971ab3e502ee52))
+
+
+### 🔧 Chores
+
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6592](https://github.com/thomaspoignant/go-feature-flag/issues/6592)) ([466dfb1](https://github.com/thomaspoignant/go-feature-flag/commit/466dfb10b8f62d0f5164daac610bf4f2767d1857))
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6623](https://github.com/thomaspoignant/go-feature-flag/issues/6623)) ([0031997](https://github.com/thomaspoignant/go-feature-flag/commit/003199714e0605956d1b42c301ac181574dfef33))
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6633](https://github.com/thomaspoignant/go-feature-flag/issues/6633)) ([443a2ed](https://github.com/thomaspoignant/go-feature-flag/commit/443a2ed8e11cdda671e3d7290f4f202773fed5c3))
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6659](https://github.com/thomaspoignant/go-feature-flag/issues/6659)) ([61ef8b8](https://github.com/thomaspoignant/go-feature-flag/commit/61ef8b831e593871df13470744ebafcd30c591ad))
+
 ## [0.8.2](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.1...modules/core/v0.8.2) (2026-11-18)
 
 
