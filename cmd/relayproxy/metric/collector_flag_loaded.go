@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	prom "github.com/prometheus/client_golang/prometheus"
-	ffclient "github.com/thomaspoignant/go-feature-flag"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 )
@@ -14,7 +14,7 @@ const flagLoadedEvaluationKey = "gofeatureflag-flag-loaded-metric"
 
 // FlagsetSource gives access to the flagsets currently loaded by the relay proxy.
 type FlagsetSource interface {
-	AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error)
+	AllFlagSets() (map[string]flagset.Client, error)
 }
 
 type flagLoadedCollector struct {

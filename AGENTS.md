@@ -50,8 +50,9 @@ OpenFeature SDKs → Relay Proxy (cmd/relayproxy/) → GO Module (ffclient)
 - `cmd/`: Applications (relayproxy, cli, lint, jsonschema-generator, wasm)
 - `retriever/`, `exporter/`, `notifier/`: Integration packages
 - `modules/`: Separate Go modules (`core` only)
-- `internal/`: Internal packages (cache, flagstate, notification, signer)
+- `internal/`: Internal packages (cache, notification, signer)
 - `ffcontext/`: Evaluation context package
+- `flagstate/`: Flag states returned by bulk evaluation (`AllFlagsState`, `GetFlagStates`)
 - `ffuser/`: User context (legacy)
 - `model/`: DTO models
 - `cmdhelpers/`: Shared CLI helpers (errors, retriever config)
@@ -182,7 +183,7 @@ pre-commit install   # Install pre-commit hooks
 
 ## 🔍 Code Navigation
 
-**Flag Evaluation:** `variation.go` → `feature_flag.go` → `internal/cache/` → `internal/flagstate/`
+**Flag Evaluation:** `variation.go` → `feature_flag.go` → `internal/cache/` → `flagstate/`
 **API Endpoints:** `cmd/relayproxy/api/routes_*.go` → `controller/` → `model/`
 **Configuration:** `config.go` (ffclient), `cmd/relayproxy/config/config.go` (relay proxy)
 **Flag Format:** `.schema/flag-schema.json`, `testdata/flag-config.*`, https://gofeatureflag.org/docs

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v5"
-	ffclient "github.com/thomaspoignant/go-feature-flag"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
 )
 
@@ -31,15 +31,15 @@ func APIKey(c *echo.Context) string {
 
 // FlagSet retrieves the flagset for the given API key from the flagset manager
 // This layer ensure that the flagset manager is initialized and that the API key is valid
-func FlagSet(flagsetManager service.FlagsetManager, apiKey string) (*ffclient.GoFeatureFlag, *echo.HTTPError) {
+func FlagSet(flagsetManager service.FlagsetManager, apiKey string) (flagset.Client, *echo.HTTPError) {
 	if flagsetManager == nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "flagset manager is not initialized")
 	}
-	flagset, err := flagsetManager.FlagSet(apiKey)
+	client, err := flagsetManager.FlagSet(apiKey)
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "error while getting flagset: "+err.Error())
 	}
-	return flagset, nil
+	return client, nil
 }
 
 // FlagKey returns the flagKey path parameter, unescaped.

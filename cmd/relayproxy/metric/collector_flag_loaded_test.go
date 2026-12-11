@@ -12,17 +12,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ffclient "github.com/thomaspoignant/go-feature-flag"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
 )
 
 type fakeFlagsetSource struct {
-	flagsets map[string]*ffclient.GoFeatureFlag
+	flagsets map[string]flagset.Client
 	err      error
 }
 
-func (f fakeFlagsetSource) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error) {
+func (f fakeFlagsetSource) AllFlagSets() (map[string]flagset.Client, error) {
 	return f.flagsets, f.err
 }
 
@@ -67,7 +68,7 @@ other-flag:
 	m, err := NewMetrics()
 	require.NoError(t, err)
 	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
-		flagsets: map[string]*ffclient.GoFeatureFlag{"team-a": teamA, "team-b": teamB},
+		flagsets: map[string]flagset.Client{"team-a": teamA, "team-b": teamB},
 	}))
 
 	expected := `
@@ -162,7 +163,7 @@ experiment-over-with-nested-bucketing-key:
 	m, err := NewMetrics()
 	require.NoError(t, err)
 	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
-		flagsets: map[string]*ffclient.GoFeatureFlag{"default": client},
+		flagsets: map[string]flagset.Client{"default": client},
 	}))
 
 	expected := `
@@ -186,7 +187,7 @@ func TestFlagLoaded_DeletedFlagDisappearsAfterRefresh(t *testing.T) {
 	m, err := NewMetrics()
 	require.NoError(t, err)
 	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
-		flagsets: map[string]*ffclient.GoFeatureFlag{"default": client},
+		flagsets: map[string]flagset.Client{"default": client},
 	}))
 	count, err := testutil.GatherAndCount(m.Registry, "gofeatureflag_flag_loaded")
 	require.NoError(t, err)
@@ -215,10 +216,10 @@ func TestFlagLoaded_NoSeriesWhenFlagsetsUnavailable(t *testing.T) {
 		source FlagsetSource
 	}{
 		{name: "source error", source: fakeFlagsetSource{err: errors.New("no flagsets configured")}},
-		{name: "nil flagset", source: fakeFlagsetSource{flagsets: map[string]*ffclient.GoFeatureFlag{"default": nil}}},
+		{name: "nil flagset", source: fakeFlagsetSource{flagsets: map[string]flagset.Client{"default": nil}}},
 		{
 			name:   "cache not initialized",
-			source: fakeFlagsetSource{flagsets: map[string]*ffclient.GoFeatureFlag{"default": {}}},
+			source: fakeFlagsetSource{flagsets: map[string]flagset.Client{"default": &ffclient.GoFeatureFlag{}}},
 		},
 	}
 	for _, tt := range tests {
@@ -259,7 +260,7 @@ func TestFlagLoaded_SkipsSeriesWithInvalidLabelValues(t *testing.T) {
 	m, err := NewMetrics()
 	require.NoError(t, err)
 	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
-		flagsets: map[string]*ffclient.GoFeatureFlag{"team-a": valid, "bad-\xff": invalid},
+		flagsets: map[string]flagset.Client{"team-a": valid, "bad-\xff": invalid},
 	}))
 
 	expected := `
