@@ -3,12 +3,14 @@ package ffclient
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/internal/notification"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/notifier/logsnotifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -182,9 +184,14 @@ func (g *GoFeatureFlag) GetCacheRefreshDate() time.Time {
 	return g.retrieverManager.GetCacheRefreshDate()
 }
 
-// GetEvaluationContextEnrichment returns the evaluation context enrichment
+// GetEvaluationContextEnrichment returns the evaluation context enrichment applied to evaluations,
+// including the "env" attribute when an Environment is configured (it takes precedence, as in Variation).
 func (g *GoFeatureFlag) GetEvaluationContextEnrichment() map[string]any {
-	return g.config.EvaluationContextEnrichment
+	flagCtx := flag.Context{EvaluationContextEnrichment: maps.Clone(g.config.EvaluationContextEnrichment)}
+	if g.config.Environment != "" {
+		flagCtx.AddIntoEvaluationContextEnrichment("env", g.config.Environment)
+	}
+	return flagCtx.EvaluationContextEnrichment
 }
 
 // ForceRefresh is a function that forces to call the retrievers and refresh the configuration of flags.

@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -245,6 +246,75 @@ func TestFlagConfigurationAPICtrl_Handler_FlagsetMode(t *testing.T) {
 				assert.NoError(t, err)
 				assert.JSONEq(t, string(wantBody), rec.Body.String())
 			}
+		})
+	}
+}
+
+// TestFlagConfigurationAPICtrl_Handler_Environment checks that the configured environment is returned
+// in the evaluation context enrichment, so providers evaluating locally get the same "env" as remote evaluations.
+func TestFlagConfigurationAPICtrl_Handler_Environment(t *testing.T) {
+	retriever := &retrieverconf.RetrieverConf{
+		Kind: retrieverconf.FileRetriever,
+		Path: testdataDir + "/configuration_flags.yaml",
+	}
+	tests := []struct {
+		name   string
+		config *config.Config
+		apiKey string
+		want   map[string]any
+	}{
+		{
+			name: "default mode: environment without enrichment",
+			config: &config.Config{
+				CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "prod"},
+			},
+			want: map[string]any{"env": "prod"},
+		},
+		{
+			name: "default mode: environment overrides env from enrichment",
+			config: &config.Config{
+				CommonFlagSet:               config.CommonFlagSet{Retriever: retriever, Environment: "prod"},
+				EvaluationContextEnrichment: map[string]any{"env": "dev", "team": "a"},
+			},
+			want: map[string]any{"env": "prod", "team": "a"},
+		},
+		{
+			name: "flagset mode: environment of the flagset",
+			config: &config.Config{
+				FlagSets: []config.FlagSet{
+					{
+						Name:          "flagset1",
+						APIKeys:       []string{"flagset1-api-key"},
+						CommonFlagSet: config.CommonFlagSet{Retriever: retriever, Environment: "staging"},
+					},
+				},
+			},
+			apiKey: "flagset1-api-key",
+			want:   map[string]any{"env": "staging"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flagsetManager, err := service.NewFlagsetManager(tt.config, zap.NewNop(), []notifier.Notifier{}, nil, nil)
+			require.NoError(t, err)
+			defer flagsetManager.Close()
+
+			ctrl := controller.NewAPIFlagConfiguration(flagsetManager, metric.Metrics{})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/flag/configuration", strings.NewReader("{}"))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			if tt.apiKey != "" {
+				req.Header.Set(echo.HeaderAuthorization, "Bearer "+tt.apiKey)
+			}
+			require.NoError(t, ctrl.Handler(echo.New().NewContext(req, rec)))
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var got struct {
+				EvaluationContextEnrichment map[string]any `json:"evaluationContextEnrichment"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, tt.want, got.EvaluationContextEnrichment)
 		})
 	}
 }

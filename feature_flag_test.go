@@ -911,20 +911,36 @@ func TestStartWithNegativeIntervalToDisablePolling(t *testing.T) {
 
 func TestGoFeatureFlag_GetEvaluationContextEnrichment(t *testing.T) {
 	tests := []struct {
-		name       string
-		enrichment map[string]any
+		name        string
+		enrichment  map[string]any
+		environment string
+		want        map[string]any
 	}{
 		{
 			name:       "nil enrichment",
 			enrichment: nil,
+			want:       nil,
 		},
 		{
 			name:       "empty enrichment",
 			enrichment: map[string]any{},
+			want:       map[string]any{},
 		},
 		{
 			name:       "non-empty enrichment",
 			enrichment: map[string]any{"foo": "bar", "num": 42},
+			want:       map[string]any{"foo": "bar", "num": 42},
+		},
+		{
+			name:        "environment without enrichment",
+			environment: "prod",
+			want:        map[string]any{"env": "prod"},
+		},
+		{
+			name:        "environment overrides env from enrichment",
+			enrichment:  map[string]any{"env": "dev", "foo": "bar"},
+			environment: "prod",
+			want:        map[string]any{"env": "prod", "foo": "bar"},
 		},
 	}
 
@@ -933,10 +949,11 @@ func TestGoFeatureFlag_GetEvaluationContextEnrichment(t *testing.T) {
 			gff, err := ffclient.New(ffclient.Config{
 				Retriever:                   &fileretriever.Retriever{Path: "testdata/flag-config.yaml"},
 				EvaluationContextEnrichment: tt.enrichment,
+				Environment:                 tt.environment,
 			})
 			assert.NoError(t, err)
 			got := gff.GetEvaluationContextEnrichment()
-			assert.Equal(t, tt.enrichment, got)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
