@@ -349,7 +349,6 @@ func TestBoolVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -811,7 +810,6 @@ func TestBoolVariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -1129,7 +1127,6 @@ func TestFloat64Variation(t *testing.T) {
 			if !tt.args.disableInit {
 				config := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -1450,7 +1447,6 @@ func TestFloat64VariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -1747,7 +1743,6 @@ func TestJSONArrayVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -2057,7 +2052,6 @@ func TestJSONArrayVariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -2338,7 +2332,6 @@ func TestJSONVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -2571,7 +2564,6 @@ func TestJSONVariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -2882,7 +2874,6 @@ func TestStringVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -3115,7 +3106,6 @@ func TestStringVariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -3425,7 +3415,6 @@ func TestIntVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -3699,7 +3688,6 @@ func TestIntVariationDetails(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,
@@ -4070,7 +4058,6 @@ func TestRawVariation(t *testing.T) {
 			if !tt.args.disableInit {
 				c := retriever.ManagerConfig{
 					FileFormat:              "YAML",
-					DisableNotifierOnInit:   false,
 					StartWithRetrieverError: false,
 					EnablePollingJitter:     true,
 					PollingInterval:         500,

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"go.uber.org/zap"
 )
@@ -248,6 +249,55 @@ flagSets:
 				assert.NoError(t, got.IsValid())
 				got.ForceReloadAPIKeys()
 				assert.True(t, got.IsAuthenticationEnabled(), "studio mode always requires an API key")
+			}
+		})
+	}
+}
+
+func TestStudioDisableNotifier(t *testing.T) {
+	const body = `flagSets:
+  - name: team-a
+    apiKeys:
+      - key-a
+    retrievers:
+      - kind: file
+        path: /tmp/flags.yaml
+    disableNotifier: onInit
+  - name: team-b
+    apiKeys:
+      - key-b
+    retrievers:
+      - kind: file
+        path: /tmp/flags.yaml`
+	tests := []struct {
+		name   string
+		option string
+		wantA  notifier.DisableMode
+		wantB  notifier.DisableMode
+		legacy bool
+	}{
+		{name: "studio values kept by default", wantA: notifier.DisableOnInit, wantB: ""},
+		{name: "root always replaces studio values", option: "disableNotifier: always\n", wantA: notifier.DisableAlways, wantB: notifier.DisableAlways},
+		{name: "root never replaces studio values", option: "disableNotifier: never\n", wantA: notifier.DisableNever, wantB: notifier.DisableNever},
+		{name: "root legacy onInit", option: "disableNotifierOnInit: true\n", wantA: "", wantB: "", legacy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newStudioServer(t, body, "")
+			configFile := testutils.CopyContentToNewTempFile(t,
+				tt.option+"studio:\n  url: "+srv.URL+"/flagsets.yaml\n")
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "Location of your config file")
+			require.NoError(t, f.Parse([]string{"--config=" + configFile.Name()}))
+
+			loader := config.NewConfigLoader(f, zap.NewNop(), "1.0.0", false)
+			for range 2 {
+				got, err := loader.ToConfig()
+				require.NoError(t, err)
+				require.Len(t, got.FlagSets, 2)
+				assert.Equal(t, tt.wantA, got.FlagSets[0].DisableNotifier)
+				assert.Equal(t, tt.wantB, got.FlagSets[1].DisableNotifier)
+				assert.Equal(t, tt.legacy, got.FlagSets[0].DisableNotifierOnInit)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 )
 
 // flagSetMode is where the relay proxy gets its flagSets from.
@@ -85,11 +86,15 @@ type CommonFlagSet struct {
 	// Default: false
 	EnablePollingJitter bool `mapstructure:"enablePollingJitter" koanf:"enablepollingjitter"`
 
+	// DisableNotifier (optional) controls when the notifiers are skipped:
+	// "never" calls them on every change, "onInit" skips them when the flags are loaded for the first time,
+	// and "always" never calls them (useful when another relay proxy already notifies the same changes).
+	// Default: never
+	DisableNotifier notifier.DisableMode `mapstructure:"disableNotifier" koanf:"disablenotifier"`
+
+	// Deprecated: Use DisableNotifier set to "onInit" instead.
 	// DisableNotifierOnInit (optional) set to true if you do not want to call any notifier
-	// when the flags are loaded.
-	// This is useful if you do not want a Slack/Webhook notification saying that
-	// the flags have been added every time you start the application.
-	// Default is set to false for backward compatibility.
+	// when the flags are loaded. It is ignored when DisableNotifier is set.
 	// Default: false
 	DisableNotifierOnInit bool `mapstructure:"disableNotifierOnInit" koanf:"disablenotifieroninit"`
 
