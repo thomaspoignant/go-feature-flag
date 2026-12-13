@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.5.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.4.0...openfeature/providers/python-provider/v1.5.0) (2026-12-13)
+
+
+### 🚀 New Features
+
+* **python-provider:** bump WASM to 0.3.2 ([#6695](https://github.com/thomaspoignant/go-feature-flag/issues/6695)) ([9541789](https://github.com/thomaspoignant/go-feature-flag/commit/95417894e4b1147cd7ba1c74fa0a061a1d33801a))
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump github.com/apache/thrift to v0.25.0 ([#6629](https://github.com/thomaspoignant/go-feature-flag/issues/6629)) ([f47b69f](https://github.com/thomaspoignant/go-feature-flag/commit/f47b69fe736cf967a41d38460f9cbdcc04d81ae9))
+
+
+### 🔧 Chores
+
+* **python-provider:** sync uv.lock and test against openfeature-sdk 0.11 ([#6687](https://github.com/thomaspoignant/go-feature-flag/issues/6687)) ([c11e340](https://github.com/thomaspoignant/go-feature-flag/commit/c11e340c0f669efd3afae2b9e55ea022ac1a282e))
+* Update openfeature-sdk requirement ([#6671](https://github.com/thomaspoignant/go-feature-flag/issues/6671)) ([bd2a407](https://github.com/thomaspoignant/go-feature-flag/commit/bd2a4070f84a89ae9d9c79eba9c66201a02af187))
+
 ## [1.4.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.3.0...openfeature/providers/python-provider/v1.4.0) (2026-11-17)
 
 
