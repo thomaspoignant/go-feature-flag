@@ -350,7 +350,7 @@ jobs:
           cache: false
       - uses: acifani/setup-tinygo@f51bf108c9895381060398804ce6cf6f62692106 # v3.0.1
         with:
-          tinygo-version: "0.40.1"
+          tinygo-version: "0.45.0"
       - run: make build-wasm
       - run: make build-wasi
       - name: Verify the binaries carry the expected shadow stack size
