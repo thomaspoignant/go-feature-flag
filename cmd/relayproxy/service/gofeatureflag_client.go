@@ -58,24 +58,29 @@ func NewGoFeatureFlagClient(
 		return nil, err
 	}
 
-	notif := make([]notifier.Notifier, 0, len(notifiers))
-	if cFlagSet.Notifiers != nil {
-		notif, err = initNotifier(cFlagSet.Notifiers)
-		if err != nil {
-			return nil, err
-		}
+	disableMode, err := notifier.ResolveDisableMode(
+		cFlagSet.DisableNotifier,
+		cFlagSet.DisableNotifierOnInit, //nolint:staticcheck // deprecated
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	// backward compatibility for the notifier field, it was called "notifier" instead of "notifiers"
-	// fixed in version v1.46.0
-	if len(notif) == 0 && cFlagSet.FixNotifiers != nil { // nolint: staticcheck
-		notif, err = initNotifier(cFlagSet.FixNotifiers) // nolint: staticcheck
+	notif := make([]notifier.Notifier, 0, len(notifiers))
+	if disableMode != notifier.DisableAlways {
+		notif, err = initFlagSetNotifiers(cFlagSet)
 		if err != nil {
 			return nil, err
 		}
 	}
-	// end of backward compatibility for the notifier field in version v1.66.0
 	notif = append(notif, notifiers...)
+
+	// "always" only drops the notifiers of the flagset, the SSE and websocket ones must keep running.
+	disableNotifier := cFlagSet.DisableNotifier
+	disableNotifierOnInit := cFlagSet.DisableNotifierOnInit //nolint:staticcheck // deprecated
+	if disableMode == notifier.DisableAlways {
+		disableNotifier, disableNotifierOnInit = notifier.DisableNever, false
+	}
 
 	f := ffclient.Config{
 		PollingInterval: time.Duration(
@@ -89,7 +94,8 @@ func NewGoFeatureFlagClient(
 		DataExporters:                   exporters,
 		StartWithRetrieverError:         cFlagSet.StartWithRetrieverError,
 		EnablePollingJitter:             cFlagSet.EnablePollingJitter,
-		DisableNotifierOnInit:           cFlagSet.DisableNotifierOnInit,
+		DisableNotifier:                 disableNotifier,
+		DisableNotifierOnInit:           disableNotifierOnInit, //nolint:staticcheck // deprecated
 		EvaluationContextEnrichment:     cFlagSet.EvaluationContextEnrichment,
 		PersistentFlagConfigurationFile: cFlagSet.PersistentFlagConfigurationFile,
 		Name:                            &cFlagSet.Name,
@@ -99,6 +105,30 @@ func NewGoFeatureFlagClient(
 		return nil, err
 	}
 	return client, nil
+}
+
+// initFlagSetNotifiers builds the notifiers configured in the flagset.
+func initFlagSetNotifiers(cFlagSet *config.FlagSet) ([]notifier.Notifier, error) {
+	notif := make([]notifier.Notifier, 0)
+	if cFlagSet.Notifiers != nil {
+		var err error
+		notif, err = initNotifier(cFlagSet.Notifiers)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// backward compatibility for the notifier field, it was called "notifier" instead of "notifiers"
+	// fixed in version v1.46.0
+	if len(notif) == 0 && cFlagSet.FixNotifiers != nil { // nolint: staticcheck
+		var err error
+		notif, err = initNotifier(cFlagSet.FixNotifiers) // nolint: staticcheck
+		if err != nil {
+			return nil, err
+		}
+	}
+	// end of backward compatibility for the notifier field in version v1.66.0
+	return notif, nil
 }
 
 // initLeveledLogger initializes the leveled logger

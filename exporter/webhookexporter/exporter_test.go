@@ -3,6 +3,7 @@ package webhookexporter
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"os"
 	"testing"
 
@@ -178,9 +179,29 @@ func TestWebhook_Export(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			// The relay proxy passes the maps of its configuration and compares them on every
+			// reload: adding the hostname or the signature to them made every reload look like a
+			// configuration change.
+			name: "leaves the caller's meta and headers unchanged",
+			fields: fields{
+				EndpointURL: "http://valid.com/webhook",
+				Secret:      "secret",
+				httpClient:  testutils.HTTPClientMock{StatusCode: 200, ForceError: false},
+				Meta:        map[string]string{"env": "prod"},
+				Headers:     map[string][]string{"Authorization": {"Bearer auth_token"}},
+			},
+			args: args{
+				logger: logger,
+				featureEvents: []exporter.ExportableEvent{
+					exporter.FeatureEvent{Kind: "feature", UserKey: "ABCD", Key: "random-key", Source: "SERVER"},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			callerMeta, callerHeaders := maps.Clone(tt.fields.Meta), maps.Clone(tt.fields.Headers)
 			f := &Exporter{
 				EndpointURL: tt.fields.EndpointURL,
 				Secret:      tt.fields.Secret,
@@ -195,6 +216,11 @@ func TestWebhook_Export(t *testing.T) {
 			}
 
 			assert.NoError(t, err)
+			assert.Equal(t, callerMeta, tt.fields.Meta, "the caller's meta must not change")
+			assert.Equal(t, callerHeaders, tt.fields.Headers, "the caller's headers must not change")
+			if tt.fields.Secret != "" {
+				assert.NotEmpty(t, tt.fields.httpClient.Signature, "the request is still signed")
+			}
 			if tt.expected.bodyFilePath != "" {
 				c, err := os.ReadFile(tt.expected.bodyFilePath)
 				assert.NoError(t, err)

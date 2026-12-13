@@ -9,6 +9,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/internal/notification"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/notifier/logsnotifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -96,9 +97,13 @@ func initializeRetrieverManager(config Config) (*retriever.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	disableNotifier, err := notifier.ResolveDisableMode(config.DisableNotifier, config.DisableNotifierOnInit)
+	if err != nil {
+		return nil, err
+	}
 	mngrConfig := retriever.ManagerConfig{
 		FileFormat:                      config.FileFormat,
-		DisableNotifierOnInit:           config.DisableNotifierOnInit,
+		DisableNotifier:                 disableNotifier,
 		PersistentFlagConfigurationFile: config.PersistentFlagConfigurationFile,
 		StartWithRetrieverError:         config.StartWithRetrieverError,
 		EnablePollingJitter:             config.EnablePollingJitter,

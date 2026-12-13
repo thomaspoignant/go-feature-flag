@@ -5,6 +5,11 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -592,6 +597,44 @@ func TestNewGoFeatureFlagClient_ProxyConfNil(t *testing.T) {
 	)
 }
 
+func TestNewGoFeatureFlagClient_InvalidNotifierConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  config.CommonFlagSet
+		wantErr string
+	}{
+		{
+			name:    "invalid disable mode",
+			config:  config.CommonFlagSet{DisableNotifier: "invalid"},
+			wantErr: `invalid disableNotifier "invalid"`,
+		},
+		{
+			name: "unsupported notifier kind",
+			config: config.CommonFlagSet{
+				Notifiers: []config.NotifierConf{{Kind: "unsupported"}},
+			},
+			wantErr: `invalid notifier: kind "unsupported" is not supported`,
+		},
+		{
+			name: "unsupported legacy notifier kind",
+			config: config.CommonFlagSet{
+				FixNotifiers: []config.NotifierConf{{Kind: "unsupported"}}, //nolint:staticcheck // test the deprecated notifier field
+			},
+			wantErr: `invalid notifier: kind "unsupported" is not supported`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, err := NewGoFeatureFlagClient(&config.FlagSet{CommonFlagSet: tt.config}, zap.NewNop(), nil)
+			if client != nil {
+				t.Cleanup(client.Close)
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Nil(t, client)
+		})
+	}
+}
+
 func TestSetKafkaConfig(t *testing.T) {
 	t.Run(
 		"should have a SCRAMClientGeneratorFunc if SCRAM is enabled and use SCRAM-SHA-512 mechanism",
@@ -940,4 +983,60 @@ func Test_initLeveledLogger_FlagsetAttribute(t *testing.T) {
 			})
 		}
 	})
+}
+
+type countingNotifier struct{ calls atomic.Int32 }
+
+func (n *countingNotifier) Notify(notifier.DiffCache) error {
+	n.calls.Add(1)
+	return nil
+}
+
+func TestNewGoFeatureFlagClient_DisableNotifierAlwaysKeepsInjectedNotifiers(t *testing.T) {
+	tests := []struct {
+		name        string
+		mode        notifier.DisableMode
+		wantWebhook bool
+	}{
+		{name: "never", mode: notifier.DisableNever, wantWebhook: true},
+		{name: "always", mode: notifier.DisableAlways, wantWebhook: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var webhookCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				webhookCalls.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			flagFile := filepath.Join(t.TempDir(), "flags.yaml")
+			require.NoError(t, os.WriteFile(flagFile, []byte(
+				"flag1:\n  variations:\n    a: true\n    b: false\n  defaultRule:\n    variation: a\n"), 0o600))
+
+			injected := &countingNotifier{}
+			goff, err := NewGoFeatureFlagClient(&config.FlagSet{
+				CommonFlagSet: config.CommonFlagSet{
+					PollingInterval: 1000,
+					DisableNotifier: tt.mode,
+					Notifiers:       []config.NotifierConf{{Kind: config.WebhookNotifier, EndpointURL: srv.URL}},
+					Retrievers: &[]retrieverconf.RetrieverConf{
+						{Kind: "file", Path: flagFile},
+					},
+				},
+			}, zap.NewNop(), []notifier.Notifier{injected})
+			require.NoError(t, err)
+			defer goff.Close()
+
+			assert.Eventually(t, func() bool { return injected.calls.Load() > 0 },
+				3*time.Second, 20*time.Millisecond)
+			if tt.wantWebhook {
+				assert.Eventually(t, func() bool { return webhookCalls.Load() > 0 },
+					3*time.Second, 20*time.Millisecond)
+			} else {
+				time.Sleep(300 * time.Millisecond)
+				assert.Zero(t, webhookCalls.Load())
+			}
+		})
+	}
 }

@@ -318,4 +318,22 @@ func Test_webhookNotifier_no_meta_data(t *testing.T) {
 	_ = json.Unmarshal([]byte(mockHTTPClient.Body), &m)
 
 	assert.NotEmpty(t, m["meta"])
+
+	// The hostname is added to the payload, not to the caller's map: the relay proxy compares
+	// its configuration, which holds that map, on every reload.
+	callerMeta := map[string]string{"env": "prod"}
+	c = Notifier{
+		EndpointURL: "http://webhook.example/hook",
+		Meta:        callerMeta,
+		httpClient:  mockHTTPClient,
+		init:        sync.Once{},
+	}
+	assert.NoError(t, c.Notify(diff))
+	assert.Equal(t, map[string]string{"env": "prod"}, callerMeta)
+	var sent struct {
+		Meta map[string]string `json:"meta"`
+	}
+	assert.NoError(t, json.Unmarshal([]byte(mockHTTPClient.Body), &sent))
+	assert.Equal(t, "prod", sent.Meta["env"])
+	assert.NotEmpty(t, sent.Meta["hostname"])
 }

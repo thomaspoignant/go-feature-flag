@@ -235,6 +235,27 @@ func TestCmdEvaluate(t *testing.T) {
 			expectedResult: "testdata/res/check-s3.json",
 		},
 		{
+			name: "should return configuration of s3 retriever with path-style addressing when using check-mode",
+			args: []string{
+				"--kind",
+				"s3",
+				"--bucket",
+				"Bucket",
+				"--item",
+				"valid",
+				"--path-style",
+				"--flag",
+				"test-flag",
+				"--ctx",
+				`{"targetingKey": "user-123"}`,
+				"--format",
+				"yaml",
+				"--check-mode",
+			},
+			wantErr:        assert.NoError,
+			expectedResult: "testdata/res/check-s3-path-style.json",
+		},
+		{
 			name: "should return configuration of GCS retriever when using check-mode",
 			args: []string{
 				"--kind",

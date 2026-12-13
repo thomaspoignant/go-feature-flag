@@ -1,9 +1,9 @@
 module github.com/thomaspoignant/go-feature-flag/modules/core
 
-go 1.25.14
+go 1.26.12
 
 require (
-	github.com/diegoholiveira/jsonlogic/v3 v3.11.0
+	github.com/diegoholiveira/jsonlogic/v3 v3.11.3
 	github.com/google/go-cmp v0.7.0
 	github.com/nikunjy/rules v1.5.0
 	github.com/stretchr/testify v1.12.1
@@ -12,7 +12,7 @@ require (
 // github.com/go-feature-flag/rules is our maintained fork of github.com/nikunjy/rules (slow to merge changes).
 // It adds proper semver support (prerelease comparison, see https://github.com/thomaspoignant/go-feature-flag/issues/4736)
 // and rejects invalid rule syntax at parse time.
-replace github.com/nikunjy/rules => github.com/go-feature-flag/rules v0.0.0-20261118103042-e9704fa7a06c
+replace github.com/nikunjy/rules => github.com/go-feature-flag/rules v0.0.0-20261213172105-a3e13064ce93
 
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect

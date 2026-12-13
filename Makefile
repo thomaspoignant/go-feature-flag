@@ -117,8 +117,8 @@ verify: ## Run go mod verify for all modules to validate checksums match go.sum
 # cloud.google.com/go/compute/metadata in workspace mode. v1.12.0 is the first version without it.
 # Remove it once we drop xitongsys/parquet-go.
 #
-# "go work sync" pushes the root module's dependency versions into modules/core and cmd/wasm, which
-# bumps their go directive to 1.26. Those 2 modules must stay on go 1.25 to remain compatible with tinygo.
+# "go work sync" pushes the root module's dependency versions into modules/core and cmd/wasm.
+# All 3 modules are on go 1.26 (TinyGo 0.45 needs Go 1.26+ to build cmd/wasm).
 workspace-init:
 	go work init
 	$(foreach module, $(ALL_GO_MOD_DIRS), go work use $(module);)

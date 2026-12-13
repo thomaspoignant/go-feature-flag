@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -99,15 +100,18 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 			c.httpClient = internal.DefaultHTTPClient()
 		}
 
-		if c.Meta == nil {
-			c.Meta = make(map[string]string)
+		// A copy: the caller's map (e.g. the relay proxy's configuration) must not change.
+		meta := maps.Clone(c.Meta)
+		if meta == nil {
+			meta = make(map[string]string)
 		}
 
 		// if no hostname provided we return the hostname of the current machine
-		if _, ok := c.Meta["hostname"]; !ok {
+		if _, ok := meta["hostname"]; !ok {
 			hostname, _ := os.Hostname()
-			c.Meta["hostname"] = hostname
+			meta["hostname"] = hostname
 		}
+		c.Meta = meta
 	})
 
 	endpointURL, err := url.Parse(c.EndpointURL)

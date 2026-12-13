@@ -22,7 +22,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "openfeature-sdk>=0.8.4,<0.11.0",
+    "openfeature-sdk>=0.8.4,<0.12.0",
     "openfeature-provider-ofrep>=0.3.0",
     # Not imported directly: floor for the transitive dep (via ofrep -> requests) to exclude CVE-affected versions.
     "idna>=3.15",

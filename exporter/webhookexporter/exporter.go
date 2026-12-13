@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"sync"
@@ -72,14 +73,17 @@ func (f *Exporter) Export(
 			f.httpClient = internal.DefaultHTTPClient()
 		}
 
-		if f.Meta == nil {
-			f.Meta = make(map[string]string)
+		// A copy: the caller's map (e.g. the relay proxy's configuration) must not change.
+		meta := maps.Clone(f.Meta)
+		if meta == nil {
+			meta = make(map[string]string)
 		}
 		// if no hostname provided we return the hostname of the current machine
-		if _, ok := f.Meta["hostname"]; !ok {
+		if _, ok := meta["hostname"]; !ok {
 			hostname, _ := os.Hostname()
-			f.Meta["hostname"] = hostname
+			meta["hostname"] = hostname
 		}
+		f.Meta = meta
 	})
 
 	body := webhookPayload{
@@ -91,14 +95,17 @@ func (f *Exporter) Export(
 		return err
 	}
 
-	if f.Headers == nil {
-		f.Headers = map[string][]string{}
+	// A copy per request: the caller's map (e.g. the relay proxy's configuration, compared on
+	// every reload) must not change, and the signature differs for every payload.
+	headers := http.Header(f.Headers).Clone()
+	if headers == nil {
+		headers = http.Header{}
 	}
-	f.Headers["Content-Type"] = []string{"application/json"}
+	headers["Content-Type"] = []string{"application/json"}
 
 	// if a secret is provided, we sign the body and add this signature as a header.
 	if f.Secret != "" {
-		f.Headers["X-Hub-Signature-256"] = []string{signer.Sign(payload, []byte(f.Secret))}
+		headers["X-Hub-Signature-256"] = []string{signer.Sign(payload, []byte(f.Secret))}
 	}
 
 	request, err := http.NewRequestWithContext(
@@ -106,7 +113,7 @@ func (f *Exporter) Export(
 	if err != nil {
 		return err
 	}
-	request.Header = f.Headers
+	request.Header = headers
 	response, err := f.httpClient.Do(request)
 	// Log if something went wrong while calling the webhook.
 	if err != nil {

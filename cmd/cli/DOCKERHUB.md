@@ -12,6 +12,7 @@
   <a href="https://gofeatureflag.org/slack"><img src="https://img.shields.io/badge/join-us%20on%20slack-gray.svg?longCache=true&logo=slack&colorB=green" alt="Join us on slack"></a> 
 </p>
 
+⭐ If GO Feature Flag is useful to you, a [star on GitHub](https://github.com/thomaspoignant/go-feature-flag) helps the project grow.
 
 --- 
 

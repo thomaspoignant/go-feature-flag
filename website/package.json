@@ -89,13 +89,22 @@
     "tinypool": "^2.1.2",
     "katex": "^0.18.2",
     "unified-engine": {
-      "glob@10": "^14.0.2"
+      "glob@10": "^14.0.6"
     },
     "@docusaurus/theme-mermaid": {
       "mermaid": "^11.17.2"
     },
     "sockjs": {
       "uuid": "^11.1.1"
+    },
+    "websocket-driver": "^0.8.3",
+    "@npmcli/map-workspaces": {
+      ".": "^3.0.6",
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.10"
+    },
+    "flat-cache@3": {
+      "rimraf": "^6.1.4"
     }
   }
 }

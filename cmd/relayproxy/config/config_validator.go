@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -32,8 +33,15 @@ func (c *Config) IsValid() error {
 	if c.flagSetMode == flagSetModeLocal && c.Studio.URL != "" {
 		return errors.New("flagSets and studio cannot be used together, remove flagSets from your configuration")
 	}
+	if c.flagSetMode == flagSetModeStudio && c.studioLoadErr != nil {
+		return fmt.Errorf("impossible to load the flagSets from studio: %w", c.studioLoadErr)
+	}
 	if len(c.FlagSets) > 0 {
 		return c.validateFlagSets()
+	}
+	if c.flagSetMode == flagSetModeStudio {
+		// An empty list from Studio is valid: the relay proxy serves no flagset (see IsUsingFlagsets).
+		return nil
 	}
 	return c.validateDefaultMode()
 }
@@ -78,7 +86,16 @@ func (c *Config) validateDefaultMode() error {
 	if err := validateExporters(c.Exporter, c.Exporters); err != nil {
 		return err
 	}
-	return validateNotifiers(c.Notifiers)
+	if err := validateNotifiers(c.Notifiers); err != nil {
+		return err
+	}
+	return validateDisableNotifier(&c.CommonFlagSet)
+}
+
+// validateDisableNotifier validates the disableNotifier option
+func validateDisableNotifier(c *CommonFlagSet) error {
+	_, err := notifier.ResolveDisableMode(c.DisableNotifier, c.DisableNotifierOnInit)
+	return err
 }
 
 // validateFlagSets validates all configured flagsets
@@ -127,7 +144,7 @@ func (c *Config) validateFlagSetCommonConfig(flagset *FlagSet) error {
 	if err := validateNotifiers(flagset.Notifiers); err != nil {
 		return err
 	}
-	return nil
+	return validateDisableNotifier(&flagset.CommonFlagSet)
 }
 
 // validateRetrievers validates the retrievers

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"go.uber.org/zap"
 )
@@ -89,7 +90,7 @@ func TestStudio(t *testing.T) {
 		cache        string            // content of the cache file
 		env          map[string]string // environment variables
 		wantFlagSets []string
-		wantInvalid  bool // flagSets and studio are both set
+		wantErr      string // IsValid's error, "" when the configuration is valid
 	}{
 		{
 			name: "flagSets from the URL, the rest from the file",
@@ -112,7 +113,7 @@ studio:
   url: {{URL}}/flagsets.yaml`,
 			body:         studioYaml,
 			wantFlagSets: []string{"team-file"},
-			wantInvalid:  true,
+			wantErr:      "flagSets and studio cannot be used together",
 		},
 		{
 			name: "toml URL with a query string",
@@ -160,6 +161,29 @@ studio:
 			body:         studioYaml,
 			authHeader:   "Bearer secret",
 			wantFlagSets: []string{},
+			wantErr:      "impossible to load the flagSets from studio",
+		},
+		{
+			// Studio sends no flagSet once no flagset has an API key: the relay proxy serves
+			// nothing, and keeps requiring an API key.
+			name: "an empty flagSets list from studio",
+			fileConfig: `server:
+  port: 2031
+studio:
+  url: {{URL}}/flagsets.json`,
+			body:         `{"flagSets":[]}`,
+			wantFlagSets: []string{},
+		},
+		{
+			// A wrong URL answering with another document must not clear the flagSets.
+			name: "a studio document without flagSets",
+			fileConfig: `server:
+  port: 2031
+studio:
+  url: {{URL}}/flagsets.json`,
+			body:         `{"status":"ok"}`,
+			wantFlagSets: []string{},
+			wantErr:      "the studio document has no flagSets key",
 		},
 		{
 			name: "server down, flagSets from the cache",
@@ -182,7 +206,7 @@ flagSets:
 studio:
   url: {{URL}}/flagsets.yaml`,
 			wantFlagSets: []string{"team-file"},
-			wantInvalid:  true,
+			wantErr:      "flagSets and studio cannot be used together",
 		},
 		{
 			name: "no studio, flagSets from the file",
@@ -216,8 +240,64 @@ flagSets:
 			require.NoError(t, err)
 			assert.Equal(t, 2031, got.Server.Port)
 			assert.Equal(t, tt.wantFlagSets, flagSetNames(got))
-			if tt.wantInvalid {
-				assert.ErrorContains(t, got.IsValid(), "flagSets and studio cannot be used together")
+			assert.True(t, got.IsUsingFlagsets(), "studio and file flagSets never fall back to the top-level retrievers")
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, got.IsValid(), tt.wantErr)
+				return
+			}
+			if strings.Contains(tt.fileConfig, "studio:") {
+				assert.NoError(t, got.IsValid())
+				got.ForceReloadAPIKeys()
+				assert.True(t, got.IsAuthenticationEnabled(), "studio mode always requires an API key")
+			}
+		})
+	}
+}
+
+func TestStudioDisableNotifier(t *testing.T) {
+	const body = `flagSets:
+  - name: team-a
+    apiKeys:
+      - key-a
+    retrievers:
+      - kind: file
+        path: /tmp/flags.yaml
+    disableNotifier: onInit
+  - name: team-b
+    apiKeys:
+      - key-b
+    retrievers:
+      - kind: file
+        path: /tmp/flags.yaml`
+	tests := []struct {
+		name   string
+		option string
+		wantA  notifier.DisableMode
+		wantB  notifier.DisableMode
+		legacy bool
+	}{
+		{name: "studio values kept by default", wantA: notifier.DisableOnInit, wantB: ""},
+		{name: "root always replaces studio values", option: "disableNotifier: always\n", wantA: notifier.DisableAlways, wantB: notifier.DisableAlways},
+		{name: "root never replaces studio values", option: "disableNotifier: never\n", wantA: notifier.DisableNever, wantB: notifier.DisableNever},
+		{name: "root legacy onInit", option: "disableNotifierOnInit: true\n", wantA: "", wantB: "", legacy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newStudioServer(t, body, "")
+			configFile := testutils.CopyContentToNewTempFile(t,
+				tt.option+"studio:\n  url: "+srv.URL+"/flagsets.yaml\n")
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "", "Location of your config file")
+			require.NoError(t, f.Parse([]string{"--config=" + configFile.Name()}))
+
+			loader := config.NewConfigLoader(f, zap.NewNop(), "1.0.0", false)
+			for range 2 {
+				got, err := loader.ToConfig()
+				require.NoError(t, err)
+				require.Len(t, got.FlagSets, 2)
+				assert.Equal(t, tt.wantA, got.FlagSets[0].DisableNotifier)
+				assert.Equal(t, tt.wantB, got.FlagSets[1].DisableNotifier)
+				assert.Equal(t, tt.legacy, got.FlagSets[0].DisableNotifierOnInit)
 			}
 		})
 	}
@@ -249,6 +329,12 @@ studio:
 			newBody:      twoFlagSets,
 			wantPort:     2031,
 			wantFlagSets: []string{"team-a", "team-b"},
+		},
+		{
+			name:         "the URL serves no flagset",
+			newBody:      "flagSets: []",
+			wantPort:     2031,
+			wantFlagSets: []string{},
 		},
 		{
 			name:         "the file changes, flagSets still from the URL",

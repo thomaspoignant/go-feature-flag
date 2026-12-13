@@ -11,6 +11,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/dto"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
+	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
 )
@@ -18,7 +19,7 @@ import (
 // ManagerConfig is the configuration of the retriever manager.
 type ManagerConfig struct {
 	FileFormat                      string
-	DisableNotifierOnInit           bool
+	DisableNotifier                 notifier.DisableMode
 	PersistentFlagConfigurationFile string
 	StartWithRetrieverError         bool
 	EnablePollingJitter             bool
@@ -203,13 +204,25 @@ func (m *Manager) updateCacheWithRetriever(newFlags map[string]dto.DTO, isInit b
 	err := m.cacheManager.UpdateCache(
 		newFlags,
 		m.logger,
-		!isInit || !m.config.DisableNotifierOnInit,
+		m.shouldNotify(isInit),
 	)
 	if err != nil {
 		m.logger.Error("error: impossible to update the cache of the flags: %v", err)
 		return err
 	}
 	return nil
+}
+
+// shouldNotify tells if the notifiers must be called for this update.
+func (m *Manager) shouldNotify(isInit bool) bool {
+	switch m.config.DisableNotifier {
+	case notifier.DisableAlways:
+		return false
+	case notifier.DisableOnInit:
+		return !isInit
+	default:
+		return true
+	}
 }
 
 // handleFirstRetrieverError is a function that will handle the first error when trying to retrieve
