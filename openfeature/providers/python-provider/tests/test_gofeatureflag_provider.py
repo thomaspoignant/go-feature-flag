@@ -92,7 +92,7 @@ def _generic_test(
                 disable_data_collection=True,
             ),
         )
-        api.set_provider(goff_provider)
+        api.set_provider_and_wait(goff_provider)
         client = api.get_client(domain="test-client")
 
         if evaluation_type == "bool":
@@ -229,7 +229,7 @@ def test_should_return_an_error_if_endpoint_not_available(mock_post):
                 evaluation_type=EvaluationType.REMOTE,
             )
         )
-        api.set_provider(goff_provider)
+        api.set_provider_and_wait(goff_provider)
         client = api.get_client(domain="test-client")
         res = client.get_boolean_details(
             flag_key=flag_key,
@@ -568,7 +568,7 @@ def test_should_call_data_collector_with_exporter_metadata(
             evaluation_type=EvaluationType.INPROCESS,
         )
     )
-    api.set_provider(goff_provider)
+    api.set_provider_and_wait(goff_provider)
     client = api.get_client(domain="test-client")
 
     client.get_boolean_details(
@@ -625,7 +625,7 @@ def test_should_not_call_data_collector_if_not_having_cache(mock_post: Mock):
         )
     )
 
-    api.set_provider(goff_provider)
+    api.set_provider_and_wait(goff_provider)
     client = api.get_client(domain="test-client")
 
     client.get_boolean_details(
@@ -661,7 +661,7 @@ def test_remote_mode_emits_no_feature_events(mock_post: Mock, mock_collector: Mo
         )
     )
 
-    api.set_provider(goff_provider)
+    api.set_provider_and_wait(goff_provider)
     client = api.get_client(domain="test-client")
 
     client.get_boolean_details(
@@ -720,7 +720,7 @@ def test_url_parsing(mock_post):
             evaluation_type=EvaluationType.REMOTE,
         ),
     )
-    api.set_provider(goff_provider)
+    api.set_provider_and_wait(goff_provider)
     client = api.get_client(domain="test-client")
     t = client.get_boolean_details(
         flag_key=flag_key,
@@ -761,7 +761,7 @@ def test_should_call_evaluation_api_with_exporter_metadata(
             evaluation_type=EvaluationType.INPROCESS,
         )
     )
-    api.set_provider(goff_provider)
+    api.set_provider_and_wait(goff_provider)
     client = api.get_client(domain="test-client")
 
     client.get_boolean_details(
