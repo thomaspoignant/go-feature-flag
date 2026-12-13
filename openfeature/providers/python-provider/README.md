@@ -28,6 +28,8 @@ The provider supports two evaluation modes:
 
 ## Initialize your Open Feature client
 
+> `set_provider_and_wait` blocks until the provider is ready: in in-process mode, the flag configuration has been fetched. It raises if initialization fails. With `openfeature-sdk` 0.10 and later, `api.set_provider()` returns immediately and initializes the provider in the background, so evaluations made before it is ready return the default value with a `PROVIDER_NOT_READY` error. On `openfeature-sdk` versions before 0.10, `set_provider_and_wait` does not exist: use `api.set_provider()`, which blocks there.
+
 ### In-Process evaluation (default)
 
 In-Process evaluation fetches the flag configuration from the relay proxy at startup and on a configurable polling interval. Flags are evaluated locally using a bundled WASM module, which gives you lower latency and no per-evaluation network dependency.
@@ -44,7 +46,7 @@ goff_provider = GoFeatureFlagProvider(
         evaluation_type=EvaluationType.INPROCESS,  # default
     )
 )
-api.set_provider(goff_provider)
+api.set_provider_and_wait(goff_provider)
 client = api.get_client(domain="test-client")
 ```
 
@@ -63,7 +65,7 @@ goff_provider = GoFeatureFlagProvider(
         evaluation_type=EvaluationType.REMOTE,
     )
 )
-api.set_provider(goff_provider)
+api.set_provider_and_wait(goff_provider)
 client = api.get_client(domain="test-client")
 ```
 
@@ -129,7 +131,7 @@ else:
 | `urllib3_pool_manager` | `urllib3.PoolManager` | `None` | Custom HTTP client for flag configuration and data collection. Remote evaluation uses the OFREP client, which builds its own |
 
 Usage analytics are collected only while the provider is running — between `initialize()`
-(called for you by `set_provider`) and `shutdown()`. Evaluations outside that window are not
+(called for you by `set_provider_and_wait` or `set_provider`) and `shutdown()`. Evaluations outside that window are not
 recorded: no flush runs to deliver them, and a buffer left to fill would post to the collector
 after `shutdown()` reported it was done. Each such period logs one warning, and the number of
 events dropped is reported if the provider is started again.
