@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.4](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.3...modules/core/v0.8.4) (2026-12-13)
+
+
+### 🔧 Chores
+
+* **core:** lower go directive to 1.26.0 ([#6690](https://github.com/thomaspoignant/go-feature-flag/issues/6690)) ([8fea20c](https://github.com/thomaspoignant/go-feature-flag/commit/8fea20c3902701bc9bb67c749ef47e55c8f797ed))
+
 ## [0.8.3](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.2...modules/core/v0.8.3) (2026-12-13)
 
 
