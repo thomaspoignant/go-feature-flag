@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/stretchr/testify v1.12.1
-	github.com/thomaspoignant/go-feature-flag/modules/core v0.8.3
+	github.com/thomaspoignant/go-feature-flag/modules/core v0.8.4
 )
 
 require (
