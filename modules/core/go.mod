@@ -1,6 +1,6 @@
 module github.com/thomaspoignant/go-feature-flag/modules/core
 
-go 1.25.14
+go 1.26.12
 
 require (
 	github.com/diegoholiveira/jsonlogic/v3 v3.11.3
