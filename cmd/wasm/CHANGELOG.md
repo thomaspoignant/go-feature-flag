@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.2](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.1...cmd/wasm/v0.3.2) (2026-12-13)
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump github.com/apache/thrift to v0.25.0 ([#6629](https://github.com/thomaspoignant/go-feature-flag/issues/6629)) ([f47b69f](https://github.com/thomaspoignant/go-feature-flag/commit/f47b69fe736cf967a41d38460f9cbdcc04d81ae9))
+
+
+### 🔧 Chores
+
+* Bump go-feature-flag/rules fork and TinyGo to 0.45.0 ([#6686](https://github.com/thomaspoignant/go-feature-flag/issues/6686)) ([8b7825a](https://github.com/thomaspoignant/go-feature-flag/commit/8b7825a56c04ec79aed8194f0aeec68f6740c7c1))
+* Bump go-feature-flag/rules fork in all modules ([#6529](https://github.com/thomaspoignant/go-feature-flag/issues/6529)) ([321d9c8](https://github.com/thomaspoignant/go-feature-flag/commit/321d9c8c06ba70328c48a071d76285bd775dc947))
+* **dependency:** Bump module modules/core 0.8.2 ([#6532](https://github.com/thomaspoignant/go-feature-flag/issues/6532)) ([a331deb](https://github.com/thomaspoignant/go-feature-flag/commit/a331debe455bb7abd9f1596f03791abb956485a2))
+* **dependency:** Bump module modules/core 0.8.3 ([#6688](https://github.com/thomaspoignant/go-feature-flag/issues/6688)) ([8e0085f](https://github.com/thomaspoignant/go-feature-flag/commit/8e0085f14dea234f678d572f1ed05b80d036adee))
+* **dependency:** Bump module modules/core 0.8.4 ([#6692](https://github.com/thomaspoignant/go-feature-flag/issues/6692)) ([e3a64d0](https://github.com/thomaspoignant/go-feature-flag/commit/e3a64d07e4f77585c5a29ee6e41d7bb7df4dee6e))
+
 ## [0.3.1](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.0...cmd/wasm/v0.3.1) (2026-11-17)
 
 
