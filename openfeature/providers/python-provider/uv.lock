@@ -242,7 +242,7 @@ dev = [
 requires-dist = [
     { name = "idna", specifier = ">=3.15" },
     { name = "openfeature-provider-ofrep", specifier = ">=0.3.0" },
-    { name = "openfeature-sdk", specifier = ">=0.8.4,<0.11.0" },
+    { name = "openfeature-sdk", specifier = ">=0.8.4,<0.12.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "wasmtime", specifier = ">=47.0.1" },
