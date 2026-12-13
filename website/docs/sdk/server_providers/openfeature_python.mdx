@@ -48,7 +48,7 @@ goff_provider = GoFeatureFlagProvider(
         evaluation_type=EvaluationType.INPROCESS,  # default
     )
 )
-api.set_provider(goff_provider)
+api.set_provider_and_wait(goff_provider)
 client = api.get_client(domain="test-client")
 ```
 
@@ -69,12 +69,16 @@ goff_provider = GoFeatureFlagProvider(
         evaluation_type=EvaluationType.REMOTE,
     )
 )
-api.set_provider(goff_provider)
+api.set_provider_and_wait(goff_provider)
 client = api.get_client(domain="test-client")
 ```
 
   </TabItem>
 </Tabs>
+
+:::info
+`set_provider_and_wait` blocks until the provider is ready: in in-process mode, the flag configuration has been fetched. It raises if initialization fails. With `openfeature-sdk` 0.10 and later, `api.set_provider()` returns immediately and initializes the provider in the background, so evaluations made before it is ready return the default value with a `PROVIDER_NOT_READY` error. On `openfeature-sdk` versions before 0.10, `set_provider_and_wait` does not exist: use `api.set_provider()`, which blocks there.
+:::
 
 ## Evaluate your flag
 

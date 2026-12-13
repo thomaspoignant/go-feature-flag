@@ -11,7 +11,7 @@ from gofeatureflag_python_provider.options import EvaluationType, GoFeatureFlagO
 from gofeatureflag_python_provider.provider import GoFeatureFlagProvider
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
-from openfeature.exception import ErrorCode
+from openfeature.exception import ErrorCode, GeneralError
 from openfeature.flag_evaluation import FlagEvaluationDetails, Reason
 
 _default_evaluation_ctx = EvaluationContext(
@@ -88,7 +88,7 @@ def _setup_provider_and_client(
             data_flush_interval=100000,
         )
     )
-    api.set_provider(provider)
+    api.set_provider_and_wait(provider)
     client = api.get_client(domain="inprocess-test")
     return client
 
@@ -247,7 +247,8 @@ def test_should_error_if_flag_configuration_endpoint_returns_404(mock_urllib3_re
                 evaluation_type=EvaluationType.INPROCESS,
             )
         )
-        api.set_provider(provider)
+        with pytest.raises(GeneralError):
+            api.set_provider_and_wait(provider)
         client = api.get_client(domain="inprocess-test-404")
         got = client.get_boolean_details(
             flag_key="bool_targeting_match",
@@ -271,7 +272,8 @@ def test_should_error_if_endpoint_not_available(mock_urllib3_request):
                 evaluation_type=EvaluationType.INPROCESS,
             )
         )
-        api.set_provider(provider)
+        with pytest.raises(GeneralError):
+            api.set_provider_and_wait(provider)
         client = api.get_client(domain="inprocess-test-500")
         got = client.get_boolean_details(
             flag_key="bool_targeting_match",

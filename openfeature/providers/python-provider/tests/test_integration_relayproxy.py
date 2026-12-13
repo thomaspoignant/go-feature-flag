@@ -71,7 +71,7 @@ def _client(endpoint: str, evaluation_type: EvaluationType) -> Generator:
             disable_data_collection=True,
         )
     )
-    api.set_provider(provider)
+    api.set_provider_and_wait(provider)
     try:
         yield api.get_client(domain=f"integration-{evaluation_type.value}")
     finally:
