@@ -40,8 +40,9 @@ jobs:
         id: filter
         with:
           # Compare the checked-out merge commit with its base, including on fork PRs.
+          # On pull_request, event.before is the previous PR head, not the base: only use it on push.
           token: ""
-          base: ${{ github.event.before || github.event.pull_request.base.sha }}
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
           filters: |
             tooling:
               - &ci '.github/workflows/ci.yml'
@@ -71,7 +72,7 @@ jobs:
         id: modules
         with:
           token: ""
-          base: ${{ github.event.before || github.event.pull_request.base.sha }}
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
           # A file belongs to root when it matches every pattern, so new
           # directories run the root module checks unless excluded here.
           predicate-quantifier: every
