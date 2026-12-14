@@ -439,6 +439,32 @@ func TestInternalFlag_Value_SharedParentsAreResolvedOnce(t *testing.T) {
 	assert.Equal(t, 2*(layers-1), lookups)
 }
 
+func TestInternalFlag_Value_MissingParentIsLookedUpOnce(t *testing.T) {
+	flags := map[string]flag.Flag{}
+	children := []string{"child-a", "child-b", "child-c"}
+	for _, name := range children {
+		flags[name] = boolFlag("enabled", dep("missing", strPtr("enabled"), nil))
+	}
+	lookups := map[string]int{}
+	shared := flag.Context{
+		DefaultSdkValue: false,
+		GetFlag: func(n string) (flag.Flag, bool) {
+			lookups[n]++
+			f, ok := flags[n]
+			return f, ok
+		},
+	}.WithMemo()
+	for _, name := range children {
+		got, details := flags[name].Value(name, ffcontext.NewEvaluationContext("user"), shared)
+		assert.Equal(t, false, got)
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, "missing", details.Metadata[flag.MetadataDependency])
+		assert.Equal(t, flag.DependencyReasonParentNotFound, details.Metadata[flag.MetadataDependencyReason])
+	}
+	// the parent is looked up once for the whole pass, however many flags depend on it.
+	assert.Equal(t, 1, lookups["missing"])
+}
+
 func TestInternalFlag_Value_ParentInErrorIsSurfaced(t *testing.T) {
 	enabledRule := &flag.Rule{VariationResult: strPtr("enabled")}
 	// notVariation would be satisfied by the SDK default variant of a failed parent: the error must not be hidden.

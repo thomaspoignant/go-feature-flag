@@ -54,6 +54,8 @@ type memoizedParent struct {
 	details ResolutionDetails
 	// reach is how many levels of chain the resolution of the parent added below the flag depending on it.
 	reach int
+	// missing is true when the parent does not exist: it is looked up once per memo, and never extends the chain.
+	missing bool
 }
 
 func (d FlagDependency) isSatisfiedBy(parentVariation string) bool {
@@ -151,6 +153,9 @@ func resolveParent(
 	memo := flagContext.memo
 	depth := len(memo.chain)
 	entry, resolved := memo.parents[dep.Flag]
+	if resolved && entry.missing {
+		return ResolutionDetails{Reason: ReasonDisabled}, true, "", ""
+	}
 	if resolved {
 		// same cap as a fresh resolution, so the result does not depend on what was evaluated before.
 		if depth+entry.reach > MaxDependencyDepth {
@@ -170,6 +175,7 @@ func resolveParent(
 	}
 	if !found || parent == nil {
 		// a missing parent is an unmet dependency, not an error (a resolver giving a nil flag is a missing flag).
+		memo.remember(dep.Flag, memoizedParent{missing: true})
 		return ResolutionDetails{Reason: ReasonDisabled}, true, "", ""
 	}
 	// only a parent that exists extends the chain: a missing one must not change the result of other flags.
@@ -183,12 +189,17 @@ func resolveParent(
 	entry.reach = max(memo.deepest-depth, 0)
 	memo.deepest = max(outer, memo.deepest)
 	if !isChainError(entry.details) {
-		if memo.parents == nil {
-			memo.parents = map[string]memoizedParent{}
-		}
-		memo.parents[dep.Flag] = entry
+		memo.remember(dep.Flag, entry)
 	}
 	return entry.details, false, "", ""
+}
+
+// remember keeps the resolution of a parent for the rest of the pass.
+func (m *dependencyMemo) remember(parent string, entry memoizedParent) {
+	if m.parents == nil {
+		m.parents = map[string]memoizedParent{}
+	}
+	m.parents[parent] = entry
 }
 
 // unmetDependency checks the dependencies of the flag, all of them must be met.
