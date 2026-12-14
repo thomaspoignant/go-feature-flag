@@ -2,6 +2,7 @@ package flag
 
 import (
 	"encoding/json"
+	"log/slog"
 	"math"
 	"sync"
 	"unicode/utf8"
@@ -29,7 +30,12 @@ func getCompiledQuery(raw string) *compiledQuery {
 	if c.format == JSONLogicQueryFormat {
 		var rule any
 		if json.Unmarshal([]byte(c.trimmed), &rule) == nil {
-			c.jsonLogic, _ = jsonlogic.Prepare(rule)
+			prepared, err := jsonlogic.Prepare(rule)
+			if err != nil {
+				slog.Error("error while preparing the jsonlogic query",
+					slog.String("query", c.trimmed), slog.Any("error", err))
+			}
+			c.jsonLogic = prepared
 		}
 	}
 	actual, _ := compiledQueryCache.LoadOrStore(raw, c)
