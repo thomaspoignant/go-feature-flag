@@ -3,7 +3,7 @@ module github.com/thomaspoignant/go-feature-flag/openfeature/provider_tests/go-i
 go 1.26.12
 
 require (
-	github.com/open-feature/go-sdk v1.20.0
+	github.com/open-feature/go-sdk v1.20.1
 	github.com/open-feature/go-sdk-contrib/providers/go-feature-flag v1.2.0
 	github.com/stretchr/testify v1.12.1
 )
