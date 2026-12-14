@@ -208,46 +208,68 @@ func (f *InternalFlag) unmetDependency(
 		return nil, "", ""
 	}
 	flagContext = flagContext.WithMemo()
-	memo := flagContext.memo
-	if memo.chain == nil {
-		memo.chain = map[string]struct{}{}
-	}
-	if len(memo.chain) == 0 {
-		memo.root = flagName
-	}
-	memo.chain[flagName] = struct{}{}
-	defer delete(memo.chain, flagName)
+	defer flagContext.memo.enter(flagName)()
 
 	var unmet *unmetCause
 	for _, dep := range deps {
-		if _, inChain := memo.chain[dep.Flag]; inChain {
-			return nil, ErrorFlagConfiguration, circularMessage(flagName, dep.Flag)
-		}
-		details, missing, code, message := resolveParent(dep, evaluationCtx, flagContext)
+		cause, code, message := checkDependency(flagName, dep, evaluationCtx, flagContext)
 		if code != "" {
 			return nil, code, message
 		}
-		if isChainError(details) {
-			return nil, details.ErrorCode, details.ErrorMessage
-		}
-		if details.Reason == ReasonError {
-			// a parent that cannot be evaluated is not an unmet dependency: hiding its error behind a disabled
-			// flag would make the misconfiguration invisible, so the error is surfaced on the child.
-			// a Flag that reports an error without a code must not be read as a met dependency.
-			code := details.ErrorCode
-			if code == "" {
-				code = ErrorCodeGeneral
-			}
-			return nil, code,
-				fmt.Sprintf("dependency %q cannot be evaluated: %s", dep.Flag, details.ErrorMessage)
-		}
-		if reason := unmetReason(dep, details, missing); reason != "" && unmet == nil {
+		if unmet == nil {
 			// keep checking: a cycle, a chain too deep or a parent in error further in the list is reported
 			// whatever its position.
-			unmet = &unmetCause{flag: dep.Flag, reason: reason}
+			unmet = cause
 		}
 	}
 	return unmet, "", ""
+}
+
+// enter adds flagName to the chain being resolved and returns the function that removes it.
+func (m *dependencyMemo) enter(flagName string) func() {
+	if m.chain == nil {
+		m.chain = map[string]struct{}{}
+	}
+	if len(m.chain) == 0 {
+		m.root = flagName
+	}
+	m.chain[flagName] = struct{}{}
+	return func() { delete(m.chain, flagName) }
+}
+
+// checkDependency resolves the parent of one dependency of the flag flagName. It returns the cause when the
+// dependency is unmet, or the error code and message when it cannot be checked (cycle, chain too deep, parent
+// that cannot be evaluated).
+func checkDependency(
+	flagName string,
+	dep FlagDependency,
+	evaluationCtx ffcontext.Context,
+	flagContext Context,
+) (*unmetCause, ErrorCode, string) {
+	if _, inChain := flagContext.memo.chain[dep.Flag]; inChain {
+		return nil, ErrorFlagConfiguration, circularMessage(flagName, dep.Flag)
+	}
+	details, missing, code, message := resolveParent(dep, evaluationCtx, flagContext)
+	if code != "" {
+		return nil, code, message
+	}
+	if isChainError(details) {
+		return nil, details.ErrorCode, details.ErrorMessage
+	}
+	if details.Reason == ReasonError {
+		// a parent that cannot be evaluated is not an unmet dependency: hiding its error behind a disabled
+		// flag would make the misconfiguration invisible, so the error is surfaced on the child.
+		// a Flag that reports an error without a code must not be read as a met dependency.
+		code := details.ErrorCode
+		if code == "" {
+			code = ErrorCodeGeneral
+		}
+		return nil, code, fmt.Sprintf("dependency %q cannot be evaluated: %s", dep.Flag, details.ErrorMessage)
+	}
+	if reason := unmetReason(dep, details, missing); reason != "" {
+		return &unmetCause{flag: dep.Flag, reason: reason}, "", ""
+	}
+	return nil, "", ""
 }
 
 // circularMessage is the error of a flag that is its own ancestor, found when flagName depends on parent.
@@ -271,68 +293,89 @@ func DependencyDiagnostics(flags map[string]InternalFlag) []string {
 	for _, name := range names {
 		f := flags[name]
 		for _, dep := range f.GetDependsOn() {
-			parent, ok := flags[dep.Flag]
-			if !ok {
-				out = append(out, fmt.Sprintf("flag %q depends on flag %q which does not exist", name, dep.Flag))
-				continue
-			}
-			known := knownVariations(&parent)
-			for _, v := range []*string{dep.Variation, dep.NotVariation} {
-				if v != nil && !known[*v] {
-					out = append(out, fmt.Sprintf(
-						"flag %q: dependency on flag %q uses variation %q which the parent does not define",
-						name, dep.Flag, *v))
-				}
-			}
+			out = append(out, dependencyDiagnostics(name, dep, flags)...)
 		}
 	}
 
 	// Cycles and depth are checked on all the declared dependencies. The edge that closes a cycle is reported as
 	// a cycle and ignored for the depth, so the depth of the flags of a cycle is a lower bound.
-	const (
-		inProgress = 1
-		done       = 2
-	)
-	state := map[string]int{}
-	depth := map[string]int{}
-	var stack []string
-	var visit func(name string)
-	visit = func(name string) {
-		state[name] = inProgress
-		stack = append(stack, name)
-		f := flags[name]
-		for _, dep := range f.GetDependsOn() {
-			if _, ok := flags[dep.Flag]; !ok {
-				continue
-			}
-			switch state[dep.Flag] {
-			case inProgress:
-				start := slices.Index(stack, dep.Flag)
-				cycle := append(slices.Clone(stack[start:]), dep.Flag)
-				out = append(out, fmt.Sprintf("%s: %s", circularDependencyMessage, strings.Join(cycle, " -> ")))
-			case 0:
-				visit(dep.Flag)
-				depth[name] = max(depth[name], depth[dep.Flag]+1)
-			default:
-				depth[name] = max(depth[name], depth[dep.Flag]+1)
-			}
-		}
-		stack = stack[:len(stack)-1]
-		state[name] = done
-	}
+	walk := &dependencyWalk{flags: flags, state: map[string]int{}, depth: map[string]int{}}
 	for _, name := range names {
-		if state[name] == 0 {
-			visit(name)
+		if walk.state[name] == walkNew {
+			walk.visit(name)
 		}
 	}
+	out = append(out, walk.cycles...)
 	for _, name := range names {
-		if depth[name] > MaxDependencyDepth {
+		if walk.depth[name] > MaxDependencyDepth {
 			out = append(out, fmt.Sprintf("flag %q: %s, %d levels of dependencies (maximum %d)",
-				name, maxDepthMessage, depth[name], MaxDependencyDepth))
+				name, maxDepthMessage, walk.depth[name], MaxDependencyDepth))
 		}
 	}
 	slices.Sort(out)
 	return slices.Compact(out) // the same parent listed twice must not repeat a message
+}
+
+// dependencyDiagnostics reports the problems of one dependency of the flag name.
+func dependencyDiagnostics(name string, dep FlagDependency, flags map[string]InternalFlag) []string {
+	parent, ok := flags[dep.Flag]
+	if !ok {
+		return []string{fmt.Sprintf("flag %q depends on flag %q which does not exist", name, dep.Flag)}
+	}
+	var out []string
+	known := knownVariations(&parent)
+	for _, v := range []*string{dep.Variation, dep.NotVariation} {
+		if v != nil && !known[*v] {
+			out = append(out, fmt.Sprintf(
+				"flag %q: dependency on flag %q uses variation %q which the parent does not define",
+				name, dep.Flag, *v))
+		}
+	}
+	return out
+}
+
+const (
+	walkNew        = 0
+	walkInProgress = 1
+	walkDone       = 2
+)
+
+// dependencyWalk is a depth first walk of the declared dependencies, which finds the cycles and the depth of
+// the chain of every flag.
+type dependencyWalk struct {
+	flags  map[string]InternalFlag
+	state  map[string]int
+	depth  map[string]int
+	stack  []string
+	cycles []string
+}
+
+func (w *dependencyWalk) visit(name string) {
+	w.state[name] = walkInProgress
+	w.stack = append(w.stack, name)
+	f := w.flags[name]
+	for _, dep := range f.GetDependsOn() {
+		w.follow(name, dep.Flag)
+	}
+	w.stack = w.stack[:len(w.stack)-1]
+	w.state[name] = walkDone
+}
+
+// follow walks the dependency of the flag name on parent, and raises the depth of name accordingly.
+func (w *dependencyWalk) follow(name, parent string) {
+	if _, ok := w.flags[parent]; !ok {
+		return
+	}
+	if w.state[parent] == walkInProgress {
+		start := slices.Index(w.stack, parent)
+		cycle := append(slices.Clone(w.stack[start:]), parent)
+		w.cycles = append(w.cycles, fmt.Sprintf("%s: %s", circularDependencyMessage, strings.Join(cycle, " -> ")))
+		return
+	}
+	if w.state[parent] == walkNew {
+		w.visit(parent)
+	}
+	w.depth[name] = max(w.depth[name], w.depth[parent]+1)
 }
 
 // knownVariations returns the variations of the flag, including the ones added by its scheduled steps.

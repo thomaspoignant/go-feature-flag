@@ -345,38 +345,50 @@ func TestInternalFlag_Value_DepthMessageDoesNotDependOnTheEvaluationOrder(t *tes
 	assert.Contains(t, fresh.ErrorMessage, `from flag "c0"`)
 }
 
+// randomDependencyGraph builds a random set of flags (up to 7), each depending on up to 2 flags of the set, some of
+// them missing, some disabled and some that cannot be evaluated.
+func randomDependencyGraph(rnd *rand.Rand) (map[string]flag.Flag, []string) {
+	flags := map[string]flag.Flag{}
+	names := make([]string, 1+rnd.Intn(7))
+	for i := range names {
+		names[i] = fmt.Sprintf("f%d", i)
+	}
+	for _, name := range names {
+		var deps []flag.FlagDependency
+		for n := rnd.Intn(3); n > 0; n-- {
+			deps = append(deps, randomDependency(rnd, names))
+		}
+		f := boolFlag([]string{"enabled", "disabled"}[rnd.Intn(2)], deps...)
+		switch rnd.Intn(8) {
+		case 0:
+			f.Disable = testconvert.Bool(true)
+		case 1:
+			f.BucketingKey = strPtr("teamId") // a flag that cannot be evaluated
+		}
+		flags[name] = f
+	}
+	return flags, names
+}
+
+// randomDependency returns a dependency on one of the names (or on a flag that does not exist, sometimes), with
+// a variation or a notVariation.
+func randomDependency(rnd *rand.Rand, names []string) flag.FlagDependency {
+	parent := names[rnd.Intn(len(names))]
+	if rnd.Intn(8) == 0 {
+		parent = "missing"
+	}
+	if rnd.Intn(2) == 0 {
+		return dep(parent, strPtr([]string{"enabled", "disabled"}[rnd.Intn(2)]), nil)
+	}
+	return dep(parent, nil, strPtr([]string{"enabled", "disabled"}[rnd.Intn(2)]))
+}
+
 // a memo shared by a pass gives, for every flag and in any order, the result of a fresh evaluation.
 func TestInternalFlag_Value_SharedMemoGivesTheResultOfAFreshEvaluation(t *testing.T) {
 	rnd := rand.New(rand.NewSource(1))
 	evaluationCtx := ffcontext.NewEvaluationContext("user")
 	for graph := 0; graph < 2000; graph++ {
-		flags := map[string]flag.Flag{}
-		names := make([]string, 1+rnd.Intn(7))
-		for i := range names {
-			names[i] = fmt.Sprintf("f%d", i)
-		}
-		for _, name := range names {
-			var deps []flag.FlagDependency
-			for n := rnd.Intn(3); n > 0; n-- {
-				parent := names[rnd.Intn(len(names))]
-				if rnd.Intn(8) == 0 {
-					parent = "missing"
-				}
-				if rnd.Intn(2) == 0 {
-					deps = append(deps, dep(parent, strPtr([]string{"enabled", "disabled"}[rnd.Intn(2)]), nil))
-				} else {
-					deps = append(deps, dep(parent, nil, strPtr([]string{"enabled", "disabled"}[rnd.Intn(2)])))
-				}
-			}
-			f := boolFlag([]string{"enabled", "disabled"}[rnd.Intn(2)], deps...)
-			switch rnd.Intn(8) {
-			case 0:
-				f.Disable = testconvert.Bool(true)
-			case 1:
-				f.BucketingKey = strPtr("teamId") // a flag that cannot be evaluated
-			}
-			flags[name] = f
-		}
+		flags, names := randomDependencyGraph(rnd)
 
 		type result struct {
 			value   any
