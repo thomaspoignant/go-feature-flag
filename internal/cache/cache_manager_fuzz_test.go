@@ -1,4 +1,4 @@
-package cache_test
+package cache
 
 import (
 	"log/slog"
@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/dto"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -41,11 +40,11 @@ func FuzzConvertToFlagStruct(f *testing.F) {
 `), uint8(0))
 	logger := &fflog.FFLogger{LeveledLogger: slog.New(slog.DiscardHandler)}
 	f.Fuzz(func(t *testing.T, data []byte, format uint8) {
-		flags, err := cache.ConvertToFlagStruct(data, formats[int(format)%len(formats)])
+		flags, err := ConvertToFlagStruct(data, formats[int(format)%len(formats)])
 		if err != nil || hasProgressiveRolloutWithoutStep(flags) {
 			return
 		}
-		cache.NewInMemoryCache(logger).Init(flags)
+		NewInMemoryCache(logger).Init(flags)
 	})
 }
 
