@@ -1,10 +1,9 @@
-package utils_test
+package utils
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/thomaspoignant/go-feature-flag/modules/core/utils"
 )
 
 // FuzzBuildHash checks that the allocation-free hash matches Hash(flag+key)
@@ -18,12 +17,12 @@ func FuzzBuildHash(f *testing.F) {
 	f.Add("flàg", "ключ", uint32(1000))
 	f.Add("flag", "user", uint32(4294967295))
 	f.Fuzz(func(t *testing.T, flagKey, bucketingKey string, maxPercentage uint32) {
-		got := utils.BuildHash(flagKey, bucketingKey, maxPercentage)
+		got := BuildHash(flagKey, bucketingKey, maxPercentage)
 		if maxPercentage == 0 {
 			assert.Equal(t, uint32(0), got)
 			return
 		}
-		assert.Equal(t, utils.Hash(flagKey+bucketingKey)%maxPercentage, got)
+		assert.Equal(t, Hash(flagKey+bucketingKey)%maxPercentage, got)
 		assert.Less(t, got, maxPercentage)
 	})
 }
