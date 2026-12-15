@@ -1,0 +1,61 @@
+package evaluator
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func Test_Evaluate(t *testing.T) {
+	tests := []struct {
+		name          string
+		inputLocation string
+		wantLocation  string
+	}{
+		{
+			name:          "Test with a valid input",
+			inputLocation: "../testdata/local_evaluation_inputs/valid.json",
+			wantLocation:  "../testdata/local_evaluation_outputs/valid.json",
+		},
+		{
+			name:          "Test with invalid json input",
+			inputLocation: "../testdata/local_evaluation_inputs/invalid.json",
+			wantLocation:  "../testdata/local_evaluation_outputs/invalid.json",
+		},
+		{
+			name:          "Test with invalid json input",
+			inputLocation: "../testdata/local_evaluation_inputs/missing-targeting-key.json",
+			wantLocation:  "../testdata/local_evaluation_outputs/missing-targeting-key.json",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content, err := os.ReadFile(tt.inputLocation)
+			assert.NoError(t, err)
+			want, err := os.ReadFile(tt.wantLocation)
+			assert.NoError(t, err)
+			got := Evaluate(string(content))
+			assert.JSONEq(t, string(want), got)
+		})
+	}
+}
+
+// FuzzLocalEvaluation checks that any input yields a JSON result the host can
+// parse, and never a panic (which would trap the WASM instance in production).
+func FuzzLocalEvaluation(f *testing.F) {
+	inputs, err := filepath.Glob("../testdata/local_evaluation_inputs/*.json")
+	require.NoError(f, err)
+	for _, input := range inputs {
+		content, err := os.ReadFile(input)
+		require.NoError(f, err)
+		f.Add(string(content))
+	}
+	f.Fuzz(func(t *testing.T, input string) {
+		got := Evaluate(input)
+		assert.True(t, json.Valid([]byte(got)), "result is not valid JSON: %q", got)
+	})
+}
