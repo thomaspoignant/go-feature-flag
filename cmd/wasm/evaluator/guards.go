@@ -7,7 +7,7 @@
 // would run on every evaluation while the parse it guards is memoized per unique
 // query — the guard would cost more than what it protects.
 
-package main
+package evaluator
 
 import (
 	"fmt"
