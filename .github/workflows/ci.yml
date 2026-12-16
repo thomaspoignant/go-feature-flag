@@ -24,7 +24,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make build
       # Smoke-test the FIPS variant so a dependency that breaks under GOFIPS140
       # is caught in CI rather than at release time.
@@ -44,7 +43,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make lint
 
   Test:
@@ -62,7 +60,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make test
         env:
           # Packages run in parallel and share one Ryuk reaper; a package can
@@ -85,7 +82,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       # `make test` is not portable to Windows (bash loops, tput, -race/CGO,
       # and -tags=docker testcontainers), so run the root module unit tests
       # directly. This surfaces Windows-specific failures in CI.
@@ -106,7 +102,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make coverage
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true" # see Test job
@@ -134,7 +129,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make swagger
       - run: git diff --exit-code --quiet
 
@@ -153,7 +147,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
 
       - name: Load FIPS module version
         run: echo "GOFIPS140=$(cat .fips-version | tr -d '[:space:]')" >> "$GITHUB_ENV"
@@ -181,7 +174,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - name: Set up Maven
         uses: stCarolas/setup-maven@d6af6abeda15e98926a57b5aa970a96bb37f97d1 # v5
         with:
@@ -214,7 +206,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - name: Run benchmark
         run: make bench | tee bench-output.txt
       - name: Read benchmark CPU
@@ -294,7 +285,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make verify
 
   Tidy:
@@ -312,7 +302,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - run: make tidy-check
 
   Govulncheck:
@@ -330,7 +319,6 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-          cache: false
       - name: Run govulncheck
         run: make vuln-check-relayproxy
 
@@ -347,7 +335,7 @@ jobs:
         with:
           go-version-file: cmd/wasm/go.mod
           check-latest: true
-          cache: false
+          cache-dependency-path: cmd/wasm/go.sum
       - uses: acifani/setup-tinygo@f51bf108c9895381060398804ce6cf6f62692106 # v3.0.1
         with:
           tinygo-version: "0.45.0"
