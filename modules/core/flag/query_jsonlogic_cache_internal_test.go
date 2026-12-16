@@ -42,6 +42,15 @@ func TestGetCompiledQuery(t *testing.T) {
 	}
 }
 
+func TestPrepareJSONLogic_UnsupportedRule(t *testing.T) {
+	assert.Nil(t, prepareJSONLogic("q", map[string]any{"==": []any{1, 1}}), "int is not a JSON type")
+}
+
+func TestEvaluateRule_UnpreparedJSONLogic(t *testing.T) {
+	compiled := &compiledQuery{trimmed: `{"==": [1, 1]}`, format: JSONLogicQueryFormat}
+	assert.False(t, evaluateRule(compiled, &queryContext{ctx: ffcontext.NewEvaluationContext("abc")}))
+}
+
 type namedBool bool
 
 type namedString string

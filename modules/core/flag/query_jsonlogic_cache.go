@@ -30,16 +30,21 @@ func getCompiledQuery(raw string) *compiledQuery {
 	if c.format == JSONLogicQueryFormat {
 		var rule any
 		if json.Unmarshal([]byte(c.trimmed), &rule) == nil {
-			prepared, err := jsonlogic.Prepare(rule)
-			if err != nil {
-				slog.Error("error while preparing the jsonlogic query",
-					slog.String("query", c.trimmed), slog.Any("error", err))
-			}
-			c.jsonLogic = prepared
+			c.jsonLogic = prepareJSONLogic(c.trimmed, rule)
 		}
 	}
 	actual, _ := compiledQueryCache.LoadOrStore(raw, c)
 	return actual.(*compiledQuery)
+}
+
+// prepareJSONLogic returns nil and logs the error when the rule cannot be prepared.
+func prepareJSONLogic(query string, rule any) *jsonlogic.Rule {
+	prepared, err := jsonlogic.Prepare(rule)
+	if err != nil {
+		slog.Error("error while preparing the jsonlogic query",
+			slog.String("query", query), slog.Any("error", err))
+	}
+	return prepared
 }
 
 // isJSONLogicTruthy treats false, null, "", 0 and [] as falsy, as per the JsonLogic spec.
