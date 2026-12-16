@@ -283,12 +283,15 @@ func (r *Rule) getVariationFromProgressiveRollout(
 
 		// We are between initial and end
 		initialPercentage := r.ProgressiveRollout.Initial.getPercentage() * PercentageMultiplier
-		if r.ProgressiveRollout.End.getPercentage() == 0 ||
-			r.ProgressiveRollout.End.getPercentage() > 100 {
-			maxPercentage := float64(100)
-			r.ProgressiveRollout.End.Percentage = &maxPercentage
+		// Default the end percentage to 100% when it is unset or out of range.
+		// This is computed locally, without writing it back into the rule, to
+		// avoid mutating the shared flag configuration that is evaluated
+		// concurrently for every user (data race).
+		endPct := r.ProgressiveRollout.End.getPercentage()
+		if endPct == 0 || endPct > 100 {
+			endPct = 100
 		}
-		endPercentage := r.ProgressiveRollout.End.getPercentage() * PercentageMultiplier
+		endPercentage := endPct * PercentageMultiplier
 		nbSec := r.ProgressiveRollout.End.Date.Unix() - r.ProgressiveRollout.Initial.Date.Unix()
 		percentage := endPercentage - initialPercentage
 		percentPerSec := percentage / float64(nbSec)
