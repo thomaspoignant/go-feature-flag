@@ -43,7 +43,7 @@ Exports (besides the TinyGo runtime exports `calloc`/`realloc`/`_start`):
 
 Call sequence for one evaluation:
 
-1. Serialize the input (see `EvaluateInput` in `evaluate_input.go`) to UTF-8
+1. Serialize the input (see `EvaluateInput` in `evaluator/evaluate_input.go`) to UTF-8
    JSON.
 2. `ptr = malloc(len + 1)`, then write the bytes plus a NUL terminator at
    `ptr`.

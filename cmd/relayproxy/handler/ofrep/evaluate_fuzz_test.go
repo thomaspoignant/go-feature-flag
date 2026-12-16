@@ -1,4 +1,4 @@
-package ofrep_test
+package ofrep
 
 import (
 	"encoding/json"
@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
-	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/ofrep"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
@@ -24,7 +23,7 @@ import (
 // FuzzOFREPEvaluate checks that any request body sent to the OFREP endpoints
 // gets a JSON answer that is not a server error, and never panics the handler.
 func FuzzOFREPEvaluate(f *testing.F) {
-	requests, err := filepath.Glob(testdataDir + "/ofrep/*.json")
+	requests, err := filepath.Glob("../../testdata/ofrep/*.json")
 	require.NoError(f, err)
 	for _, file := range requests {
 		content, err := os.ReadFile(file)
@@ -38,14 +37,14 @@ func FuzzOFREPEvaluate(f *testing.F) {
 			PollingInterval: 10000,
 			FileFormat:      "yaml",
 			Retrievers: &[]retrieverconf.RetrieverConf{
-				{Kind: retrieverconf.FileRetriever, Path: configFlagsLocation},
+				{Kind: retrieverconf.FileRetriever, Path: "../../testdata/goff/config_flags.yaml"},
 			},
 		},
 	}, zap.NewNop(), nil, nil, nil)
 	require.NoError(f, err)
 	f.Cleanup(flagsetManager.Close)
 
-	ctrl := ofrep.NewOFREPEvaluate(flagsetManager, metric.Metrics{}, config.OfrepEventStream{})
+	ctrl := NewOFREPEvaluate(flagsetManager, metric.Metrics{}, config.OfrepEventStream{})
 	e := echo.New()
 	e.POST("/ofrep/v1/evaluate/flags/:flagKey", ctrl.Evaluate)
 	e.POST("/ofrep/v1/evaluate/flags", ctrl.BulkEvaluate)
