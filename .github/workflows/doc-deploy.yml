@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+    # The site only reads files under website/, nothing to redeploy otherwise.
+    paths:
+      - "website/**"
+      - ".github/workflows/doc-deploy.yml"
 
 permissions: {}
 

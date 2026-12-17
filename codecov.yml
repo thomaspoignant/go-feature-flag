@@ -19,3 +19,17 @@ coverage:
     project:
       default:
         threshold: 0.1%
+
+# One flag per Go module, uploaded only when that module changed (see ci.yml).
+# carryforward keeps the last coverage of the modules that did not run.
+flag_management:
+  default_rules:
+    carryforward: true
+  individual_flags:
+    - name: root
+    - name: core
+      paths:
+        - modules/core/
+    - name: wasm
+      paths:
+        - cmd/wasm/
