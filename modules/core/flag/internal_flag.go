@@ -226,8 +226,10 @@ func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) (*In
 	}
 
 	// We only keep the steps that are already active (date in the past or now).
-	dueSteps := make([]ScheduledStep, 0, len(*f.Scheduled))
-	for _, step := range *f.Scheduled {
+	// The steps are read from the copy: a rule added by a step is appended as is,
+	// and a later step editing that rule would otherwise modify the original step.
+	dueSteps := make([]ScheduledStep, 0, len(*flagCopy.Scheduled))
+	for _, step := range *flagCopy.Scheduled {
 		if step.Date != nil &&
 			(step.Date.Before(evaluationDate) || step.Date.Equal(evaluationDate)) {
 			dueSteps = append(dueSteps, step)
