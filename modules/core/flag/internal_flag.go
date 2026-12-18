@@ -224,6 +224,12 @@ func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) (*In
 	if err := json.Unmarshal(data, &flagCopy); err != nil {
 		return &InternalFlag{}, err
 	}
+	// A Scheduled pointer that references a nil slice passes the nil check above,
+	// but json marshals that nil slice as null and unmarshals it back into a nil
+	// pointer, so guard against it before dereferencing the copy.
+	if flagCopy.Scheduled == nil {
+		return flagCopy, nil
+	}
 
 	// We only keep the steps that are already active (date in the past or now).
 	// The steps are read from the copy: a rule added by a step is appended as is,

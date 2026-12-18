@@ -142,3 +142,25 @@ func TestInternalFlag_ScheduledStepEditingAddedRuleConcurrentEvaluation(t *testi
 	}
 	wg.Wait()
 }
+
+// A Scheduled pointer that references a nil slice must not panic on evaluation:
+// it survives the nil-pointer check, but the deep copy's json round-trip turns the
+// nil slice into a nil pointer, so the evaluation must guard against it.
+func TestInternalFlag_ScheduledPointerToNilSliceDoesNotPanic(t *testing.T) {
+	var steps []flag.ScheduledStep // nil slice
+	f := flag.InternalFlag{
+		Variations: &map[string]*any{
+			"variation_A": testconvert.Interface("A"),
+			"variation_B": testconvert.Interface("B"),
+		},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("variation_A")},
+		Scheduled:   &steps,
+	}
+
+	assert.NotPanics(t, func() {
+		v, details := f.Value("flag", ffcontext.NewEvaluationContext("user"),
+			flag.Context{DefaultSdkValue: "sdk"})
+		assert.Empty(t, details.ErrorMessage)
+		assert.Equal(t, "A", v)
+	})
+}
