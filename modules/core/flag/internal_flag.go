@@ -289,6 +289,9 @@ func (f *InternalFlag) isExperimentationOver(evaluationDate time.Time) bool {
 }
 
 // IsValid is checking if the current flag is valid.
+// Validating a flag also references its nikunjy queries until its rules are garbage
+// collected: an evaluator that evaluation cached for one of them stays cached across
+// reloads while a loaded rule list uses the query, and is evicted once none does.
 func (f *InternalFlag) IsValid() error {
 	if len(f.GetVariations()) == 0 {
 		return fmt.Errorf("no variation available")
@@ -323,6 +326,8 @@ func (f *InternalFlag) IsValid() error {
 	if f.GetDefaultRule() == nil {
 		return fmt.Errorf("missing default rule")
 	}
+
+	nikunjyEvaluators.retain(f.Rules)
 
 	const isDefaultRule = true
 	// Validate rules
