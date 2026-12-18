@@ -15,8 +15,8 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	controller "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/goff"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/model"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service/stream"
@@ -41,13 +41,13 @@ func (m *mockFlagsetManagerSSE) FlagSetName(_ string) (string, error) {
 
 func (m *mockFlagsetManagerSSE) IsDefaultFlagSet() bool { return m.isDefault }
 
-func (m *mockFlagsetManagerSSE) FlagSet(_ string) (*ffclient.GoFeatureFlag, error) { return nil, nil }
-func (m *mockFlagsetManagerSSE) AllFlagSets() (map[string]*ffclient.GoFeatureFlag, error) {
+func (m *mockFlagsetManagerSSE) FlagSet(_ string) (flagset.Client, error) { return nil, nil }
+func (m *mockFlagsetManagerSSE) AllFlagSets() (map[string]flagset.Client, error) {
 	return nil, nil
 }
-func (m *mockFlagsetManagerSSE) Default() *ffclient.GoFeatureFlag { return nil }
-func (m *mockFlagsetManagerSSE) Close()                           {}
-func (m *mockFlagsetManagerSSE) OnConfigChange(_ *config.Config)  {}
+func (m *mockFlagsetManagerSSE) Default() flagset.Client         { return nil }
+func (m *mockFlagsetManagerSSE) Close()                          {}
+func (m *mockFlagsetManagerSSE) OnConfigChange(_ *config.Config) {}
 
 func Test_SSE_FlagChange(t *testing.T) {
 	tests := []struct {

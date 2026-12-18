@@ -549,8 +549,8 @@ func TestFlagsetManager_Default(t *testing.T) {
 		assert.NotNil(t, manager)
 		defer manager.Close()
 
-		defaultFlagset := manager.Default()
-		assert.Nil(t, defaultFlagset)
+		// assert.Nil also accepts a nil pointer inside a non-nil interface, but callers compare Default() with nil.
+		assert.True(t, manager.Default() == nil)
 	})
 }
 
@@ -633,7 +633,7 @@ func TestFlagsetManager_Close(t *testing.T) {
 		}
 		assert.NotNil(t, manager)
 
-		_, _ = manager.Default().BoolVariation("test-flag-rule-apply", ffcontext.NewEvaluationContext("user-key"), false)
+		_, _ = manager.Default().RawVariation("test-flag-rule-apply", ffcontext.NewEvaluationContext("user-key"), false)
 		assertFlushedOnClose(t, manager, outputDir)
 	})
 
@@ -663,9 +663,9 @@ func TestFlagsetManager_Close(t *testing.T) {
 		}
 		assert.NotNil(t, manager)
 
-		flagset, err := manager.FlagSet("test-api-key")
+		client, err := manager.FlagSet("test-api-key")
 		require.NoError(t, err)
-		_, _ = flagset.BoolVariation("test-flag-rule-apply", ffcontext.NewEvaluationContext("user-key"), false)
+		_, _ = client.RawVariation("test-flag-rule-apply", ffcontext.NewEvaluationContext("user-key"), false)
 		assertFlushedOnClose(t, manager, outputDir)
 	})
 }

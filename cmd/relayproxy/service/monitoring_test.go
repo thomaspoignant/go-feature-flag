@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/flagset"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/model"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/testdata/mock"
@@ -232,7 +232,7 @@ func TestMonitoringInfoErrors(t *testing.T) {
 
 	t.Run("default mode with nil default flagset should return error", func(t *testing.T) {
 		mockManager := &mock.MockFlagsetManager{
-			FlagSets:            map[string]*ffclient.GoFeatureFlag{},
+			FlagSets:            map[string]flagset.Client{},
 			DefaultFlagSet:      nil,
 			IsDefaultFlagSeItem: true,
 			GetFlagSetsErr:      nil,
