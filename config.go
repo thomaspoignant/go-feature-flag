@@ -114,9 +114,8 @@ type Config struct {
 	// you ensure that GO Feature Flag will always start with a configuration but which can be out-dated.
 	PersistentFlagConfigurationFile string
 
-	// Name (optional) is the name of the flagset, this is used to identify the flagset inside the
-	// GO Feature Flag instance. This allow to identify the flagset.
-	// Default: nil
+	// Name identifies the flag set. PostgreSQL matches this name against the flagset column.
+	// A nil, empty or "default" name selects only "default", empty and NULL rows.
 	Name *string
 
 	// offlineMutex is a mutex to protect the Offline field.

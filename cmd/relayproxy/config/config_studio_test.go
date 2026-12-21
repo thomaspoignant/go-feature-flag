@@ -447,6 +447,21 @@ func TestStudioRejectedUpdateKeepsETag(t *testing.T) {
 		status int
 	}{
 		{name: "HTTP error", status: http.StatusServiceUnavailable},
+		{
+			name:   "reserved flagset name",
+			body:   strings.Replace(studioYaml, "name: team-a", "name: default", 1),
+			status: http.StatusOK,
+		},
+		{
+			name: "unnamed PostgreSQL flagset",
+			body: `flagSets:
+  - apiKeys: [key-a]
+    retriever:
+      kind: postgresql
+      uri: postgres://localhost
+      table: flags`,
+			status: http.StatusOK,
+		},
 		{name: "invalid YAML", body: "flagSets: [", status: http.StatusOK},
 		{name: "invalid field type", body: "flagSets: wrong-type", status: http.StatusOK},
 		{

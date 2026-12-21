@@ -30,9 +30,9 @@ type FlagSet struct {
 	// This property is madatory for every flagset, we will use it to filter the flag available.
 	APIKeys []string `mapstructure:"apiKeys" koanf:"apikeys"` //nolint:gosec // G117
 
-	// Name of the flagset.
-	// This allow to identify the flagset.
-	// Default: generated value
+	// Name identifies this flag set. "default" is reserved for the top-level configuration.
+	// PostgreSQL requires a nonblank name matching the flagset column. Other retrievers
+	// can omit it to use a generated UUID at startup.
 	Name string `mapstructure:"name,omitempty" koanf:"name"`
 }
 
