@@ -52,9 +52,7 @@ func (g *GoFeatureFlag) BoolVariationDetails(
 	ctx ffcontext.Context,
 	defaultValue bool,
 ) (model.VariationResult[bool], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "bool")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "bool")
 }
 
 // IntVariation return the value of the flag in int.
@@ -94,9 +92,7 @@ func IntVariationDetails(
 // Note: Use this function only if you are using multiple go-feature-flag instances.
 func (g *GoFeatureFlag) IntVariationDetails(flagKey string, ctx ffcontext.Context, defaultValue int,
 ) (model.VariationResult[int], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "int")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "int")
 }
 
 // Float64Variation return the value of the flag in float64.
@@ -140,9 +136,7 @@ func (g *GoFeatureFlag) Float64VariationDetails(
 	ctx ffcontext.Context,
 	defaultValue float64,
 ) (model.VariationResult[float64], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "float64")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "float64")
 }
 
 // StringVariation return the value of the flag in string.
@@ -182,9 +176,7 @@ func (g *GoFeatureFlag) StringVariationDetails(
 	ctx ffcontext.Context,
 	defaultValue string,
 ) (model.VariationResult[string], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "string")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "string")
 }
 
 // JSONArrayVariation return the value of the flag in []interface{}.
@@ -226,9 +218,7 @@ func (g *GoFeatureFlag) JSONArrayVariationDetails(
 	ctx ffcontext.Context,
 	defaultValue []any,
 ) (model.VariationResult[[]any], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "[]interface{}")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "[]interface{}")
 }
 
 // JSONVariation return the value of the flag in map[string]interface{}.
@@ -271,9 +261,7 @@ func (g *GoFeatureFlag) JSONVariationDetails(
 	ctx ffcontext.Context,
 	defaultValue map[string]any,
 ) (model.VariationResult[map[string]any], error) {
-	res, err := getVariation(g, flagKey, ctx, defaultValue, "bool")
-	notifyVariation(g, flagKey, ctx, res)
-	return res, err
+	return evaluateAndNotify(g, flagKey, ctx, defaultValue, "bool")
 }
 
 // RawVariation return the raw value of the flag (without any types).
@@ -286,8 +274,7 @@ func (g *GoFeatureFlag) RawVariation(
 	ctx ffcontext.Context,
 	sdkDefaultValue any,
 ) (model.RawVarResult, error) {
-	res, err := getVariation(g, flagKey, ctx, sdkDefaultValue, "interface{}")
-	notifyVariation(g, flagKey, ctx, res)
+	res, err := evaluateAndNotify(g, flagKey, ctx, sdkDefaultValue, "interface{}")
 	return model.RawVarResult(res), err
 }
 
@@ -344,6 +331,26 @@ func notifyVariation[T model.JSONType](
 	}
 }
 
+// evaluateAndNotify evaluates the flag and sends the evaluation event with the context the flag
+// was evaluated with, enrichment included.
+func evaluateAndNotify[T model.JSONType](
+	g *GoFeatureFlag,
+	flagKey string,
+	ctx ffcontext.Context,
+	sdkDefaultValue T,
+	expectedType string,
+) (model.VariationResult[T], error) {
+	res, err := getVariation(g, flagKey, ctx, sdkDefaultValue, expectedType)
+	eventCtx := ctx
+	if res.EvaluationContextUsed != nil {
+		eventCtx = res.EvaluationContextUsed
+	}
+	notifyVariation(g, flagKey, eventCtx, res)
+	// The context used is only needed for the event: results returned to the caller stay as before.
+	res.EvaluationContextUsed = nil
+	return res, err
+}
+
 // getVariation is the internal generic func that handle the logic of a variation the result will always
 // contain a valid model.VariationResult
 // nolint:funlen
@@ -392,12 +399,19 @@ func getVariation[T model.JSONType](
 		return varResult, err
 	}
 
+	return evaluation.Evaluate(f, flagKey, evaluationCtx, g.newFlagContext(sdkDefaultValue), expectedType, sdkDefaultValue)
+}
+
+// newFlagContext returns the flag.Context used to evaluate the flags of this client.
+func (g *GoFeatureFlag) newFlagContext(sdkDefaultValue any) flag.Context {
 	flagCtx := flag.Context{
 		DefaultSdkValue:             sdkDefaultValue,
-		EvaluationContextEnrichment: maps.Clone(g.config.EvaluationContextEnrichment),
+		EvaluationContextEnrichment: g.config.EvaluationContextEnrichment,
 	}
 	if g.config.Environment != "" {
+		// The configuration is shared by every evaluation: add the environment to a copy.
+		flagCtx.EvaluationContextEnrichment = maps.Clone(g.config.EvaluationContextEnrichment)
 		flagCtx.AddIntoEvaluationContextEnrichment("env", g.config.Environment)
 	}
-	return evaluation.Evaluate[T](f, flagKey, evaluationCtx, flagCtx, expectedType, sdkDefaultValue)
+	return flagCtx
 }

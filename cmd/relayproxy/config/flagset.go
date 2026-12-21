@@ -104,6 +104,7 @@ type CommonFlagSet struct {
 	// PersistentFlagConfigurationFile is the flag to enable the persistent flag configuration file.
 	PersistentFlagConfigurationFile string `mapstructure:"persistentFlagConfigurationFile" koanf:"persistentflagconfigurationfile"` //nolint: lll
 
+	// Deprecated: Environment is ignored, use EvaluationContextEnrichment with an "env" key instead.
 	// Environment is the environment of the flag set.
 	Environment string `mapstructure:"environment" koanf:"environment"`
 }

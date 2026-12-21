@@ -47,6 +47,10 @@ func NewGoFeatureFlagClient(
 	if cFlagSet == nil {
 		return nil, fmt.Errorf("proxy config is empty")
 	}
+	if logger != nil && cFlagSet.Environment != "" { //nolint:staticcheck // deprecated
+		logger.Warn("the option `environment` is deprecated and ignored, " +
+			"please migrate to `evaluationContextEnrichment` with an `env` key")
+	}
 
 	retrievers, err := initRetrievers(cFlagSet)
 	if err != nil {
