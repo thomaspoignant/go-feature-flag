@@ -101,7 +101,7 @@ relayproxy:
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | thomaspoignant | <thomas.poignant@gofeatureflag.org> | <https://gofeatureflag.org> |
 
