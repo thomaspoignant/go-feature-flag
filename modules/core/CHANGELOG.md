@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.5](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.4...modules/core/v0.8.5) (2026-12-21)
+
+
+### 💨 Performances
+
+* **core:** prepare JsonLogic rules once and reuse them ([#6699](https://github.com/thomaspoignant/go-feature-flag/issues/6699)) ([3e53fc8](https://github.com/thomaspoignant/go-feature-flag/commit/3e53fc86848c056441909bb3fed562555c84ff27))
+
+
+### 🐛 Bug Fixes
+
+* avoid mutating shared flag config during progressive rollout evaluation ([#6704](https://github.com/thomaspoignant/go-feature-flag/issues/6704)) ([68571fc](https://github.com/thomaspoignant/go-feature-flag/commit/68571fcf0d45cb4f683203146a90f459a86cab7f))
+
 ## [0.8.4](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.3...modules/core/v0.8.4) (2026-12-13)
 
 
