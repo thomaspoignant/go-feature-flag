@@ -124,6 +124,18 @@ It allows the internal server behaviors such as your execution mode, monitoring 
 - mandatory: <NotMandatory />
 - Check the [server configuration types](#type-serverconfig) to have more information about the available options.
 
+#### HTTP server limits
+
+In `http` and `unixsocket` modes, the API and the optional monitoring server use the same fixed limits.
+
+- **Request line and headers** share a **16 KiB** limit, including the URL and query string. Go's HTTP/1.x server
+  allows an additional 4 KiB of read-ahead before returning `431 Request Header Fields Too Large`.
+  The request body does not count toward this limit.
+- **The 45-second write timeout** starts when the server finishes reading the request headers.
+  Time spent receiving the body and processing the request counts toward this timeout.
+- **Server-sent events (SSE)** have a **10-second timeout** for each write and flush. Idle time between events
+  does not count. WebSocket connections are exempt from the HTTP write timeout after the upgrade.
+
 ### `retrievers`
 
 This is the configuration on how to retrieve the configuration of the files.
@@ -647,15 +659,14 @@ The server port used by the relay proxy to bind the HTTP server.
 
 #### `server.monitoringPort`
 
-If set the monitoring endpoints will be served on this specific port.
-
-Check [_"Use specific port for the monitoring"_](./observability#use-specific-port-for-the-monitoring) to have more information.
+Set a [dedicated monitoring port](./observability#use-specific-port-for-the-monitoring) to serve
+`/health`, `/info` and `/metrics` separately from the API.
 
 - option name: `monitoringPort`
 - type: **int**
 - default: **none**
 - mandatory: <NotMandatory />
-- This field is used only in `http` mode.
+- This field applies in `http` and `unixsocket` modes.
 
 #### `server.awsLambdaAdapter`
 

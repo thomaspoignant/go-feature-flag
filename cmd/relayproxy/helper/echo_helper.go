@@ -45,8 +45,11 @@ func FlagSet(flagsetManager service.FlagsetManager, apiKey string) (*ffclient.Go
 // FlagKey returns the flagKey path parameter, unescaped.
 // When a request path contains escapes that Go would not produce itself (e.g. %3A for ":"),
 // the router matches on the raw path and the parameter keeps its escaping.
+//
+// The key is a copy: the path parameter is a slice of the request line, and the key lives longer than
+// the request (metric label, feature events), so it would keep the whole request line in memory.
 func FlagKey(c *echo.Context) string {
-	key := c.Param("flagKey")
+	key := strings.Clone(c.Param("flagKey"))
 	if c.Request().URL.RawPath == "" {
 		return key
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -19,6 +20,27 @@ import (
 
 // gracefulShutdownTimeout is the time given to in-flight requests to complete when the servers are stopped.
 const gracefulShutdownTimeout = 5 * time.Second
+
+// writeTimeout is the time given to a client to read a response, it starts when the headers of the request
+// are read. echo only sets a read timeout: without a write timeout, a client that does not read the response
+// keeps its connection, the goroutine serving it and the response in memory for as long as it wants.
+// The time to receive the request body is part of it, so it has to be longer than the read timeout of echo (30s).
+const writeTimeout = 45 * time.Second
+
+// maxHeaderBytes is the maximum size of the request line and headers of a request (net/http accepts 4 KiB more,
+// then answers 431). Headers are parsed before any middleware and take more memory parsed than on the wire,
+// the 1 MiB default of net/http is far more than what a client of the relay proxy needs.
+const maxHeaderBytes = 16 << 10
+
+// configureServer sets the limits of an HTTP server that echo is about to start.
+// net/http clears deadlines on hijacked WebSocket connections. SSE streams set a deadline
+// for each write and clear it after flushing. net/http/pprof extends the write deadline
+// by the duration of the requested profile.
+func configureServer(server *http.Server) error {
+	server.WriteTimeout = writeTimeout
+	server.MaxHeaderBytes = maxHeaderBytes
+	return nil
+}
 
 func (s *Server) StartWithContext(ctx context.Context) {
 	defer close(s.stopped)
@@ -101,6 +123,7 @@ func (s *Server) startUnixSocketServer(ctx context.Context) {
 		HideBanner:      true,
 		HidePort:        true,
 		GracefulTimeout: gracefulShutdownTimeout,
+		BeforeServeFunc: configureServer,
 	}.Start(ctx, s.apiEcho)
 	if err != nil {
 		s.zapLog.Fatal("Error starting relay proxy as unix socket", zap.Error(err))
@@ -127,6 +150,7 @@ func (s *Server) startAsHTTPServer(ctx context.Context) {
 		HideBanner:      true,
 		HidePort:        true,
 		GracefulTimeout: gracefulShutdownTimeout,
+		BeforeServeFunc: configureServer,
 		OnShutdownError: func(err error) {
 			s.zapLog.Error("error shutting down api server", zap.Error(err))
 		},
@@ -146,6 +170,7 @@ func (s *Server) startMonitoringServer(ctx context.Context) {
 		HideBanner:      true,
 		HidePort:        true,
 		GracefulTimeout: gracefulShutdownTimeout,
+		BeforeServeFunc: configureServer,
 		OnShutdownError: func(err error) {
 			s.zapLog.Error("error stopping monitoring", zap.Error(err))
 		},
