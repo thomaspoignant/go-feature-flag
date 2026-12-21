@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 
+	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 )
 
@@ -23,6 +24,9 @@ type VariationResult[T JSONType] struct {
 	Value         T                     `json:"value"`
 	Cacheable     bool                  `json:"cacheable"`
 	Metadata      map[string]any        `json:"metadata,omitempty"`
+	// EvaluationContextUsed is the evaluation context the flag was evaluated with, enrichment included.
+	// It is used to export the evaluation event and is not part of the JSON output.
+	EvaluationContextUsed ffcontext.Context `json:"-"`
 }
 
 // ToJsonStr converts the VariationResult to a JSON string.
@@ -44,4 +48,7 @@ type RawVarResult struct {
 	Value         any                   `json:"value"`
 	Cacheable     bool                  `json:"cacheable"`
 	Metadata      map[string]any        `json:"metadata,omitempty"`
+	// EvaluationContextUsed is the evaluation context the flag was evaluated with, enrichment included.
+	// It is used to export the evaluation event and is not part of the JSON output.
+	EvaluationContextUsed ffcontext.Context `json:"-"`
 }

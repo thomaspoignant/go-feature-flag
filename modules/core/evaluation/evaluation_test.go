@@ -173,6 +173,8 @@ func Test_evaluate(t *testing.T) {
 			got, err := evaluation.Evaluate(tt.args.flag, tt.args.flagKey, tt.args.evaluationCtx, tt.args.flagCtx, tt.args.expectedType, tt.args.sdkDefaultValue)
 			tt.errAssertion(t, err)
 			if err == nil {
+				assert.Equal(t, tt.args.evaluationCtx, got.EvaluationContextUsed)
+				got.EvaluationContextUsed = nil
 				assert.Equal(t, tt.want, got)
 			}
 		})
@@ -198,6 +200,23 @@ func Test_evaluate_typeMisMatch(t *testing.T) {
 		ErrorCode:     flag.ErrorCodeTypeMismatch,
 		Value:         42,
 		TrackEvents:   true,
+		// The type mismatch is detected after the evaluation, which used this context.
+		EvaluationContextUsed: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
 	}
 	assert.Equal(t, want, got)
+}
+
+func Test_evaluate_typeMismatchReturnsACopyOfTheMetadata(t *testing.T) {
+	f := &flag.InternalFlag{
+		Variations:  &map[string]*any{"on": testconvert.Interface("not-a-bool")},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+		Metadata:    &map[string]any{"description": "a string flag"},
+	}
+	res, err := evaluation.Evaluate[bool](
+		f, "my-flag", ffcontext.NewEvaluationContext("user-1"), flag.Context{}, "bool", false)
+	assert.Error(t, err)
+	assert.Equal(t, flag.ErrorCodeTypeMismatch, res.ErrorCode)
+
+	res.Metadata["added_by_caller"] = true
+	assert.Equal(t, map[string]any{"description": "a string flag"}, f.GetMetadata())
 }
