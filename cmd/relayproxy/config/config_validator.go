@@ -3,10 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
+	"github.com/thomaspoignant/go-feature-flag/utils"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -104,6 +106,10 @@ func (c *Config) validateFlagSets() error {
 		return fmt.Errorf("no flagsets configured")
 	}
 
+	if err := c.ValidateFlagSetNames(); err != nil {
+		return err
+	}
+
 	// Track API keys to ensure no duplicates across flagsets
 	apiKeySet := make(map[string]string) // apiKey -> flagsetName
 
@@ -128,6 +134,28 @@ func (c *Config) validateFlagSets() error {
 	}
 
 	return nil
+}
+
+// ValidateFlagSetNames checks explicit flag sets before the relay creates any clients.
+func (c *Config) ValidateFlagSetNames() error {
+	for index, flagset := range c.FlagSets {
+		if flagset.Name == utils.DefaultFlagSetName {
+			return fmt.Errorf("flagSets[%d]: name %q is reserved for the top-level configuration", index, flagset.Name)
+		}
+		if strings.TrimSpace(flagset.Name) == "" && flagset.usesPostgreSQL() {
+			return fmt.Errorf("flagSets[%d]: PostgreSQL requires a nonblank name matching the flagset column", index)
+		}
+	}
+	return nil
+}
+
+func (f *FlagSet) usesPostgreSQL() bool {
+	if f.Retriever != nil && f.Retriever.Kind == retrieverconf.PostgreSQLRetriever {
+		return true
+	}
+	return f.Retrievers != nil && slices.ContainsFunc(*f.Retrievers, func(r retrieverconf.RetrieverConf) bool {
+		return r.Kind == retrieverconf.PostgreSQLRetriever
+	})
 }
 
 // validateFlagSetCommonConfig validates the CommonFlagSet configuration for a single flagset

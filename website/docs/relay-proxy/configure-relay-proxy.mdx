@@ -480,7 +480,7 @@ a newly added flag set is started immediately and a removed flag set is stopped.
 
 :::warning
 - **Modifying** an existing flag set (its `retrievers`, `exporters`, `notifiers`, `pollingInterval`, …) is **not supported at runtime**. The only exception is its `apiKeys`, which can be changed live, even in the same change as an unsupported modification. Any other modification is **ignored** and an error is logged; the change will only be applied the next time the relay proxy is **restarted**.
-- Runtime add/remove only works for flag sets that have an explicit, unique [`name`](#flagsetname). Flag sets without a name (or named `default`) get a generated name at startup and cannot be added or removed at runtime.
+- Runtime add/remove only works for flag sets that have an explicit, unique [`name`](#flagsetname). The proxy reserves `default` for top-level configuration. PostgreSQL flag sets require a nonblank name.
 :::
 
 ### `studio`
@@ -765,16 +765,19 @@ flagSets:
 
 #### `flagSet.name`
 
-The name of the flag set. This allows you to identify the flag set.
+The relay proxy reserves `default` for its top-level configuration. Choose a different name for every entry under `flagSets`.
 
 - option name: `name`
 - type: **string**
-- default: **auto-generated UUID**
-- mandatory: <NotMandatory />
+- mandatory: **yes** if any `retriever` or `retrievers` entry uses [PostgreSQL](../integrations/store-flags-configuration/postgresql.mdx#filter-on-flagset)
+- default: **auto-generated UUID** for other retrievers when omitted
+
+For PostgreSQL, supply a nonblank name matching the `flagset` column. These rules also apply to flag sets loaded from Studio.
+An invalid name prevents startup. During a reload, the proxy rejects the whole update and keeps the previous configuration and API keys.
 
 :::warning
-If you want to **add/remove the flag set** or **update its API keys** at runtime without restarting the relay proxy, you **must provide a `name`** for your flag set.  
-Without a name (or using `default` as the name), a UUID is generated and the flag set cannot be managed at runtime.
+To add or remove a flag set or update its API keys at runtime, give it an explicit, unique name.
+Flag sets with generated UUIDs cannot be managed at runtime.
 :::
 
 #### `flagSet.apiKeys`
@@ -1084,7 +1087,7 @@ See the [Runtime configuration updates](#runtime-configuration-updates) section 
 
 :::warning
 To enable runtime API key updates, your flag sets **must have a `name` configured**.  
-Without a name, a UUID is generated automatically and runtime updates won't work.
+See [flag set naming requirements](#flagsetname) for details.
 
 ```yaml
 flagSets:
@@ -1205,7 +1208,7 @@ In **flagset mode** (when using flag sets), you can update API keys for each fla
 
 :::warning
 To enable runtime API key updates, your flag sets **must have a `name` configured**.  
-Without a name, a UUID is generated automatically and runtime updates won't work.
+See [flag set naming requirements](#flagsetname) for details.
 
 ```yaml
 flagSets:
