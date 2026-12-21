@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 )
 
 func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) koanf.Provider {
+	fileConfig := c.k.Raw()
 	return env.ProviderWithValue(prefix, ".", func(key, v string) (string, any) {
 		key = strings.TrimPrefix(key, prefix)
 		switch {
@@ -25,7 +27,6 @@ func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) k
 				log.Error(
 					"config: error loading array env",
 					zap.String("key", key),
-					zap.String("value", v),
 					zap.Error(err),
 				)
 				return key, v
@@ -39,21 +40,53 @@ func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) k
 			strings.HasSuffix(key, "APIKEYS"),
 			strings.HasPrefix(key, "AUTHORIZEDKEYS_EVALUATION"),
 			strings.HasPrefix(key, "AUTHORIZEDKEYS_ADMIN"):
-			transformedKey := strings.ReplaceAll(strings.ToLower(key), "_", ".")
-			return transformedKey, strings.Split(v, ",")
+			return envKeyPath(fileConfig, key), strings.Split(v, ",")
 		case key == "OTEL_RESOURCE_ATTRIBUTES":
 			c.parseOtelResourceAttributes(v, log)
 			return key, v
 		default:
-			return strings.ReplaceAll(strings.ToLower(key), "_", "."), v
+			return envKeyPath(fileConfig, key), v
 		}
 	})
+}
+
+// Koanf merges case-sensitive keys. Reuse the spelling in the file at each level.
+func envKeyPath(configMap map[string]any, key string) string {
+	paths := normalizePaths(key)
+	for i, part := range paths {
+		paths[i] = existingKey(configMap, part)
+		configMap, _ = configMap[paths[i]].(map[string]any)
+		if configMap == nil {
+			break
+		}
+	}
+	return strings.Join(paths, ".")
+}
+
+func existingKey(configMap map[string]any, key string) string {
+	if _, ok := configMap[key]; ok {
+		return key
+	}
+	// Prefer a deterministic match if several keys differ only in case.
+	match := ""
+	for candidate := range configMap {
+		if strings.EqualFold(candidate, key) && (match == "" || candidate < match) {
+			match = candidate
+		}
+	}
+	if match != "" {
+		return match
+	}
+	return key
 }
 
 // Load the ENV Like:RETRIEVERS_0_HEADERS_AUTHORIZATION
 func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error) {
 	paths := normalizePaths(s)
-	prefixKey := paths[0]
+	if len(paths) < 3 {
+		return configMap, errors.New("expected an array index and a field name")
+	}
+	prefixKey := existingKey(configMap, paths[0])
 
 	configArray, ok := configMap[prefixKey].([]any)
 	if !ok {
@@ -67,10 +100,21 @@ func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error)
 		return configMap, err
 	}
 
-	configItem := fetchOrInitConfigItemAtIndex(configArray, index)
+	if index < 0 {
+		return configMap, errors.New("invalid array index")
+	}
+
+	configItem := make(map[string]any)
+	if index < len(configArray) {
+		item, ok := configArray[index].(map[string]any)
+		if !ok || item == nil {
+			return configMap, errors.New("expected an object at array index")
+		}
+		configItem = item
+	}
 	keys := paths[2:]
 
-	if shouldHandleRecursively(prefixKey, keys) {
+	if shouldHandleRecursively(paths[0], keys) {
 		return handleRecursiveConfig(keys, v, configItem, configArray, index, configMap, prefixKey)
 	}
 
@@ -84,15 +128,6 @@ func normalizePaths(s string) []string {
 		paths[i] = strings.ToLower(str)
 	}
 	return paths
-}
-
-// fetchOrInitConfigItemAtIndex retrieves or creates a config item at the specified index
-func fetchOrInitConfigItemAtIndex(configArray []any, index int) map[string]any {
-	outRange := index > len(configArray)-1
-	if outRange {
-		return make(map[string]any)
-	}
-	return configArray[index].(map[string]any)
 }
 
 // shouldHandleRecursively determines if the configuration should be handled recursively
@@ -139,36 +174,20 @@ func handleDirectConfig(keys []string,
 ) (map[string]any, error) {
 	currentMap := configItem
 
-	for i, key := range keys {
-		currentMap = ensureMapExists(currentMap, key, i, len(keys)-1)
+	for _, key := range keys[:len(keys)-1] {
+		name := existingKey(currentMap, key)
+		next, _ := currentMap[name].(map[string]any)
+		if next == nil {
+			next = make(map[string]any)
+			currentMap[name] = next
+		}
+		currentMap = next
 	}
 
 	lastKey := keys[len(keys)-1]
-	value := parseValue(lastKey, keys, v)
-	currentMap[lastKey] = value
+	currentMap[existingKey(currentMap, lastKey)] = parseValue(lastKey, keys, v)
 
 	return updateConfigArray(configArray, index, configItem, configMap, prefixKey)
-}
-
-// ensureMapExists ensures a map exists at the specified key path
-func ensureMapExists(
-	currentMap map[string]any,
-	key string,
-	currentIndex,
-	lastIndex int,
-) map[string]any {
-	next, ok := currentMap[key].(map[string]any)
-	if ok {
-		return next
-	}
-
-	if currentIndex != lastIndex {
-		newMap := make(map[string]any)
-		currentMap[key] = newMap
-		return newMap
-	}
-
-	return currentMap
 }
 
 // parseValue parses the value based on the key type

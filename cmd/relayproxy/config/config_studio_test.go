@@ -515,3 +515,41 @@ func newStudioTestLoader(t *testing.T, url, cacheFile string) *config.ConfigLoad
 	t.Cleanup(func() { assert.NoError(t, loader.StopWatchChanges()) })
 	return loader
 }
+
+func TestStudioRetriesAfterLocalFileError(t *testing.T) {
+	requests := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requests <- r.Header.Get("If-None-Match"):
+		default:
+		}
+		writeWithETag(w, r, studioYaml, `"v1"`, http.StatusOK)
+	}))
+	defer srv.Close()
+	content := "studio:\n  url: " + srv.URL + "/flagsets.yaml\n  pollingInterval: 150\n"
+	file := testutils.CopyContentToNewTempFile(t, content)
+	f := pflag.NewFlagSet(configFlagName, pflag.ContinueOnError)
+	f.String(configFlagName, file.Name(), configFlagUsage)
+	loader := config.NewConfigLoader(f, zap.NewNop(), "1.0.0", true)
+	defer loader.StopWatchChanges()
+	_, err := loader.ToConfig()
+	require.NoError(t, err)
+	receive(t, requests, "Timeout waiting for initial Studio request")
+
+	updates := make(chan *config.Config, 10)
+	loader.AddConfigChangeCallback(func(next *config.Config) { updates <- next })
+	testutils.CopyContentToExistingTempFile(t, "studio: [", file)
+	require.Eventually(t, func() bool {
+		select {
+		case header := <-requests:
+			return header == ""
+		default:
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond, "expected an unconditional retry")
+	require.Empty(t, updates)
+
+	testutils.CopyContentToExistingTempFile(t, content, file)
+	got := receive(t, updates, "Timeout waiting for recovery after local file error")
+	assert.Equal(t, []string{"team-a"}, flagSetNames(got))
+}

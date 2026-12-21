@@ -6,9 +6,9 @@ A Helm chart to deploy go-feature-flag-relay proxy into Kubernetes
 
 ## How to use the chart
 
-Please replace the keys `relayproxy.config` in  the `Values.yaml` to fit
-your configuration. This file will be stored as `configmap` in your cluster and
-be mount as a volume for the `relay-proxy`.
+Set `relayproxy.config` in `values.yaml` to your relay proxy configuration.
+The chart stores it in a ConfigMap and mounts it at `/goff/goff-proxy.yml`.
+Omitting the setting keeps the chart's example configuration.
 
 After changing the working directory to `cmd/relayproxy/helm-charts/relay-proxy`,
 run the below command:
@@ -18,6 +18,34 @@ helm install . --name-template=go-feature-flag-relay-proxy
 ```
 
 It will install the chart in your cluster.
+
+## Environment-only configuration
+
+Set `relayproxy.config` to an empty string to skip the ConfigMap and its volume mount.
+Supply the retriever and any API keys through `env`. For example, the following values
+read evaluation keys from an existing Kubernetes Secret.
+
+```yaml
+relayproxy:
+  config: ""
+env:
+  RETRIEVER_KIND:
+    value: http
+  RETRIEVER_URL:
+    value: https://example.com/flags.yaml
+  AUTHORIZEDKEYS_EVALUATION:
+    valueFrom:
+      secretKeyRef:
+        name: relay-proxy-keys
+        key: evaluation
+```
+
+If a nonblank configuration template renders only whitespace or an empty string, Helm reports an error.
+
+For a separate monitoring port, keep `server.monitoringPort` in `relayproxy.config` as shown below.
+The chart reads the port from that file to configure the Service and health probes.
+Setting only `env.SERVER_MONITORINGPORT` moves `/health` away from the port the probes use.
+You can still supply the retriever and API keys through `env`.
 
 ## Monitoring Port Configuration
 
@@ -59,7 +87,6 @@ relayproxy:
     server:
       mode: http
       port: 1031
-      monitoringPort: 1032
     pollingInterval: 1000
     startWithRetrieverError: false
     logLevel: debug
@@ -669,7 +696,7 @@ string
 </div>
 			</td>
 			<td>
-				GO Feature Flag relay proxy configuration as string (accept template). If monitoringPort is specified in the config (either as "monitoringPort: 1032" or "server.monitoringPort: 1032"), it will be exposed as a separate port and used for liveness and readiness probes instead of the main HTTP port. Example: add "monitoringPort: 1032" or "server.monitoringPort: 1032" to your config to enable separate monitoring port.
+				Relay proxy configuration as a YAML string with optional Helm templates. Set to `""` to skip the ConfigMap and configure the proxy through `env` only. If you set `monitoringPort` or `server.monitoringPort`, the chart exposes a separate port for liveness and readiness probes.
 			</td>
 		</tr>
 		<tr>

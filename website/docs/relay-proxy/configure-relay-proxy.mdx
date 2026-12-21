@@ -18,8 +18,7 @@ Despite that you can start with a minimum configuration and fine tune it later.
 
 ## Configuration file
 
-The configuration of the **relay proxy** is based on a configuration file that you have to provide.
-This is a `yaml` file and usage is to call it `goff-proxy.yaml` but you can name it as you will.
+You can configure the **relay proxy** with a YAML, TOML or JSON file, environment variables, or both.
 
 You can provide the configuration file with the option `--config=/path_to_your_file.yaml` when launching the relay proxy.
 
@@ -28,13 +27,16 @@ go-feature-flag --config=/goff-proxy.yaml
 ```
 
 :::info
-By default, if you omit the `--config` option, the relay proxy will look for a configuration file named `goff-proxy.yaml` in _(int this order)_:
+If you omit `--config`, the relay proxy checks the following directories in order for `goff-proxy` with the extension `.yaml`, `.toml`, `.json` or `.yml`.
 
 1. `./` _(the current directory)_
 1. `/goff/`
 1. `/etc/opt/goff/`
 
 :::
+
+The relay proxy stops at startup if the file you specify is missing, or if the selected file is unreadable, malformed, or contains no settings.
+For an environment-only deployment, omit `--config` and leave the default locations free of configuration files.
 
 ## Configuration Patterns
 
@@ -85,6 +87,7 @@ You can override file configurations using environment variables.
 
 - If you want to set a nested field, you can use `_` to separate each field.  
   For example, to set the `server.port` option, you can set the `SERVER_PORT` environment variable.
+  The override applies only to that field. For example, `AUTHORIZEDKEYS_ADMIN` replaces the admin list and preserves `authorizedKeys.evaluation` from the file.
 
   ```shell
   export SERVER_PORT=8080
@@ -554,7 +557,9 @@ When enabled, this option provides more granular metrics by including the flag n
 
 ### type `authorizedKeys`
 
-`authorizedKeys` is an object were it is possible to configure the list of API Keys that are accepted by the relay proxy.
+`authorizedKeys` lists the API keys the relay proxy accepts.
+Use an empty list (`[]`) to clear a list of keys. The relay proxy rejects `null` for `authorizedKeys` or a key list.
+Empty and whitespace-only entries never match a request. A list containing only blank evaluation keys still requires authentication.
 
 #### `authorizedKeys.evaluation`
 
@@ -1212,6 +1217,10 @@ flagSets:
 :::
 
 ### How runtime updates work
+
+Write the complete configuration to a temporary file in the same directory, then rename it over the original file.
+If the relay proxy cannot read or parse the file, or the document contains no settings, it keeps the previous configuration.
+A partial write that forms a valid configuration can still take effect, including the removal of API keys.
 
 1. The relay proxy detects the configuration file change
 2. It validates the new configuration _(if the configuration is invalid, the relay proxy will not apply the changes)_
