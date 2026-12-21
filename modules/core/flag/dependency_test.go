@@ -752,3 +752,157 @@ func TestDependencyCause(t *testing.T) {
 		})
 	}
 }
+
+func TestInternalFlag_Value_DependencyCauseWinsOverTheChildKeyError(t *testing.T) {
+	// the child buckets on a key the context does not have, but a parent gates it before any evaluation.
+	withBucketing := func(f *flag.InternalFlag) *flag.InternalFlag {
+		f.BucketingKey = strPtr("teamId")
+		return f
+	}
+	tests := []struct {
+		name       string
+		child      *flag.InternalFlag
+		parents    map[string]flag.Flag
+		wantReason string
+		wantCode   string
+		wantParent any
+	}{
+		{
+			name:       "missing parent disables the child",
+			child:      withBucketing(boolFlag("enabled", dep("missing", strPtr("enabled"), nil))),
+			wantReason: flag.ReasonDisabled,
+			wantParent: "missing",
+		},
+		{
+			name:  "unmet parent disables the child",
+			child: withBucketing(boolFlag("enabled", dep("parent", strPtr("enabled"), nil))),
+			parents: map[string]flag.Flag{
+				"parent": boolFlag("disabled"),
+			},
+			wantReason: flag.ReasonDisabled,
+			wantParent: "parent",
+		},
+		{
+			name:  "met parent keeps the key error of the child",
+			child: withBucketing(boolFlag("enabled", dep("parent", strPtr("enabled"), nil))),
+			parents: map[string]flag.Flag{
+				"parent": boolFlag("enabled"),
+			},
+			wantReason: flag.ReasonError,
+			wantCode:   flag.ErrorCodeTargetingKeyMissing,
+		},
+		{
+			name: "disabled child keeps the key error of the child",
+			child: func() *flag.InternalFlag {
+				f := withBucketing(boolFlag("enabled", dep("missing", strPtr("enabled"), nil)))
+				f.Disable = testconvert.Bool(true)
+				return f
+			}(),
+			wantReason: flag.ReasonError,
+			wantCode:   flag.ErrorCodeTargetingKeyMissing,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := map[string]flag.Flag{"child": tt.child}
+			for n, p := range tt.parents {
+				flags[n] = p
+			}
+			got, details := tt.child.Value("child", ffcontext.NewEvaluationContext("user"), resolverOf(flags))
+			assert.Equal(t, false, got)
+			assert.Equal(t, tt.wantReason, details.Reason)
+			assert.Equal(t, tt.wantCode, details.ErrorCode)
+			assert.Equal(t, tt.wantParent, details.Metadata[flag.MetadataDependency])
+		})
+	}
+}
+
+func TestInternalFlag_Value_ChildKeyErrorWithDependencyDetails(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	bucketed := func(deps ...flag.FlagDependency) *flag.InternalFlag {
+		f := boolFlag("enabled", deps...)
+		f.BucketingKey = strPtr("teamId")
+		return f
+	}
+	keyError := func(t *testing.T, details flag.ResolutionDetails) {
+		assert.Equal(t, flag.ReasonError, details.Reason)
+		assert.Equal(t, flag.ErrorCodeTargetingKeyMissing, details.ErrorCode)
+	}
+
+	t.Run("unmet parent disables the child with its reason", func(t *testing.T) {
+		child := bucketed(dep("parent", strPtr("enabled"), nil))
+		flags := map[string]flag.Flag{"child": child, "parent": boolFlag("disabled")}
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), resolverOf(flags))
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, flag.VariationSDKDefault, details.Variant)
+		assert.Equal(t, flag.DependencyReasonVariationNotMet, details.Metadata[flag.MetadataDependencyReason])
+		assert.Empty(t, details.ErrorCode)
+		assert.Empty(t, details.ErrorMessage)
+	})
+
+	t.Run("missing parent gives parent_not_found", func(t *testing.T) {
+		child := bucketed(dep("missing", strPtr("enabled"), nil))
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), aloneResolver(child))
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, flag.DependencyReasonParentNotFound, details.Metadata[flag.MetadataDependencyReason])
+	})
+
+	t.Run("expired child keeps the key error", func(t *testing.T) {
+		child := bucketed(dep("missing", strPtr("enabled"), nil))
+		child.Experimentation = &flag.ExperimentationRollout{End: &past}
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), aloneResolver(child))
+		keyError(t, details)
+		assert.Nil(t, details.Metadata[flag.MetadataDependency])
+	})
+
+	t.Run("a scheduled step that disables the child keeps the key error", func(t *testing.T) {
+		child := bucketed(dep("missing", strPtr("enabled"), nil))
+		child.Scheduled = &[]flag.ScheduledStep{{
+			InternalFlag: flag.InternalFlag{Disable: testconvert.Bool(true)}, Date: &past,
+		}}
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), aloneResolver(child))
+		keyError(t, details)
+	})
+
+	t.Run("a scheduled step that enables the child lets its parents gate it", func(t *testing.T) {
+		child := bucketed(dep("missing", strPtr("enabled"), nil))
+		child.Disable = testconvert.Bool(true)
+		child.Scheduled = &[]flag.ScheduledStep{{
+			InternalFlag: flag.InternalFlag{Disable: testconvert.Bool(false)}, Date: &past,
+		}}
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), aloneResolver(child))
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, "missing", details.Metadata[flag.MetadataDependency])
+	})
+
+	t.Run("a parent that needs its own key reports it as the parent error", func(t *testing.T) {
+		child := bucketed(dep("parent", strPtr("enabled"), nil))
+		flags := map[string]flag.Flag{"child": child, "parent": bucketed()}
+		_, details := child.Value("child", ffcontext.NewEvaluationContext("user"), resolverOf(flags))
+		keyError(t, details)
+		assert.Contains(t, details.ErrorMessage, `dependency "parent" cannot be evaluated`)
+		assert.False(t, details.Cacheable)
+	})
+
+	t.Run("a circular dependency wins over the key error", func(t *testing.T) {
+		a := bucketed(dep("b", strPtr("enabled"), nil))
+		flags := map[string]flag.Flag{"a": a, "b": boolFlag("enabled", dep("a", strPtr("enabled"), nil))}
+		_, details := a.Value("a", ffcontext.NewEvaluationContext("user"), resolverOf(flags))
+		assert.Equal(t, flag.ReasonError, details.Reason)
+		assert.Equal(t, flag.ErrorFlagConfiguration, details.ErrorCode)
+	})
+
+	t.Run("a grandchild sees the dependency cause of its child without key", func(t *testing.T) {
+		child := bucketed(dep("missing", strPtr("enabled"), nil))
+		grandchild := boolFlag("enabled", dep("child", strPtr("enabled"), nil))
+		flags := map[string]flag.Flag{"child": child, "grandchild": grandchild}
+		_, details := grandchild.Value("grandchild", ffcontext.NewEvaluationContext("user"), resolverOf(flags))
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, "child", details.Metadata[flag.MetadataDependency])
+	})
+}
+
+// aloneResolver resolves the flag under test as "child" and nothing else.
+func aloneResolver(child *flag.InternalFlag) flag.Context {
+	return resolverOf(map[string]flag.Flag{"child": child})
+}

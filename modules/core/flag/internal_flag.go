@@ -66,6 +66,35 @@ type InternalFlag struct {
 	DependsOn *[]FlagDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" toml:"dependsOn,omitempty" jsonschema:"-"` // nolint: lll
 }
 
+// gatedByDependencies reports whether an unmet or unresolvable dependency of flag stops its evaluation, with the
+// resolution details to return in that case.
+func (f *InternalFlag) gatedByDependencies(
+	flag *InternalFlag,
+	flagName string,
+	evaluationCtx ffcontext.Context,
+	flagContext Context,
+) (ResolutionDetails, bool) {
+	cause, errorCode, message := flag.unmetDependency(flagName, evaluationCtx, flagContext)
+	if errorCode != "" {
+		return ResolutionDetails{
+			Variant:      VariationSDKDefault,
+			Reason:       ReasonError,
+			ErrorCode:    errorCode,
+			ErrorMessage: message,
+			Metadata:     f.GetMetadata(),
+		}, true
+	}
+	if cause != nil {
+		return ResolutionDetails{
+			Variant:   VariationSDKDefault,
+			Reason:    ReasonDisabled,
+			Cacheable: f.isCacheable(),
+			Metadata:  cause.metadataWith(f.GetMetadata()),
+		}, true
+	}
+	return ResolutionDetails{}, false
+}
+
 // Value is returning the Value associate to the flag
 func (f *InternalFlag) Value(
 	flagName string,
@@ -95,6 +124,13 @@ func (f *InternalFlag) Value(
 
 	key, keyError := flag.GetBucketingKeyValue(evaluationCtx)
 	if keyError != nil {
+		// a flag that its parents already gate is not evaluated, so it does not need its key: the dependency
+		// cause wins over the key error. A disabled flag keeps reporting the key error.
+		if !flag.IsDisable() && !flag.isExperimentationOver(evaluationDate) {
+			if details, gated := f.gatedByDependencies(flag, flagName, evaluationCtx, flagContext); gated {
+				return flagContext.DefaultSdkValue, details
+			}
+		}
 		return flagContext.DefaultSdkValue, ResolutionDetails{
 			Variant:      VariationSDKDefault,
 			Reason:       ReasonError,
@@ -114,23 +150,8 @@ func (f *InternalFlag) Value(
 	}
 
 	// dependencies are a pre-gate: an unmet one disables the flag before the targeting is evaluated.
-	cause, errorCode, message := flag.unmetDependency(flagName, evaluationCtx, flagContext)
-	if errorCode != "" {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:      VariationSDKDefault,
-			Reason:       ReasonError,
-			ErrorCode:    errorCode,
-			ErrorMessage: message,
-			Metadata:     f.GetMetadata(),
-		}
-	}
-	if cause != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:   VariationSDKDefault,
-			Reason:    ReasonDisabled,
-			Cacheable: f.isCacheable(),
-			Metadata:  cause.metadataWith(f.GetMetadata()),
-		}
+	if details, gated := f.gatedByDependencies(flag, flagName, evaluationCtx, flagContext); gated {
+		return flagContext.DefaultSdkValue, details
 	}
 
 	variationSelection, err := flag.selectVariation(flagName, key, evaluationCtx)
