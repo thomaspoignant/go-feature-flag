@@ -1,3 +1,8 @@
+{{- if trim .Values.relayproxy.config -}}
+{{- $config := tpl .Values.relayproxy.config . -}}
+{{- if not (trim $config) -}}
+{{- fail "relayproxy.config rendered an empty file" -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,4 +16,5 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 data:
-  goff-proxy.yml: {{- toYaml (tpl .Values.relayproxy.config .) | nindent 4 }}
+  goff-proxy.yml: {{- toYaml $config | nindent 4 }}
+{{- end -}}

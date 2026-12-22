@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
@@ -304,5 +306,21 @@ func TestFlagKey(t *testing.T) {
 		c := echo.New().NewContext(req, httptest.NewRecorder())
 		c.SetPathValues(echo.PathValues{{Name: "flagKey", Value: "a%zz"}})
 		assert.Equal(t, "a%zz", helper.FlagKey(c))
+	})
+
+	t.Run("the key shares no memory with the request line", func(t *testing.T) {
+		// In a real request the path is a slice of the request line (net/http does not copy it), and
+		// the router slices the parameter out of the path: reproduce that with a substring.
+		requestURI := "/flags/my-flag?" + strings.Repeat("a", 1024)
+		param := requestURI[len("/flags/"):len("/flags/my-flag")]
+		for _, rawPath := range []string{"", "/flags/my-flag"} {
+			req := httptest.NewRequest(http.MethodPost, requestURI, nil)
+			req.URL.RawPath = rawPath
+			c := echo.New().NewContext(req, httptest.NewRecorder())
+			c.SetPathValues(echo.PathValues{{Name: "flagKey", Value: param}})
+			got := helper.FlagKey(c)
+			assert.Equal(t, "my-flag", got)
+			assert.NotSame(t, unsafe.StringData(param), unsafe.StringData(got))
+		}
 	})
 }

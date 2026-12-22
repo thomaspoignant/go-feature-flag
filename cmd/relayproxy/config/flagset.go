@@ -30,9 +30,9 @@ type FlagSet struct {
 	// This property is madatory for every flagset, we will use it to filter the flag available.
 	APIKeys []string `mapstructure:"apiKeys" koanf:"apikeys"` //nolint:gosec // G117
 
-	// Name of the flagset.
-	// This allow to identify the flagset.
-	// Default: generated value
+	// Name identifies this flag set. "default" is reserved for the top-level configuration.
+	// PostgreSQL requires a nonblank name matching the flagset column. Other retrievers
+	// can omit it to use a generated UUID at startup.
 	Name string `mapstructure:"name,omitempty" koanf:"name"`
 }
 
@@ -104,6 +104,7 @@ type CommonFlagSet struct {
 	// PersistentFlagConfigurationFile is the flag to enable the persistent flag configuration file.
 	PersistentFlagConfigurationFile string `mapstructure:"persistentFlagConfigurationFile" koanf:"persistentflagconfigurationfile"` //nolint: lll
 
+	// Deprecated: Environment is ignored, use EvaluationContextEnrichment with an "env" key instead.
 	// Environment is the environment of the flag set.
 	Environment string `mapstructure:"environment" koanf:"environment"`
 }

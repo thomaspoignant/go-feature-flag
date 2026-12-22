@@ -1,5 +1,7 @@
 package flag
 
+import "github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
+
 // ResolutionDetails is the object used to manipulate the data internally, it allows to retrieve
 // the details of your evaluation.
 type ResolutionDetails struct {
@@ -26,4 +28,10 @@ type ResolutionDetails struct {
 
 	// Metadata is a field containing information about your flag such as an issue tracker link, a description, etc ...
 	Metadata map[string]any
+
+	// EvaluationContextUsed is the evaluation context used to evaluate the flag,
+	// it contains the enrichment of the evaluation context.
+	// It is used to avoid any race condition when the evaluation context is modified by the caller.
+	// This field is used by the exporters in order to know which evaluation context has been used to evaluate the flag.
+	EvaluationContextUsed ffcontext.Context
 }

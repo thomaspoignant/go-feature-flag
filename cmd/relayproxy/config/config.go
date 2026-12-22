@@ -191,6 +191,7 @@ func New(cmdLineFlagSet *pflag.FlagSet, log *zap.Logger, version string) (*Confi
 	configLoader := NewConfigLoader(cmdLineFlagSet, log, version, true)
 	proxyConf, errUnmarshal := configLoader.ToConfig()
 	if errUnmarshal != nil {
+		_ = configLoader.StopWatchChanges()
 		return nil, errUnmarshal
 	}
 	proxyConf.configLoader = configLoader

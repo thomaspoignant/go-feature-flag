@@ -217,6 +217,63 @@ func TestSSEService_Comments(t *testing.T) {
 	}
 }
 
+// shortDeadlineWriter shortens the SSE write timeout for the test while still
+// letting net/http enforce deadlines and clear them when given the zero time.
+type shortDeadlineWriter struct {
+	http.ResponseWriter
+	http.Flusher
+}
+
+func (w shortDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		deadline = time.Now().Add(100 * time.Millisecond)
+	}
+	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
+}
+
+func TestSSEService_StreamOutlivesServerWriteTimeout(t *testing.T) {
+	tests := []struct {
+		name       string
+		protoMajor int
+	}{
+		{name: "HTTP/1.1", protoMajor: 1},
+		{name: "HTTP/2", protoMajor: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sseService := stream.NewSSEService(stream.WithSSEHeartbeatInterval(300 * time.Millisecond))
+			defer sseService.Close()
+
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sseService.ServeHTTP(shortDeadlineWriter{w, w.(http.Flusher)}, r)
+			}))
+			srv.Config.WriteTimeout = 200 * time.Millisecond
+			srv.EnableHTTP2 = tt.protoMajor == 2
+			srv.StartTLS()
+			defer srv.Close()
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"?stream=flagsetA", nil)
+			require.NoError(t, err)
+			resp, err := srv.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, tt.protoMajor, resp.ProtoMajor)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			// A full interval between heartbeats exceeds both write timeouts.
+			// HTTP/2 resets the stream if a deadline is left active while idle.
+			reader := bufio.NewReader(resp.Body)
+			for _, want := range []string{": connected\n", "\n", ": heartbeat\n", "\n", ": heartbeat\n", "\n"} {
+				line, err := reader.ReadString('\n')
+				require.NoError(t, err)
+				require.Equal(t, want, line)
+			}
+		})
+	}
+}
+
 // readLines reads the body line by line until it ends or the request times out.
 func readLines(body io.Reader) []string {
 	var lines []string

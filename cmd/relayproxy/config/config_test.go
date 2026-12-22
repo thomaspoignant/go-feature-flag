@@ -26,7 +26,7 @@ func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
 		environment string
 	}{
 		{name: "disabled by config file", content: "disableFlagDetailsInStream: true\n"},
-		{name: "disabled by environment variable", environment: "true"},
+		{name: "disabled by environment variable", content: "fileFormat: yaml\n", environment: "true"},
 	}
 
 	for _, tt := range tests {
@@ -43,6 +43,7 @@ func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
 
 			got, err := config.New(flagSet, zap.NewNop(), "1.X.X")
 			require.NoError(t, err)
+			defer got.StopConfigChangeWatcher()
 			assert.True(t, got.DisableFlagDetailsInStream)
 		})
 	}
@@ -315,18 +316,9 @@ func TestParseConfig_fileFromPflag(t *testing.T) {
 			wantErr: assert.NoError,
 		},
 		{
-			name:         "All default",
+			name:         "Reject a comment-only file",
 			fileLocation: "../testdata/config/all-default.yaml",
-			want: &config.Config{
-				CommonFlagSet: config.CommonFlagSet{
-					PollingInterval:         60000,
-					FileFormat:              "yaml",
-					StartWithRetrieverError: false,
-				},
-				Version:  "1.X.X",
-				LogLevel: config.DefaultLogLevel,
-			},
-			wantErr: assert.NoError,
+			wantErr:      assert.Error,
 		},
 		{
 			name:         "Invalid yaml",
@@ -378,6 +370,9 @@ func TestParseConfig_fileFromPflag(t *testing.T) {
 			_ = f.Parse([]string{fmt.Sprintf("--config=%s", tt.fileLocation)})
 
 			got, err := config.New(f, zap.L(), "1.X.X")
+			if got != nil {
+				defer got.StopConfigChangeWatcher()
+			}
 			if !tt.wantErr(t, err) {
 				return
 			}
@@ -430,18 +425,9 @@ func TestParseConfig_fileFromFolder(t *testing.T) {
 			wantErr: assert.NoError,
 		},
 		{
-			name:         "All default",
+			name:         "Reject a comment-only file",
 			fileLocation: "../testdata/config/all-default.yaml",
-			want: &config.Config{
-				CommonFlagSet: config.CommonFlagSet{
-					PollingInterval:         60000,
-					FileFormat:              "yaml",
-					StartWithRetrieverError: false,
-				},
-				Version:  "1.X.X",
-				LogLevel: config.DefaultLogLevel,
-			},
-			wantErr: assert.NoError,
+			wantErr:      assert.Error,
 		},
 		{
 			name:         "Invalid yaml",
@@ -449,32 +435,14 @@ func TestParseConfig_fileFromFolder(t *testing.T) {
 			wantErr:      assert.Error,
 		},
 		{
-			name:         "Should return all default if file does not exist",
+			name:         "Reject a missing explicit file",
 			fileLocation: "../testdata/config/file-not-exist.yaml",
-			wantErr:      assert.NoError,
-			want: &config.Config{
-				CommonFlagSet: config.CommonFlagSet{
-					PollingInterval:         60000,
-					FileFormat:              "yaml",
-					StartWithRetrieverError: false,
-				},
-				Version:  "1.X.X",
-				LogLevel: config.DefaultLogLevel,
-			},
+			wantErr:      assert.Error,
 		},
 		{
-			name:         "Should return all default if no file in the command line",
+			name:         "Reject an empty default file",
 			fileLocation: "",
-			wantErr:      assert.NoError,
-			want: &config.Config{
-				CommonFlagSet: config.CommonFlagSet{
-					PollingInterval:         60000,
-					FileFormat:              "yaml",
-					StartWithRetrieverError: false,
-				},
-				Version:  "1.X.X",
-				LogLevel: config.DefaultLogLevel,
-			},
+			wantErr:      assert.Error,
 		},
 		{
 			name:         "Should return all default if no file and no default",
@@ -496,17 +464,16 @@ func TestParseConfig_fileFromFolder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_ = os.Remove("./goff-proxy.yaml")
 			if !tt.disableDefaultFileCreation {
-				source, _ := os.Open(tt.fileLocation)
-				destination, _ := os.Create("./goff-proxy.yaml")
-				defer destination.Close()
-				defer source.Close()
+				require.NoError(t, os.WriteFile("./goff-proxy.yaml", nil, 0o600))
 				defer os.Remove("./goff-proxy.yaml")
-				_, _ = io.Copy(destination, source)
 			}
 			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
 			f.String("config", "", "Location of your config file")
 			_ = f.Parse([]string{fmt.Sprintf("--config=%s", tt.fileLocation)})
 			got, err := config.New(f, zap.L(), "1.X.X")
+			if got != nil {
+				defer got.StopConfigChangeWatcher()
+			}
 			if !tt.wantErr(t, err) {
 				return
 			}
@@ -1774,6 +1741,9 @@ func TestMergeConfig_FromOSEnv(t *testing.T) {
 			f.String("config", "", "Location of your config file")
 			_ = f.Parse([]string{fmt.Sprintf("--config=%s", tt.fileLocation)})
 			got, err := config.New(f, zap.L(), "1.X.X")
+			if got != nil {
+				defer got.StopConfigChangeWatcher()
+			}
 			if !tt.wantErr(t, err) {
 				return
 			}
@@ -1783,18 +1753,104 @@ func TestMergeConfig_FromOSEnv(t *testing.T) {
 }
 
 func TestSetAPIKeysFromEnv(t *testing.T) {
-	os.Setenv("AUTHORIZEDKEYS_EVALUATION", "key1,key2,key 3")
-	os.Setenv("AUTHORIZEDKEYS_ADMIN", "key4,key5")
+	tests := []struct {
+		name       string
+		env        map[string]string
+		evaluation []string
+		admin      []string
+	}{
+		{
+			name:       "both lists from environment",
+			env:        map[string]string{"AUTHORIZEDKEYS_EVALUATION": "key1,key2,key 3", "AUTHORIZEDKEYS_ADMIN": "key4,key5"},
+			evaluation: []string{"key1", "key2", "key 3"},
+			admin:      []string{"key4", "key5"},
+		},
+		{
+			name:       "admin override keeps file evaluation keys",
+			env:        map[string]string{"AUTHORIZEDKEYS_ADMIN": "key4,"},
+			evaluation: []string{"apikey1", "apikey2"},
+			admin:      []string{"key4", ""},
+		},
+		{
+			name:       "empty admin override keeps file evaluation keys",
+			env:        map[string]string{"AUTHORIZEDKEYS_ADMIN": ""},
+			evaluation: []string{"apikey1", "apikey2"},
+			admin:      []string{""},
+		},
+		{
+			name:       "evaluation override keeps file admin keys",
+			env:        map[string]string{"AUTHORIZEDKEYS_EVALUATION": "key1,key2"},
+			evaluation: []string{"key1", "key2"},
+			admin:      []string{"apikey3"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", "../testdata/config/valid-file.yaml", configFlagUsage)
+			got, err := config.New(f, zap.NewNop(), "1.X.X")
+			require.NoError(t, err)
+			defer got.StopConfigChangeWatcher()
 
-	fileLocation := "../testdata/config/valid-file.yaml"
-	f := pflag.NewFlagSet("config", pflag.ContinueOnError)
-	f.String("config", "", "Location of your config file")
-	_ = f.Parse([]string{fmt.Sprintf("--config=%s", fileLocation)})
+			assert.Equal(t, tt.evaluation, got.AuthorizedKeys.Evaluation)
+			assert.Equal(t, tt.admin, got.AuthorizedKeys.Admin)
+			assert.True(t, got.IsAuthenticationEnabled())
+			assert.True(t, got.APIKeyExists(tt.evaluation[0]))
+			assert.False(t, got.APIKeyExists(""))
+			assert.False(t, got.APIKeysAdminExists(""))
+		})
+	}
+}
 
-	got, err := config.New(f, zap.L(), "1.X.X")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"key1", "key2", "key 3"}, got.AuthorizedKeys.Evaluation)
-	assert.Equal(t, []string{"key4", "key5"}, got.AuthorizedKeys.Admin)
+func TestBlankAPIKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		conf *config.Config
+	}{
+		{"evaluation", &config.Config{AuthorizedKeys: config.APIKeys{Evaluation: []string{" "}}}},
+		{"legacy", &config.Config{APIKeys: []string{""}}},
+		{"flag set", &config.Config{FlagSets: []config.FlagSet{{APIKeys: []string{""}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.conf.ForceReloadAPIKeys()
+			assert.True(t, tt.conf.IsAuthenticationEnabled())
+			assert.False(t, tt.conf.APIKeyExists(""))
+			assert.False(t, tt.conf.APIKeyExists(" "))
+		})
+	}
+}
+
+func TestMergeNestedEnvOverrides(t *testing.T) {
+	t.Setenv("GOFF_EVALUATIONCONTEXTENRICHMENT_REGION", "eu")
+	t.Setenv("GOFF_FLAGSETS_0_APIKEYS", "new-key")
+	t.Setenv("GOFF_FLAGSETS_0_RETRIEVERS_0_REDISOPTIONS_TLSENABLED", "true")
+	got, _ := createTestConfig(t, `envVariablePrefix: GOFF_
+evaluationContextEnrichment: {plan: free}
+flagSets:
+  - name: first
+    apiKeys: [old-key]
+    retrievers:
+      - kind: redis
+        redisOptions: {addr: "localhost:6379", tlsEnabled: false}
+  - name: second
+    apiKeys: [second-key]`)
+	defer got.StopConfigChangeWatcher()
+
+	assert.Equal(t, map[string]any{"plan": "free", "region": "eu"}, got.EvaluationContextEnrichment)
+	require.Len(t, got.FlagSets, 2)
+	assert.True(t, got.APIKeyExists("second-key"))
+	assert.True(t, got.APIKeyExists("new-key"))
+	assert.False(t, got.APIKeyExists("old-key"))
+	require.NotNil(t, got.FlagSets[0].Retrievers)
+	require.Len(t, *got.FlagSets[0].Retrievers, 1)
+	options := (*got.FlagSets[0].Retrievers)[0].RedisOptions
+	require.NotNil(t, options)
+	assert.Equal(t, "localhost:6379", options.Addr)
+	assert.True(t, options.TLSEnabled)
 }
 
 func TestConfig_LogLevel(t *testing.T) {
@@ -1981,6 +2037,7 @@ func TestParseConfig_S3RetrieverPathStyle(t *testing.T) {
 
 			got, err := config.New(f, zap.L(), "1.X.X")
 			require.NoError(t, err)
+			defer got.StopConfigChangeWatcher()
 			require.NotNil(t, got.Retrievers)
 			require.Len(t, *got.Retrievers, 1)
 			retriever := (*got.Retrievers)[0]

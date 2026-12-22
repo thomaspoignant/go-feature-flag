@@ -49,19 +49,22 @@ func Evaluate[T model.JSONType](
 				TrackEvents:   f.IsTrackEvents(),
 				Version:       f.GetVersion(),
 				Metadata:      f.GetMetadata(),
+				// The type mismatch is detected after the evaluation, which used the enriched context.
+				EvaluationContextUsed: resolutionDetails.EvaluationContextUsed,
 			}, fmt.Errorf(errorWrongVariation, flagKey)
 		}
 	}
 	return model.VariationResult[T]{
-		Value:         v,
-		VariationType: resolutionDetails.Variant,
-		Reason:        resolutionDetails.Reason,
-		ErrorCode:     resolutionDetails.ErrorCode,
-		ErrorDetails:  resolutionDetails.ErrorMessage,
-		Failed:        resolutionDetails.ErrorCode != "",
-		TrackEvents:   f.IsTrackEvents(),
-		Version:       f.GetVersion(),
-		Cacheable:     resolutionDetails.Cacheable,
-		Metadata:      resolutionDetails.Metadata,
+		Value:                 v,
+		VariationType:         resolutionDetails.Variant,
+		Reason:                resolutionDetails.Reason,
+		ErrorCode:             resolutionDetails.ErrorCode,
+		ErrorDetails:          resolutionDetails.ErrorMessage,
+		Failed:                resolutionDetails.ErrorCode != "",
+		TrackEvents:           f.IsTrackEvents(),
+		Version:               f.GetVersion(),
+		Cacheable:             resolutionDetails.Cacheable,
+		Metadata:              resolutionDetails.Metadata,
+		EvaluationContextUsed: resolutionDetails.EvaluationContextUsed,
 	}, nil
 }
