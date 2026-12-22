@@ -3,7 +3,6 @@ package gcstorageretriever
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint: gosec
 	"fmt"
 	"io"
 
@@ -26,7 +25,7 @@ type Retriever struct {
 	// Internal field used to cache the file data.
 	cache []byte
 
-	// Internal MD5 hash of cache
+	// Internal MD5 hash of the cached object, as reported by GCS (used as a change marker only)
 	md5 []byte
 
 	// Internal field used to fetch metadata of the file.
@@ -57,7 +56,8 @@ func (retriever *Retriever) Retrieve(ctx context.Context) (content []byte, err e
 	}
 
 	// When local and remote hashes match, return cached data.
-	if bytes.Equal(attrs.MD5, retriever.md5) {
+	// GCS reports no MD5 for composite objects, so those are always downloaded.
+	if len(attrs.MD5) > 0 && bytes.Equal(attrs.MD5, retriever.md5) {
 		return retriever.cache, nil
 	}
 
@@ -80,10 +80,10 @@ func (retriever *Retriever) Retrieve(ctx context.Context) (content []byte, err e
 			)
 	}
 
-	// Update Cache along with its hash.
+	// Update Cache along with the hash reported by GCS for the object we fetched the metadata of.
+	// If the object changed in between, the hashes will differ on the next call and we will download it again.
 	retriever.cache = content
-	md5Hash := md5.Sum(content) //nolint: gosec
-	retriever.md5 = md5Hash[:]
+	retriever.md5 = attrs.MD5
 
 	return content, nil
 }
