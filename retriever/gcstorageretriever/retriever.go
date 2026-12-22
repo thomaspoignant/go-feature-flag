@@ -56,7 +56,8 @@ func (retriever *Retriever) Retrieve(ctx context.Context) (content []byte, err e
 	}
 
 	// When local and remote hashes match, return cached data.
-	if bytes.Equal(attrs.MD5, retriever.md5) {
+	// GCS reports no MD5 for composite objects, so those are always downloaded.
+	if len(attrs.MD5) > 0 && bytes.Equal(attrs.MD5, retriever.md5) {
 		return retriever.cache, nil
 	}
 
