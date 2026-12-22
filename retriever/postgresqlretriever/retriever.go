@@ -93,9 +93,7 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 	flagConfigs := make(map[string]any)
 
 	// Rows for each key are ordered by priority. Keep the first and reject ambiguous winners.
-	var winner pgtype.Text
-	var lastName string
-	var haveWinner, loggedDuplicate bool
+	var tracker duplicateTracker
 	for rows.Next() {
 		var flagName string
 		var configData []byte
@@ -106,22 +104,13 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 			continue
 		}
 
-		if haveWinner && lastName == flagName {
-			if source == winner {
-				err := fmt.Errorf("duplicate flag %q has multiple highest-priority rows in flagset %q",
-					flagName, flagsetLabel(winner))
-				r.logger.Error(err.Error())
-				return nil, err
-			}
-			if !loggedDuplicate {
-				r.logger.Error("duplicate flag in default scope, using highest priority row",
-					"flagName", flagName, "selectedFlagset", flagsetLabel(winner))
-				loggedDuplicate = true
-			}
+		skip, err := tracker.check(r.logger, flagName, source)
+		if err != nil {
+			return nil, err
+		}
+		if skip {
 			continue
 		}
-		lastName, winner = flagName, source
-		haveWinner, loggedDuplicate = true, false
 
 		// Parse the JSON config data into a map
 		var config map[string]any
@@ -156,6 +145,37 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 // so the manager can pick the JSON parser regardless of the global FileFormat.
 func (r *Retriever) OutputFormat() string {
 	return "json"
+}
+
+// duplicateTracker detects flags returned several times by the query.
+type duplicateTracker struct {
+	winner          pgtype.Text
+	lastName        string
+	haveWinner      bool
+	loggedDuplicate bool
+}
+
+// check records the row and reports whether it must be skipped because a
+// higher-priority row for the same flag was already kept. It returns an error
+// when the kept row and this one have the same priority (ambiguous winner).
+func (d *duplicateTracker) check(logger *fflog.FFLogger, flagName string, source pgtype.Text) (bool, error) {
+	if !d.haveWinner || d.lastName != flagName {
+		d.lastName, d.winner = flagName, source
+		d.haveWinner, d.loggedDuplicate = true, false
+		return false, nil
+	}
+	if source == d.winner {
+		err := fmt.Errorf("duplicate flag %q has multiple highest-priority rows in flagset %q",
+			flagName, flagsetLabel(d.winner))
+		logger.Error(err.Error())
+		return false, err
+	}
+	if !d.loggedDuplicate {
+		logger.Error("duplicate flag in default scope, using highest priority row",
+			"flagName", flagName, "selectedFlagset", flagsetLabel(d.winner))
+		d.loggedDuplicate = true
+	}
+	return true, nil
 }
 
 func flagsetLabel(source pgtype.Text) string {

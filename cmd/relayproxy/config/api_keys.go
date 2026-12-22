@@ -42,7 +42,7 @@ func (c *Config) IsAuthenticationEnabled() bool {
 
 // preloadAPIKeysLocked performs the actual API key preloading logic.
 // It assumes the caller holds the write lock (c.mutex.Lock()).
-// This function should never be called directly; use preloadAPIKeys() or ForceReloadAPIKeys() instead.
+// This function should never be called directly; use ForceReloadAPIKeys() instead.
 func (c *Config) preloadAPIKeysLocked() {
 	apiKeySet := make(map[string]ApiKeyType)
 	// Studio always requires authentication, even when all keys have been revoked.
@@ -68,13 +68,6 @@ func (c *Config) preloadAPIKeysLocked() {
 
 	addAPIKeys(c.AuthorizedKeys.Admin, AdminKeyType)
 	c.apiKeysSet = apiKeySet
-}
-
-// preloadAPIKeys is storing in the struct all the API Keys available for the relay-proxy.
-func (c *Config) preloadAPIKeys() {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	c.preloadAPIKeysLocked()
 }
 
 // ForceReloadAPIKeys is forcing the reload of the API Keys.
