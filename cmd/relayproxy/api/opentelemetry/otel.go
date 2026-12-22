@@ -2,11 +2,16 @@ package opentelemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
+	"github.com/thomaspoignant/go-feature-flag/internal"
 	"go.opentelemetry.io/contrib/exporters/autoexport"
 	"go.opentelemetry.io/contrib/samplers/jaegerremote"
 	"go.opentelemetry.io/otel"
@@ -49,7 +54,7 @@ func (s *OtelService) Init(ctx context.Context, zapLog *zap.Logger, config *conf
 
 	exporter, err := autoexport.NewSpanExporter(ctx)
 	if err != nil {
-		return fmt.Errorf("initializing OTel exporter: %w", err)
+		return fmt.Errorf("initializing OTel exporter: %w", otelError(err))
 	}
 
 	serviceName := "go-feature-flag"
@@ -83,7 +88,7 @@ func (s *OtelService) Init(ctx context.Context, zapLog *zap.Logger, config *conf
 
 	// log OTel errors to zap rather than the default log package
 	otel.SetErrorHandler(otelErrHandler(func(err error) {
-		zapLog.Error("OTel error", zap.Error(err))
+		zapLog.Error("OTel error", zap.Error(otelError(err)))
 	}))
 
 	propagator := propagation.NewCompositeTextMapPropagator(
@@ -93,6 +98,26 @@ func (s *OtelService) Init(ctx context.Context, zapLog *zap.Logger, config *conf
 	otel.SetTextMapPropagator(propagator)
 
 	return nil
+}
+
+// The OTLP HTTP exporter formats the endpoint and response body into status errors.
+var otlpHTTPStatus = regexp.MustCompile(`failed to send to \S+: ([1-5][0-9]{2})\b`)
+
+func otelError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return internal.HTTPError(err)
+	}
+	msg := err.Error()
+	if match := otlpHTTPStatus.FindStringSubmatch(msg); match != nil {
+		return fmt.Errorf("OTLP export failed with HTTP status %s", match[1])
+	}
+	if strings.Contains(msg, "traces export:") || strings.Contains(msg, "://") || strings.Contains(msg, "body: ") {
+		return errors.New("OTLP export failed")
+	}
+	return err
 }
 
 type otelErrHandler func(err error)
@@ -194,14 +219,14 @@ func (s *OtelService) Stop(ctx context.Context) error {
 	if s.otelExporter != nil {
 		err := s.otelExporter.Shutdown(ctx)
 		if err != nil {
-			return err
+			return otelError(err)
 		}
 	}
 
 	if s.otelTraceProvider != nil {
 		err := s.otelTraceProvider.Shutdown(ctx)
 		if err != nil {
-			return err
+			return otelError(err)
 		}
 	}
 	return nil

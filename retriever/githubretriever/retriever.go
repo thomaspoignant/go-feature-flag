@@ -8,7 +8,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -113,12 +112,11 @@ func (r *Retriever) validateAppAuth() error {
 
 // Retrieve is the function in charge of fetching the flag configuration.
 func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
-	if r.FilePath == "" || r.RepositorySlug == "" {
-		return nil, fmt.Errorf(
-			"missing mandatory information filePath=%s, repositorySlug=%s",
-			r.FilePath,
-			r.RepositorySlug,
-		)
+	if r.FilePath == "" {
+		return nil, fmt.Errorf("filePath is required")
+	}
+	if r.RepositorySlug == "" {
+		return nil, fmt.Errorf("repositorySlug is required")
 	}
 
 	// default branch is main
@@ -161,15 +159,11 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if err := r.checkResponseError(resp, URL); err != nil {
-		return nil, err
+	if resp.StatusCode > 399 {
+		return nil, fmt.Errorf("GitHub request failed with code %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	return internal.ReadHTTPBody(resp.Body)
 }
 
 // fetch calls the contents API with the given token and records the rate limit headers.
@@ -250,22 +244,19 @@ func (r *Retriever) mintInstallationToken(ctx context.Context) (string, time.Tim
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusCreated {
-		// GitHub explains the failure in the body (bad app id, suspended installation, clock skew...).
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", time.Time{}, fmt.Errorf(
-			"github app: access_tokens endpoint returned %d for installation %d: %s",
-			resp.StatusCode, r.InstallationID, strings.TrimSpace(string(msg)),
+			"github app: access_tokens endpoint returned %d for installation %d", resp.StatusCode, r.InstallationID,
 		)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := internal.ReadHTTPBody(resp.Body)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 
 	var result installationTokenResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		return "", time.Time{}, fmt.Errorf("github app: failed to parse token response: %w", err)
+		return "", time.Time{}, errors.New("github app: failed to parse token response")
 	}
 	if result.Token == "" {
 		return "", time.Time{}, fmt.Errorf("github app: token response contained no token")
@@ -354,27 +345,10 @@ func (r *Retriever) apiURL(elem ...string) (*url.URL, error) {
 
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base URL: %w", err)
+		return nil, errors.New("invalid base URL")
 	}
 	u.Path = path.Join(append([]string{u.Path}, elem...)...)
 	return u, nil
-}
-
-// checkResponseError checks if the response indicates an error and returns an appropriate error message.
-func (r *Retriever) checkResponseError(resp *http.Response, url string) error {
-	if resp.StatusCode > 399 {
-		// Collect the headers to add in the error message
-		ghHeaders := map[string]string{}
-		for name := range resp.Header {
-			if strings.HasPrefix(name, "X-") {
-				ghHeaders[name] = resp.Header.Get(name)
-			}
-		}
-
-		return fmt.Errorf("request to %s failed with code %d."+
-			" GitHub Headers: %v", url, resp.StatusCode, ghHeaders)
-	}
-	return nil
 }
 
 // SetHTTPClient is here if you want to override the default http.Client we are using.

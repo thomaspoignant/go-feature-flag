@@ -116,7 +116,7 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 
 	endpointURL, err := url.Parse(c.EndpointURL)
 	if err != nil {
-		return fmt.Errorf("error: (Webhook Notifier) invalid EnpointURL:%v", c.EndpointURL)
+		return fmt.Errorf("error: (Webhook Notifier) invalid EndpointURL")
 	}
 
 	// Create request body
@@ -151,7 +151,7 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 	response, err := c.httpClient.Do(&request)
 	// Log if something went wrong while calling the webhook.
 	if err != nil {
-		return fmt.Errorf("error: while calling webhook: %v", err)
+		return fmt.Errorf("error: while calling webhook: %w", internal.HTTPError(err))
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode > 399 {

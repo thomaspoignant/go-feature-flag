@@ -41,12 +41,11 @@ type Retriever struct {
 
 // Retrieve is the function in charge of fetching the flag configuration.
 func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
-	if r.FilePath == "" || r.RepositorySlug == "" {
-		return nil, fmt.Errorf(
-			"missing mandatory information filePath=%s, repositorySlug=%s",
-			r.FilePath,
-			r.RepositorySlug,
-		)
+	if r.FilePath == "" {
+		return nil, fmt.Errorf("filePath is required")
+	}
+	if r.RepositorySlug == "" {
+		return nil, fmt.Errorf("repositorySlug is required")
 	}
 	branch := r.Branch
 	if branch == "" {
@@ -64,7 +63,7 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 
 	parsedURL, err := url.Parse(path)
 	if err != nil {
-		return nil, fmt.Errorf("impossible to parse the url %s", err)
+		return nil, fmt.Errorf("invalid GitLab base URL")
 	}
 
 	rawQuery := parsedURL.Query()

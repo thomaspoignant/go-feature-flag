@@ -18,6 +18,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/exporter/kafkaexporter"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
@@ -903,7 +904,35 @@ func TestConfig_IsValid(t *testing.T) {
 					},
 				},
 			},
-			wantErr: assert.Error,
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.EqualError(t, err, "flagset flagset-2: apiKeys[0] is already used by flagset flagset-1") &&
+					assert.NotContains(t, err.Error(), "shared-api-key")
+			},
+		},
+		{
+			name: "duplicate API keys in the same flagset",
+			fields: fields{
+				Server: config.Server{
+					Port: 8080,
+					Mode: config.ServerModeHTTP,
+				},
+				FlagSets: []config.FlagSet{
+					{
+						Name:    "flagset-1",
+						APIKeys: []string{"first-api-key", "shared-api-key", "shared-api-key"},
+						CommonFlagSet: config.CommonFlagSet{
+							Retriever: &retrieverconf.RetrieverConf{
+								Kind: "file",
+								Path: "../testdata/config/valid-file.yaml",
+							},
+						},
+					},
+				},
+			},
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.EqualError(t, err, "flagset flagset-1: apiKeys[2] is already used by flagset flagset-1") &&
+					assert.NotContains(t, err.Error(), "shared-api-key")
+			},
 		},
 		{
 			name: "flagset with invalid retriever",
@@ -2073,6 +2102,30 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 		assert.Equal(t, retrieverconf.HTTPRetriever, (*got.FlagSets[0].Retrievers)[0].Kind)
 		assert.Equal(t, "https://example.com/flags.goff.yaml", (*got.FlagSets[0].Retrievers)[0].URL)
 	})
+}
+
+func TestConfigEnvVarsArrayWithoutIndexDoesNotLogValue(t *testing.T) {
+	for _, key := range []string{
+		"RETRIEVERS_GITHUBTOKEN", "FLAGSETS_APIKEYS", "FLAGSETS_0_RETRIEVERS_GITHUBTOKEN",
+		"NOTIFIER_SLACK_TOKEN", "EXPORTERS_TOKEN", "FLAGSETS", "NOTIFIERS_0", "RETRIEVERS_-1_TOKEN",
+	} {
+		t.Run(key, func(t *testing.T) {
+			const secret = "my-secret-value"
+			t.Setenv(key, secret)
+			core, logs := observer.New(zapcore.ErrorLevel)
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			loader := config.NewConfigLoader(f, zap.New(core), "1.X.X", false)
+			_, err := loader.ToConfig()
+			require.NoError(t, err)
+
+			entries := logs.FilterMessage("config: error loading array env").FilterField(zap.String("key", key)).All()
+			require.NotEmpty(t, entries)
+			for _, entry := range entries {
+				assert.NotContains(t, entry.ContextMap(), "value")
+				assert.NotContains(t, entry.ContextMap()["error"], secret)
+			}
+		})
+	}
 }
 
 func TestParseConfig_S3RetrieverPathStyle(t *testing.T) {

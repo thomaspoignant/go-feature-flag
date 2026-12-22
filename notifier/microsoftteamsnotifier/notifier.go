@@ -7,6 +7,7 @@ import (
 
 	goteamsnotify "github.com/atc0005/go-teams-notify/v2"
 	"github.com/atc0005/go-teams-notify/v2/adaptivecard"
+	"github.com/thomaspoignant/go-feature-flag/internal"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 )
 
@@ -33,7 +34,14 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 	if c.teamsClient == nil {
 		c.teamsClient = goteamsnotify.NewTeamsClient()
 	}
-	return c.teamsClient.Send(c.MicrosoftTeamsWebhookURL, msg)
+
+	if err := c.teamsClient.Send(c.MicrosoftTeamsWebhookURL, msg); err != nil {
+		if c.teamsClient.ValidateWebhook(c.MicrosoftTeamsWebhookURL) != nil {
+			return fmt.Errorf("error: (Microsoft Teams Notifier) invalid MicrosoftTeamsWebhookURL")
+		}
+		return fmt.Errorf("error: (Microsoft Teams Notifier) while calling webhook: %w", internal.HTTPError(err))
+	}
+	return nil
 }
 
 func convertToMicrosoftTeamsMessage(diffCache notifier.DiffCache) string {

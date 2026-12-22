@@ -3,10 +3,8 @@ package bitbucketretriever
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/internal"
@@ -29,12 +27,11 @@ type Retriever struct {
 
 // Retrieve get the content of the file from the Bitbucket API
 func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
-	if r.FilePath == "" || r.RepositorySlug == "" {
-		return nil, fmt.Errorf(
-			"missing mandatory information filePath=%s, repositorySlug=%s",
-			r.FilePath,
-			r.RepositorySlug,
-		)
+	if r.FilePath == "" {
+		return nil, fmt.Errorf("filePath is required")
+	}
+	if r.RepositorySlug == "" {
+		return nil, fmt.Errorf("repositorySlug is required")
 	}
 
 	header := http.Header{}
@@ -73,22 +70,10 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 	r.updateRateLimit(resp.Header)
 
 	if resp.StatusCode > 399 {
-		// Collect the headers to add in the error message
-		bitbucketHeaders := map[string]string{}
-		for name := range resp.Header {
-			if strings.HasPrefix(name, "X-") {
-				bitbucketHeaders[name] = resp.Header.Get(name)
-			}
-		}
-		return nil, fmt.Errorf("request to %s failed with code %d."+
-			" Bitbucket Headers: %v", URL, resp.StatusCode, bitbucketHeaders)
+		return nil, fmt.Errorf("request to Bitbucket failed with code %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	return internal.ReadHTTPBody(resp.Body)
 }
 
 // SetHTTPClient set the HTTP client to use for the API call if you don't want to use the default one

@@ -124,10 +124,11 @@ func (c *Config) validateFlagSets() error {
 			return fmt.Errorf("flagset %s has no API keys", flagset.Name)
 		}
 
-		// Check for duplicate API keys across flagsets
-		for _, apiKey := range flagset.APIKeys {
+		// Identify duplicate keys by their position so the error is safe to log.
+		for i, apiKey := range flagset.APIKeys {
 			if existingFlagset, exists := apiKeySet[apiKey]; exists {
-				return fmt.Errorf("API key %s is used by multiple flagsets: %s and %s", apiKey, existingFlagset, flagset.Name)
+				return fmt.Errorf(
+					"flagset %s: apiKeys[%d] is already used by flagset %s", flagset.Name, i, existingFlagset)
 			}
 			apiKeySet[apiKey] = flagset.Name
 		}

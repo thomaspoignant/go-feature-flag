@@ -4,7 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -248,9 +250,19 @@ func TestWebhook_Export_impossibleToParse(t *testing.T) {
 		&fflog.FFLogger{LeveledLogger: slog.Default()},
 		[]exporter.ExportableEvent{},
 	)
-	assert.EqualError(
-		t,
-		err,
-		"parse \" http://invalid.com/\": first path segment in URL cannot contain colon",
+	assert.EqualError(t, err, "error while calling the webhook, invalid EndpointURL")
+}
+
+func TestWebhook_Export_errorWithoutEndpointURL(t *testing.T) {
+	f := &Exporter{
+		EndpointURL: "https://webhook.example/hook?token=SECRET",
+		httpClient:  &http.Client{Transport: testutils.FailingRoundTripper{}},
+	}
+
+	err := f.Export(
+		context.Background(),
+		&fflog.FFLogger{LeveledLogger: slog.Default()},
+		[]exporter.ExportableEvent{},
 	)
+	assert.EqualError(t, err, "error while calling the webhook: "+syscall.ECONNREFUSED.Error())
 }
