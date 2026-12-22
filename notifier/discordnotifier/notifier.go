@@ -54,10 +54,7 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 
 	discordURL, err := url.Parse(c.DiscordWebhookURL)
 	if err != nil {
-		return fmt.Errorf(
-			"error: (Discord Notifier) invalid DiscordWebhookURL: %v",
-			c.DiscordWebhookURL,
-		)
+		return fmt.Errorf("error: (Discord Notifier) invalid DiscordWebhookURL")
 	}
 
 	reqBody := convertToDiscordMessage(diff)
@@ -73,7 +70,8 @@ func (c *Notifier) Notify(diff notifier.DiffCache) error {
 	}
 	response, err := c.httpClient.Do(&request)
 	if err != nil {
-		return fmt.Errorf("error: (Discord Notifier) error calling webhook: %v", err)
+		return fmt.Errorf("error: (Discord Notifier) error calling webhook: %w",
+			internal.HTTPError(err))
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode > 399 {

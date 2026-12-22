@@ -55,6 +55,12 @@ By configuring your GO Feature Flag relay proxy to run as an AWS Lambda function
 benefits of serverless computing, including automatic scaling, reduced infrastructure costs, and simplified
 deployment and management.
 
+## Flag change streams
+
+A Lambda function sends its response only once the request has been fully handled, so it cannot keep a stream open.
+In Lambda mode the stream endpoints (`/stream/v1/sse/flag/change`, `/stream/v1/ws/flag/change` and `/ws/v1/flag/change`) are not served and return `404`.
+Use polling in your providers to get the flag changes.
+
 ## Lambda Binary
 
 As part of our release process, we are building an archive ready to be deployed as AWS lambda.

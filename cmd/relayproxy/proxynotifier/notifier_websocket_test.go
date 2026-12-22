@@ -35,6 +35,10 @@ func (m *mockWebsocketService) WaitForCleanup(_ time.Duration) error {
 	return nil
 }
 
+func (m *mockWebsocketService) WriteTimeout() time.Duration {
+	return 0
+}
+
 func (m *mockWebsocketService) BroadcastFlagChanges(flagsetName string, diff notifier.DiffCache) {
 	m.flagsetName = flagsetName
 	m.internalDiff = diff

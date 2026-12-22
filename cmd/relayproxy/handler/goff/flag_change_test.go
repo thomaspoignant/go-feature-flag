@@ -125,7 +125,7 @@ func TestPIFlagChange_WithConfigChange(t *testing.T) {
 			c2.SetPath("/v1/flag/change")
 			handlerErr2 := ctrl.Handler(c2)
 			assert.NoError(t, handlerErr2)
-			assert.NotEqual(t, want, rec2.Body.String())
+			assert.NotEqual(t, rec.Body.String(), rec2.Body.String(), "the response should change with the flags")
 		})
 	}
 }

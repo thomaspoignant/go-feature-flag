@@ -9,9 +9,13 @@ import (
 // defaultSSEHeartbeatInterval is the default interval between two SSE heartbeat comments.
 const defaultSSEHeartbeatInterval = 30 * time.Second
 
+// DefaultWriteTimeout is the default time given to a client to accept what is written to it.
+const DefaultWriteTimeout = 10 * time.Second
+
 type options struct {
 	includeFlagDetails   bool
 	sseHeartbeatInterval time.Duration
+	writeTimeout         time.Duration
 }
 
 // Option configures flag change streams.
@@ -32,8 +36,22 @@ func WithSSEHeartbeatInterval(interval time.Duration) Option {
 	}
 }
 
+// WithWriteTimeout sets the time given to a WebSocket or SSE client to accept what is written
+// to it, the client is disconnected when it is exceeded. A value <= 0 keeps the default.
+func WithWriteTimeout(timeout time.Duration) Option {
+	return func(options *options) {
+		if timeout > 0 {
+			options.writeTimeout = timeout
+		}
+	}
+}
+
 func newOptions(opts ...Option) options {
-	options := options{includeFlagDetails: true, sseHeartbeatInterval: defaultSSEHeartbeatInterval}
+	options := options{
+		includeFlagDetails:   true,
+		sseHeartbeatInterval: defaultSSEHeartbeatInterval,
+		writeTimeout:         DefaultWriteTimeout,
+	}
 	for _, opt := range opts {
 		opt(&options)
 	}

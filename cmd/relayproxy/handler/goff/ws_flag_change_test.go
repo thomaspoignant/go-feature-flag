@@ -485,3 +485,154 @@ func Test_websocket_flagset_not_resolved(t *testing.T) {
 		})
 	}
 }
+
+// Observe the handler's deferred Deregister when its read loop exits after a failed write.
+type observedWebsocketService struct {
+	stream.WebsocketService
+	deregistered chan struct{}
+}
+
+func (s *observedWebsocketService) Deregister(c stream.WebsocketConnector) {
+	s.WebsocketService.Deregister(c)
+	close(s.deregistered)
+}
+
+// Test_websocket_write_timeout_from_service checks that a blocked broadcast returns
+// and the handler drops the client using the service's write timeout.
+func Test_websocket_write_timeout_from_service(t *testing.T) {
+	tests := []struct {
+		name         string
+		writeTimeout time.Duration
+		maxDuration  time.Duration
+	}{
+		{name: "a client that does not read is dropped after the write timeout", writeTimeout: 200 * time.Millisecond, maxDuration: 5 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			websocketService := &observedWebsocketService{
+				WebsocketService: stream.NewWebsocketService(stream.WithWriteTimeout(tt.writeTimeout)),
+				deregistered:     make(chan struct{}),
+			}
+			defer websocketService.Close()
+			ctrl := controller.NewWsFlagChange(websocketService, defaultFlagsetMgr, zap.NewNop())
+
+			e := echo.New()
+			e.GET("/ws", ctrl.Handler)
+			testServer := httptest.NewServer(e)
+			defer testServer.Close()
+
+			url := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/ws"
+			ws, _, err := websocket.DefaultDialer.Dial(url, nil)
+			require.NoError(t, err)
+			defer func() { _ = ws.Close() }()
+			// The client reads one message, which proves the connection is registered, then stops reading.
+			firstMsg := make(chan struct{})
+			go func() {
+				if _, _, err := ws.ReadMessage(); err == nil {
+					close(firstMsg)
+				}
+			}()
+			broadcastUntilRegistered(t, websocketService, notifier.DiffCache{}, firstMsg)
+
+			// The change is larger than what the socket buffers can hold.
+			large := testconvert.Interface(strings.Repeat("x", 32<<20))
+			diff := notifier.DiffCache{Added: map[string]flag.Flag{
+				"large": &flag.InternalFlag{Variations: &map[string]*any{"value": large}},
+			}}
+			done := make(chan struct{})
+			go func() {
+				websocketService.BroadcastFlagChanges("default", diff)
+				close(done)
+			}()
+			deadline := time.After(tt.maxDuration)
+			select {
+			case <-done:
+			case <-deadline:
+				t.Fatal("the broadcast to a client that does not read was not bounded by the write timeout")
+			}
+			select {
+			case <-websocketService.deregistered:
+			case <-deadline:
+				t.Fatal("the handler did not deregister the client after the write timeout")
+			}
+		})
+	}
+}
+
+// Test_websocket_client_message_size_limit checks that the size of a message coming from a client
+// is bounded: a small message is ignored and the connection stays open, while a message whose
+// fragments add up to more than the read limit ends the connection with a "message too big" close.
+func Test_websocket_client_message_size_limit(t *testing.T) {
+	const fragmentSize = 1024
+	tests := []struct {
+		name      string
+		fragments int
+		wantClose bool
+	}{
+		{name: "small message is ignored", fragments: 1, wantClose: false},
+		{name: "message at the limit (4 KiB) is accepted", fragments: 4, wantClose: false},
+		{name: "message just over the limit closes the connection", fragments: 5, wantClose: true},
+		{name: "fragmented message over the limit closes the connection", fragments: 64, wantClose: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			websocketService := stream.NewWebsocketService()
+			defer websocketService.Close()
+			ctrl := controller.NewWsFlagChange(websocketService, defaultFlagsetMgr, zap.NewNop())
+
+			e := echo.New()
+			e.GET("/ws", ctrl.Handler)
+			testServer := httptest.NewServer(e)
+			defer testServer.Close()
+
+			url := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/ws"
+			// The client flushes a frame each time its write buffer is full, so a buffer of the
+			// fragment size sends one frame per fragment.
+			dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, WriteBufferSize: fragmentSize}
+			ws, _, err := dialer.DialContext(ctx, url, nil)
+			require.NoError(t, err)
+			defer func() { _ = ws.Close() }()
+
+			readErr := make(chan error, 1)
+			go func() {
+				for {
+					if _, _, err := ws.ReadMessage(); err != nil {
+						readErr <- err
+						return
+					}
+				}
+			}()
+
+			// Past the limit the server stops reading, so the end of the message may not be
+			// written: write errors are not checked.
+			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if w, err := ws.NextWriter(websocket.BinaryMessage); err == nil {
+				for range tt.fragments {
+					if _, err := w.Write(make([]byte, fragmentSize)); err != nil {
+						break
+					}
+				}
+				_ = w.Close()
+			}
+
+			if !tt.wantClose {
+				select {
+				case err := <-readErr:
+					t.Fatalf("connection closed after a small message: %v", err)
+				case <-time.After(500 * time.Millisecond):
+				}
+				return
+			}
+			select {
+			case err := <-readErr:
+				assert.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig),
+					"expected a message too big close error, got: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("connection still open after a message over the read limit")
+			}
+		})
+	}
+}

@@ -2,9 +2,14 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,5 +167,96 @@ func Test_pingPongLoop_zero_interval_uses_default(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("ping loop did not start/stop with a zero interval")
+	}
+}
+
+// pipeListener hands the server end of in-memory pipes to an http.Server.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net: "pipe"} }
+
+// newWSPipePair is newWSConnPair over net.Pipe: the connection has no buffer, so a write blocks
+// until the client reads, whatever the OS socket buffers are.
+func newWSPipePair(t *testing.T) (server, client *websocket.Conn) {
+	t.Helper()
+	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	serverConnCh := make(chan *websocket.Conn, 1)
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			serverConnCh <- c
+		}),
+	}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	dialer := websocket.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) {
+		clientEnd, serverEnd := net.Pipe()
+		l.conns <- serverEnd
+		return clientEnd, nil
+	}}
+	client, resp, err := dialer.Dial("ws://pipe/", nil)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	server = <-serverConnCh
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+	return server, client
+}
+
+// Test_threadSafeConn_write_to_client_not_reading checks that a write to a client that does not
+// read its socket fails after the write timeout instead of blocking, and that the connection is
+// then closed so that the handler stops reading it.
+func Test_threadSafeConn_write_to_client_not_reading(t *testing.T) {
+	tests := []struct {
+		name  string
+		write func(tc *threadSafeConn) error
+	}{
+		{name: "WriteJSON", write: func(tc *threadSafeConn) error { return tc.WriteJSON("change") }},
+		{name: "ping", write: func(tc *threadSafeConn) error { return tc.ping() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, _ := newWSPipePair(t) // the client never reads
+			tc := &threadSafeConn{conn: server, writeTimeout: 200 * time.Millisecond}
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- tt.write(tc) }()
+			select {
+			case err := <-errCh:
+				assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			case <-time.After(5 * time.Second):
+				_ = server.Close()
+				t.Fatal("the write to a client that does not read never ended")
+			}
+
+			_ = server.NetConn().SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			_, err := server.NetConn().Read(make([]byte, 1))
+			assert.True(t, errors.Is(err, io.ErrClosedPipe), "the connection should be closed, got: %v", err)
+		})
 	}
 }

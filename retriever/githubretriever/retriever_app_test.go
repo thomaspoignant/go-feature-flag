@@ -324,13 +324,17 @@ func TestGitHubAppAuth_Errors(t *testing.T) {
 		wantErr   string
 	}{
 		{
-			name: "token exchange failure surfaces GitHub message",
+			name: "token exchange failure omits the response body",
 			mock: &appMockHTTP{
 				tokenStatus: http.StatusUnauthorized,
-				tokenBody:   []byte(`{"message":"A JSON web token could not be decoded"}`),
+				tokenBody:   []byte(`{"message":"SECRET"}`),
 			},
-			wantErr: "returned 401 for installation 67890: " +
-				`{"message":"A JSON web token could not be decoded"}`,
+			wantErr: "returned 401 for installation 67890",
+		},
+		{
+			name:    "invalid expiry omits the response value",
+			mock:    &appMockHTTP{tokenBody: []byte(`{"token":"test","expires_at":"SECRET"}`)},
+			wantErr: "failed to parse token response",
 		},
 		{
 			name:    "malformed token response",
@@ -350,7 +354,7 @@ func TestGitHubAppAuth_Errors(t *testing.T) {
 		{
 			name:    "transport error on the retry after a 401",
 			mock:    &appMockHTTP{first401ThenOK: true, retryErr: errors.New("connection reset")},
-			wantErr: "connection reset",
+			wantErr: "HTTP request failed",
 		},
 		{
 			name:      "invalid base URL",
@@ -387,6 +391,7 @@ func TestGitHubAppAuth_Errors(t *testing.T) {
 			_, err := r.Retrieve(context.Background())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, err.Error(), "SECRET")
 		})
 	}
 }

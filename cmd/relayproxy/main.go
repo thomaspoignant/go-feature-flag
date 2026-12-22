@@ -101,8 +101,12 @@ func main() {
 	}
 
 	// Init services
-	wsService := stream.NewWebsocketService(stream.WithFlagDetails(!proxyConf.DisableFlagDetailsInStream))
-	sseService := stream.NewSSEService()
+	streamWriteTimeout := stream.WithWriteTimeout(proxyConf.Server.StreamWriteTimeout)
+	wsService := stream.NewWebsocketService(
+		stream.WithFlagDetails(!proxyConf.DisableFlagDetailsInStream),
+		streamWriteTimeout,
+	)
+	sseService := stream.NewSSEService(streamWriteTimeout)
 	prometheusNotifier := metric.NewPrometheusNotifier(metricsV2)
 
 	flagsetManager, err := service.NewFlagsetManager(proxyConf, logger.ZapLogger, []notifier.Notifier{

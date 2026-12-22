@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -55,6 +56,10 @@ func (c *Config) validateServerConfig() error {
 		if c.UnixSocketPath() == "" {
 			return errors.New("unixSocketPath must be set when server mode is unixsocket")
 		}
+	}
+	// A number without unit is read as nanoseconds.
+	if timeout := c.Server.StreamWriteTimeout; timeout != 0 && timeout < time.Second {
+		return fmt.Errorf("server.streamWriteTimeout must be at least 1s (e.g. \"10s\"), got %s", timeout)
 	}
 	return nil
 }
@@ -119,10 +124,11 @@ func (c *Config) validateFlagSets() error {
 			return fmt.Errorf("flagset %s has no API keys", flagset.Name)
 		}
 
-		// Check for duplicate API keys across flagsets
-		for _, apiKey := range flagset.APIKeys {
+		// Identify duplicate keys by their position so the error is safe to log.
+		for i, apiKey := range flagset.APIKeys {
 			if existingFlagset, exists := apiKeySet[apiKey]; exists {
-				return fmt.Errorf("API key %s is used by multiple flagsets: %s and %s", apiKey, existingFlagset, flagset.Name)
+				return fmt.Errorf(
+					"flagset %s: apiKeys[%d] is already used by flagset %s", flagset.Name, i, existingFlagset)
 			}
 			apiKeySet[apiKey] = flagset.Name
 		}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -17,6 +18,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/exporter/kafkaexporter"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
@@ -45,6 +47,43 @@ func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
 			require.NoError(t, err)
 			defer got.StopConfigChangeWatcher()
 			assert.True(t, got.DisableFlagDetailsInStream)
+		})
+	}
+}
+
+func TestParseConfigStreamWriteTimeout(t *testing.T) {
+	const envKey = "SERVER_STREAMWRITETIMEOUT"
+	tests := []struct {
+		name        string
+		content     string
+		environment string
+		want        time.Duration
+	}{
+		{name: "not set", content: "fileFormat: yaml\n", want: 0},
+		{name: "explicit zero", content: "server:\n  streamWriteTimeout: 0\n", want: 0},
+		{name: "number in nanoseconds", content: "server:\n  streamWriteTimeout: 1000000000\n", want: time.Second},
+		{name: "set by config file", content: "server:\n  streamWriteTimeout: 5s\n", want: 5 * time.Second},
+		{name: "set by environment variable", content: "fileFormat: yaml\n", environment: "7s", want: 7 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "goff-proxy.yaml")
+			require.NoError(t, os.WriteFile(configPath, []byte(tt.content), 0o600))
+			// Setenv restores the original value on cleanup. An empty value still overrides the file.
+			t.Setenv(envKey, tt.environment)
+			if tt.environment == "" {
+				require.NoError(t, os.Unsetenv(envKey))
+			}
+
+			flagSet := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			flagSet.String("config", "", "Location of your config file")
+			require.NoError(t, flagSet.Parse([]string{"--config=" + configPath}))
+
+			got, err := config.New(flagSet, zap.NewNop(), "1.X.X")
+			require.NoError(t, err)
+			defer got.StopConfigChangeWatcher()
+			assert.Equal(t, tt.want, got.Server.StreamWriteTimeout)
 		})
 	}
 }
@@ -521,6 +560,51 @@ func TestConfig_IsValid(t *testing.T) {
 			wantErr: assert.Error,
 		},
 		{
+			name: "streamWriteTimeout given as a number of nanoseconds",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: 10000,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.Error,
+		},
+		{
+			name: "negative streamWriteTimeout",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: -1 * time.Second,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.Error,
+		},
+		{
+			name: "minimum valid streamWriteTimeout",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: time.Second,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.NoError,
+		},
+		{
 			name:    "empty config",
 			fields:  fields{},
 			wantErr: assert.Error,
@@ -820,7 +904,35 @@ func TestConfig_IsValid(t *testing.T) {
 					},
 				},
 			},
-			wantErr: assert.Error,
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.EqualError(t, err, "flagset flagset-2: apiKeys[0] is already used by flagset flagset-1") &&
+					assert.NotContains(t, err.Error(), "shared-api-key")
+			},
+		},
+		{
+			name: "duplicate API keys in the same flagset",
+			fields: fields{
+				Server: config.Server{
+					Port: 8080,
+					Mode: config.ServerModeHTTP,
+				},
+				FlagSets: []config.FlagSet{
+					{
+						Name:    "flagset-1",
+						APIKeys: []string{"first-api-key", "shared-api-key", "shared-api-key"},
+						CommonFlagSet: config.CommonFlagSet{
+							Retriever: &retrieverconf.RetrieverConf{
+								Kind: "file",
+								Path: "../testdata/config/valid-file.yaml",
+							},
+						},
+					},
+				},
+			},
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.EqualError(t, err, "flagset flagset-1: apiKeys[2] is already used by flagset flagset-1") &&
+					assert.NotContains(t, err.Error(), "shared-api-key")
+			},
 		},
 		{
 			name: "flagset with invalid retriever",
@@ -1990,6 +2102,30 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 		assert.Equal(t, retrieverconf.HTTPRetriever, (*got.FlagSets[0].Retrievers)[0].Kind)
 		assert.Equal(t, "https://example.com/flags.goff.yaml", (*got.FlagSets[0].Retrievers)[0].URL)
 	})
+}
+
+func TestConfigEnvVarsArrayWithoutIndexDoesNotLogValue(t *testing.T) {
+	for _, key := range []string{
+		"RETRIEVERS_GITHUBTOKEN", "FLAGSETS_APIKEYS", "FLAGSETS_0_RETRIEVERS_GITHUBTOKEN",
+		"NOTIFIER_SLACK_TOKEN", "EXPORTERS_TOKEN", "FLAGSETS", "NOTIFIERS_0", "RETRIEVERS_-1_TOKEN",
+	} {
+		t.Run(key, func(t *testing.T) {
+			const secret = "my-secret-value"
+			t.Setenv(key, secret)
+			core, logs := observer.New(zapcore.ErrorLevel)
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			loader := config.NewConfigLoader(f, zap.New(core), "1.X.X", false)
+			_, err := loader.ToConfig()
+			require.NoError(t, err)
+
+			entries := logs.FilterMessage("config: error loading array env").FilterField(zap.String("key", key)).All()
+			require.NotEmpty(t, entries)
+			for _, entry := range entries {
+				assert.NotContains(t, entry.ContextMap(), "value")
+				assert.NotContains(t, entry.ContextMap()["error"], secret)
+			}
+		})
+	}
 }
 
 func TestParseConfig_S3RetrieverPathStyle(t *testing.T) {
