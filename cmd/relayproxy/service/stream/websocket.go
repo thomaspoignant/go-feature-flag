@@ -26,6 +26,8 @@ type WebsocketService interface {
 	Close()
 	// WaitForCleanup waits for all connections to be properly closed
 	WaitForCleanup(timeout time.Duration) error
+	// WriteTimeout is the time given to a client to accept a message.
+	WriteTimeout() time.Duration
 }
 
 // NewWebsocketService is a constructor to create a new WebsocketService.
@@ -36,6 +38,7 @@ func NewWebsocketService(opts ...Option) WebsocketService {
 		mutex:              &sync.RWMutex{},
 		closed:             make(chan struct{}),
 		includeFlagDetails: options.includeFlagDetails,
+		writeTimeout:       options.writeTimeout,
 	}
 }
 
@@ -46,24 +49,36 @@ type websocketServiceImpl struct {
 	mutex              *sync.RWMutex
 	closed             chan struct{}
 	includeFlagDetails bool
+	writeTimeout       time.Duration
 }
 
 // BroadcastFlagChanges is sending the diff to all the open connection of the flagset.
+// The writes are made outside the lock, one goroutine per connection, so that a slow client
+// delays neither the other clients nor the registration of connections.
 func (w *websocketServiceImpl) BroadcastFlagChanges(flagsetName string, diff notifier.DiffCache) {
+	payload := flagChangePayload(diff, w.includeFlagDetails)
+	var wg sync.WaitGroup
+	for _, c := range w.flagsetClients(flagsetName) {
+		wg.Go(func() {
+			if err := c.WriteJSON(payload); err != nil {
+				w.Deregister(c)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// flagsetClients returns a copy of the open connections of the flagset.
+func (w *websocketServiceImpl) flagsetClients(flagsetName string) []WebsocketConnector {
 	w.mutex.RLock()
 	defer w.mutex.RUnlock()
-	payload := flagChangePayload(diff, w.includeFlagDetails)
+	clients := make([]WebsocketConnector, 0, len(w.clients))
 	for c, clientFlagsetName := range w.clients {
-		if clientFlagsetName != flagsetName {
-			continue
-		}
-		err := c.WriteJSON(payload)
-		if err != nil {
-			w.mutex.RUnlock()
-			w.Deregister(c)
-			w.mutex.RLock()
+		if clientFlagsetName == flagsetName {
+			clients = append(clients, c)
 		}
 	}
+	return clients
 }
 
 // Register is adding the connection to the list of open connection of the flagset.
@@ -101,4 +116,9 @@ func (w *websocketServiceImpl) WaitForCleanup(timeout time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// WriteTimeout is the time given to a client to accept a message.
+func (w *websocketServiceImpl) WriteTimeout() time.Duration {
+	return w.writeTimeout
 }

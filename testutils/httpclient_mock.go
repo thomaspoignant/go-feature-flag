@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"syscall"
 )
 
 type HTTPClientMock struct {
@@ -29,4 +30,11 @@ func (h *HTTPClientMock) Do(req *http.Request) (*http.Response, error) {
 	h.Headers = req.Header.Clone()
 	resp.StatusCode = h.StatusCode
 	return resp, nil
+}
+
+// FailingRoundTripper simulates a refused connection without making a network request.
+type FailingRoundTripper struct{}
+
+func (FailingRoundTripper) RoundTrip(_ *http.Request) (*http.Response, error) {
+	return nil, syscall.ECONNREFUSED
 }

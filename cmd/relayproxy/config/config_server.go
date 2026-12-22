@@ -1,6 +1,8 @@
 package config
 
 import (
+	"time"
+
 	"go.uber.org/zap"
 )
 
@@ -54,6 +56,11 @@ type Server struct {
 	// Example: if set to "/api/feature-flags", requests to "/api/feature-flags/health" will be processed as "/health"
 	// Default: ""
 	AwsApiGatewayBasePath string `mapstructure:"awsApiGatewayBasePath" koanf:"awsapigatewaybasepath"`
+
+	// StreamWriteTimeout (optional) is the time given to a WebSocket or SSE client to accept a
+	// message written to it, the client is disconnected when it is exceeded.
+	// Default: 10s
+	StreamWriteTimeout time.Duration `mapstructure:"streamWriteTimeout" koanf:"streamwritetimeout"`
 }
 
 // EffectiveMonitoringPort returns the monitoring port, checking first the top-level config

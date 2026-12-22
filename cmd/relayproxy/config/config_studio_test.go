@@ -17,6 +17,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const studioYaml = `server:
@@ -567,4 +568,67 @@ func TestStudioRetriesAfterLocalFileError(t *testing.T) {
 	testutils.CopyContentToExistingTempFile(t, content, file)
 	got := receive(t, updates, "Timeout waiting for recovery after local file error")
 	assert.Equal(t, []string{"team-a"}, flagSetNames(got))
+}
+
+func TestStudioErrorsOmitURL(t *testing.T) {
+	down := newStudioServer(t, "", "")
+	redirect := httptest.NewServer(http.RedirectHandler(down.URL+"/SECRET-target", http.StatusFound))
+	t.Cleanup(redirect.Close)
+	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = conn.Write([]byte("HTTP/1.1 403 Forbidden /SECRET-path\r\nContent-Length: 0\r\n\r\n"))
+	}))
+	t.Cleanup(status.Close)
+	badCache := t.TempDir()
+	validCache := testutils.CopyContentToNewTempFile(t, studioYaml).Name()
+	for _, tt := range []struct {
+		name, endpoint string
+		cache          string
+	}{
+		{"startup and poll", down.URL, ""},
+		{"invalid URL", down.URL + "/%zz", ""},
+		{"signed redirect", redirect.URL, ""},
+		{"status with custom reason", status.URL, ""},
+		{"cache fallback", down.URL, validCache},
+		{"unreadable cache", down.URL, badCache},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file := "studio:\n  url: " + tt.endpoint + "/flags.yaml?sig=SECRET-signature\n  pollingInterval: 50\n"
+			if tt.cache != "" {
+				file += "  cacheFile: " + tt.cache + "\n"
+			}
+			f := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			f.String("config", testutils.CopyContentToNewTempFile(t, file).Name(), "Location of your config file")
+			require.NoError(t, f.Parse(nil))
+			core, logs := observer.New(zap.WarnLevel)
+			loader := config.NewConfigLoader(f, zap.New(core), "1.0.0", true)
+			t.Cleanup(func() { assert.NoError(t, loader.StopWatchChanges()) })
+			cfg, err := loader.ToConfig()
+			require.NoError(t, err)
+			if tt.cache == validCache {
+				require.NoError(t, cfg.IsValid())
+				require.NotEmpty(t, logs.FilterLevelExact(zap.WarnLevel).All())
+			} else {
+				err = cfg.IsValid()
+				require.ErrorContains(t, err, "impossible to load the flagSets from studio")
+				assert.NotContains(t, err.Error(), "SECRET")
+				if tt.endpoint == status.URL {
+					assert.ErrorContains(t, err, "403")
+				}
+				if tt.cache == badCache {
+					assert.ErrorContains(t, err, badCache)
+				}
+			}
+			require.Eventually(t, func() bool {
+				return logs.FilterMessage("error watching for configuration changes").Len() > 0
+			}, 3*time.Second, 10*time.Millisecond)
+			for _, entry := range logs.All() {
+				assert.NotContains(t, entry.ContextMap()["error"], "SECRET")
+			}
+		})
+	}
 }

@@ -111,21 +111,17 @@ func (f *Exporter) Export(
 	request, err := http.NewRequestWithContext(
 		ctx, http.MethodPost, f.EndpointURL, io.NopCloser(bytes.NewReader(payload)))
 	if err != nil {
-		return err
+		return fmt.Errorf("error while calling the webhook, invalid EndpointURL")
 	}
 	request.Header = headers
 	response, err := f.httpClient.Do(request)
 	// Log if something went wrong while calling the webhook.
 	if err != nil {
-		return err
+		return fmt.Errorf("error while calling the webhook: %w", internal.HTTPError(err))
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode > 399 {
-		return fmt.Errorf(
-			"error while calling the webhook, HTTP Code %d received, response: %v",
-			response.StatusCode,
-			response.Body,
-		)
+		return fmt.Errorf("error while calling the webhook, HTTP Code %d received", response.StatusCode)
 	}
 	return nil
 }

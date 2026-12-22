@@ -15,6 +15,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
+	"github.com/thomaspoignant/go-feature-flag/testutils"
 )
 
 func TestMicrosoftTeamsNotifier_Notify(t *testing.T) {
@@ -183,6 +184,24 @@ func TestMicrosoftTeamsNotifier_Notify(t *testing.T) {
 				tt.roundTripper.requestBody,
 			)
 		})
+	}
+}
+
+func TestMicrosoftTeamsNotifier_Notify_errorWithoutWebhookURL(t *testing.T) {
+	for _, webhookURL := range []string{
+		"https://prod-22.francecentral.logic.azure.com:443/workflows/XXXXXX/triggers/manual/paths/invoke?sig=SECRET",
+		"https://{}}/workflows/XXXXXX/triggers/manual/paths/invoke?sig=SECRET",
+		"https://example.com/webhook/SECRET",
+	} {
+		mstClient := goteamsnotify.NewTeamsClient()
+		mstClient.SetHTTPClient(&http.Client{Transport: testutils.FailingRoundTripper{}})
+		n := &Notifier{
+			MicrosoftTeamsWebhookURL: webhookURL,
+			teamsClient:              mstClient,
+		}
+		err := n.Notify(notifier.DiffCache{})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "SECRET")
 	}
 }
 

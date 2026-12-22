@@ -21,20 +21,36 @@ import (
 type threadSafeConn struct {
 	conn *websocket.Conn
 	mu   sync.Mutex
+	// writeTimeout bounds each write; stream.DefaultWriteTimeout when <= 0.
+	writeTimeout time.Duration
 }
 
 // WriteJSON satisfies stream.WebsocketConnector (used by BroadcastFlagChanges).
 func (c *threadSafeConn) WriteJSON(v any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.conn.WriteJSON(v)
+	return c.write(func() error { return c.conn.WriteJSON(v) })
 }
 
 // ping sends a ping control message to the client.
 func (c *threadSafeConn) ping() error {
+	return c.write(func() error { return c.conn.WriteMessage(websocket.PingMessage, nil) })
+}
+
+// write runs fn with a write deadline, so that a client that does not read its socket
+// cannot block the writer. A failed write closes the connection, which also ends the
+// handler's read loop.
+func (c *threadSafeConn) write(fn func() error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.conn.WriteMessage(websocket.PingMessage, nil)
+	timeout := c.writeTimeout
+	if timeout <= 0 {
+		timeout = stream.DefaultWriteTimeout
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	err := fn()
+	if err != nil {
+		_ = c.conn.Close()
+	}
+	return err
 }
 
 // NewWsFlagChange is the constructor to create a new controller to handle websocket
@@ -59,6 +75,10 @@ func NewWsFlagChange(
 
 // defaultPingInterval is how often a keep-alive ping is sent to the client.
 const defaultPingInterval = 1 * time.Second
+
+// maxClientMessageSize caps, in bytes, a message received from a client (all its fragments).
+// Clients have nothing to send on this endpoint but control frames (125 bytes at most).
+const maxClientMessageSize = 4096
 
 // WSFlagChange is the implementation of the controller
 type WSFlagChange struct {
@@ -121,7 +141,7 @@ func (f *WSFlagChange) Handler(c *echo.Context) error {
 	// Wrap the connection so that all writes (ping loop + flag-change broadcast)
 	// are serialized through a single mutex. gorilla/websocket only supports one
 	// concurrent writer.
-	safeConn := &threadSafeConn{conn: conn}
+	safeConn := &threadSafeConn{conn: conn, writeTimeout: f.websocketService.WriteTimeout()}
 
 	f.websocketService.Register(safeConn, flagsetName)
 	defer f.websocketService.Deregister(safeConn)
@@ -135,6 +155,10 @@ func (f *WSFlagChange) Handler(c *echo.Context) error {
 	go f.pingPongLoop(ctx, safeConn)
 
 	const readDeadline = 60 * time.Second
+
+	// ReadMessage holds a whole message in memory: past the limit the read fails and the
+	// connection is closed.
+	conn.SetReadLimit(maxClientMessageSize)
 
 	conn.SetPongHandler(func(string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(readDeadline))

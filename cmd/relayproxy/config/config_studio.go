@@ -2,11 +2,15 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
+	"github.com/thomaspoignant/go-feature-flag/internal"
 	httpprovider "github.com/thomaspoignant/koanf-http-provider"
 	"go.uber.org/zap"
 )
@@ -63,9 +67,39 @@ func (s Studio) provider(parser koanf.Parser, log *zap.Logger) *httpprovider.HTT
 		}),
 		httpprovider.WithOnFallback(func(fetchErr error, cachedAt time.Time) {
 			log.Warn("studio unreachable, using the cached flagSets",
-				zap.Error(fetchErr), zap.Time("cachedAt", cachedAt))
+				zap.Error(studioError(fetchErr)), zap.Time("cachedAt", cachedAt))
 		}),
 	)
+}
+
+// studioError keeps validation and cache errors when the provider joins them with a failed fetch.
+func studioError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		safe := make([]error, len(causes))
+		for i, cause := range causes {
+			safe[i] = studioError(cause)
+		}
+		return errors.Join(safe...)
+	}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return internal.HTTPError(err)
+	}
+	// The provider includes the server's reason phrase in its status errors.
+	if status, ok := strings.CutPrefix(err.Error(), "httpprovider: unexpected status "); ok {
+		code, _, _ := strings.Cut(status, " ")
+		if n, parseErr := strconv.Atoi(code); parseErr == nil && len(code) == 3 {
+			return fmt.Errorf("unexpected HTTP status %d", n)
+		}
+		return errors.New("unexpected HTTP status")
+	}
+	if strings.HasPrefix(err.Error(), "httpprovider: read body: ") {
+		return internal.HTTPError(err)
+	}
+	return err
 }
 
 func validateStudioFlagSets(content []byte, parser koanf.Parser) error {

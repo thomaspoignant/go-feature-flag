@@ -29,7 +29,7 @@ func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) k
 					zap.String("key", key),
 					zap.Error(err),
 				)
-				return key, v
+				return "", nil
 			}
 			// Update the global config with the modified configMap
 			for configKey, configValue := range modifiedConfigMap {
@@ -86,6 +86,10 @@ func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error)
 	if len(paths) < 3 {
 		return configMap, errors.New("expected an array index and a field name")
 	}
+	index, err := strconv.Atoi(paths[1])
+	if err != nil || index < 0 {
+		return configMap, errors.New("expected a non-negative array index")
+	}
 	prefixKey := existingKey(configMap, paths[0])
 
 	configArray, ok := configMap[prefixKey].([]any)
@@ -93,15 +97,6 @@ func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error)
 		// Initialize the array if it doesn't exist
 		configArray = []any{}
 		configMap[prefixKey] = configArray
-	}
-
-	index, err := strconv.Atoi(paths[1])
-	if err != nil {
-		return configMap, err
-	}
-
-	if index < 0 {
-		return configMap, errors.New("invalid array index")
 	}
 
 	configItem := make(map[string]any)
