@@ -126,15 +126,16 @@ It allows the internal server behaviors such as your execution mode, monitoring 
 
 #### HTTP server limits
 
-In `http` and `unixsocket` modes, the API and the optional monitoring server use the same fixed limits.
+In `http` and `unixsocket` modes, the API and the optional monitoring server use the same HTTP limits.
 
 - **Request line and headers** share a **16 KiB** limit, including the URL and query string. Go's HTTP/1.x server
   allows an additional 4 KiB of read-ahead before returning `431 Request Header Fields Too Large`.
   The request body does not count toward this limit.
 - **The 45-second write timeout** starts when the server finishes reading the request headers.
   Time spent receiving the body and processing the request counts toward this timeout.
-- **Server-sent events (SSE)** have a **10-second timeout** for each write and flush. Idle time between events
-  does not count. WebSocket connections are exempt from the HTTP write timeout after the upgrade.
+- **Flag change streams** use [`server.streamWriteTimeout`](#serverstreamwritetimeout) for each WebSocket
+  message and each server-sent event (SSE) write or flush. The default is **10 seconds**. Idle time between
+  events does not count. WebSocket connections are exempt from the HTTP write timeout after the upgrade.
 
 ### `retrievers`
 
@@ -693,6 +694,19 @@ This is useful when deploying behind paths like `/api` or `/dev/feature-flags`.
 
 **Example:** If set to `/api/feature-flags`, requests to `/api/feature-flags/health` will be processed as `/health`.
 
+#### `server.streamWriteTimeout`
+
+This setting limits how long the relay proxy waits for each WebSocket message (including pings) or SSE write
+or flush on a flag change stream. The proxy disconnects the client if the operation times out.
+
+- option name: `streamWriteTimeout`
+- type: **duration** (e.g. `10s`, `1m`)
+- default: **`10s`** when omitted or set to `0`
+- mandatory: <NotMandatory />
+
+Nonzero values must be at least `1s`. Include a unit to make the duration clear.
+The proxy interprets unquoted YAML numbers as nanoseconds, so it rejects `10000` and accepts `1000000000` as `1s`.
+
 ### type `retriever`
 
 A [retriever](../concepts/retriever) is the component in charge of loading your flag configuration from a remote source.
@@ -996,7 +1010,7 @@ If the OFREP request is authenticated, the API key of the caller is added to the
 
 The public base URL clients should use to reach the relay proxy, for example `https://gofeatureflag.example.com`. The path of the SSE endpoint is appended automatically, so a path prefix is kept (`https://example.com/goff` becomes `https://example.com/goff/stream/v1/sse/flag/change`).
 
-When not set, the `eventStreams` field is not added and OFREP providers keep polling. Do not set it when the relay proxy runs as an AWS Lambda, because Lambda cannot stream SSE.
+When not set, the `eventStreams` field is not added and OFREP providers keep polling. Do not set it when the relay proxy runs as an AWS Lambda: Lambda cannot stream SSE, so the stream endpoints are not served there.
 
 It must be an absolute `http` or `https` URL, without query parameters.
 

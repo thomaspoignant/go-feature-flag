@@ -142,7 +142,10 @@ func (s *Server) initRoutes() {
 	adminAuth := s.getAuthMiddleware(AdminAuth)
 	s.addGOFFRoutes(cAllFlags, cFlagEval, cEvalDataCollector, cFlagChangeAPI, cFlagConfiguration, userAuth)
 	s.addOFREPRoutes(cFlagEvalOFREP, userAuth)
-	s.addStreamRoutes()
+	// In lambda mode a response is only sent once the handler has returned, which a stream never does.
+	if s.config.ServerMode(nil) != config.ServerModeLambda {
+		s.addStreamRoutes()
+	}
 	s.addMonitoringRoutes()
 	s.addAdminRoutes(cRetrieverRefresh, cValidateFlags, adminAuth)
 	s.addManifestRoutes(cManifest, userAuth)

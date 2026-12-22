@@ -3,6 +3,8 @@ package stream_test
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,9 +174,13 @@ func TestBroadcastFlagChangesPerFlagset(t *testing.T) {
 			websocketService := stream.NewWebsocketService()
 			clients := map[string]string{"a1": "flagset-a", "a2": "flagset-a", "b1": "flagset-b"}
 			got := map[string]bool{}
+			// the clients of a flagset are written from several goroutines
+			var mu sync.Mutex
 			for name, flagsetName := range clients {
 				got[name] = false
 				websocketService.Register(&mockConn{writeJSONFunc: func(_ any) error {
+					mu.Lock()
+					defer mu.Unlock()
 					got[name] = true
 					return nil
 				}}, flagsetName)
@@ -183,6 +189,135 @@ func TestBroadcastFlagChangesPerFlagset(t *testing.T) {
 			websocketService.BroadcastFlagChanges(tt.broadcastFlagset, notifier.DiffCache{})
 
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// blockedClientFixture is a websocket service with a broadcast on flagset-a stuck on a client
+// that does not read: its WriteJSON blocks until release is called, then fails.
+type blockedClientFixture struct {
+	service stream.WebsocketService
+	// received has one channel per healthy client (a1 on flagset-a, b1 on flagset-b).
+	received             map[string]chan struct{}
+	release              func()
+	stalledBroadcastDone chan struct{}
+	stalledWrites        *atomic.Int32
+}
+
+func newBlockedClientFixture(t *testing.T) *blockedClientFixture {
+	t.Helper()
+	f := &blockedClientFixture{
+		service:              stream.NewWebsocketService(),
+		received:             map[string]chan struct{}{"a1": make(chan struct{}, 10), "b1": make(chan struct{}, 10)},
+		stalledBroadcastDone: make(chan struct{}),
+		stalledWrites:        &atomic.Int32{},
+	}
+	unblock := make(chan struct{})
+	var once sync.Once
+	f.release = func() { once.Do(func() { close(unblock) }) }
+	t.Cleanup(f.release)
+
+	blocked := make(chan struct{})
+	f.service.Register(&mockConn{writeJSONFunc: func(_ any) error {
+		if f.stalledWrites.Add(1) == 1 {
+			close(blocked)
+		}
+		<-unblock
+		return fmt.Errorf("write timeout")
+	}}, "flagset-a")
+	f.service.Register(&mockConn{writeJSONFunc: func(_ any) error {
+		f.received["a1"] <- struct{}{}
+		return nil
+	}}, "flagset-a")
+	f.service.Register(&mockConn{writeJSONFunc: func(_ any) error {
+		f.received["b1"] <- struct{}{}
+		return nil
+	}}, "flagset-b")
+
+	go func() {
+		defer close(f.stalledBroadcastDone)
+		f.service.BroadcastFlagChanges("flagset-a", notifier.DiffCache{})
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the broadcast never reached the stalled client")
+	}
+	return f
+}
+
+// A client whose WriteJSON blocks, as it does for a client that never reads its socket, must not
+// hold back the other clients, the other flagsets, or the registration of connections.
+func TestBroadcastFlagChangesBlockedClient(t *testing.T) {
+	tests := []struct {
+		name string
+		// action runs while the broadcast on flagset-a is stuck, it must end in time.
+		action func(t *testing.T, f *blockedClientFixture)
+	}{
+		{
+			name: "the other clients of the flagset get the change",
+			action: func(_ *testing.T, f *blockedClientFixture) {
+				<-f.received["a1"]
+			},
+		},
+		{
+			name: "registering and deregistering a connection does not wait",
+			action: func(_ *testing.T, f *blockedClientFixture) {
+				c := &mockConn{}
+				f.service.Register(c, "flagset-b")
+				f.service.Deregister(c)
+			},
+		},
+		{
+			name: "another flagset can broadcast while a registration is pending",
+			action: func(_ *testing.T, f *blockedClientFixture) {
+				go f.service.Register(&mockConn{}, "flagset-c")
+				time.Sleep(100 * time.Millisecond) // let the registration queue on the lock
+				f.service.BroadcastFlagChanges("flagset-b", notifier.DiffCache{})
+				<-f.received["b1"]
+			},
+		},
+		{
+			name: "the failing client is deregistered once its write ends",
+			action: func(t *testing.T, f *blockedClientFixture) {
+				f.release()
+				<-f.stalledBroadcastDone
+				f.service.BroadcastFlagChanges("flagset-a", notifier.DiffCache{})
+				assert.Equal(t, int32(1), f.stalledWrites.Load())
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newBlockedClientFixture(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tt.action(t, f)
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("a client that does not read is blocking the websocket service")
+			}
+		})
+	}
+}
+
+func TestWebsocketServiceWriteTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []stream.Option
+		want time.Duration
+	}{
+		{name: "default", want: 10 * time.Second},
+		{name: "set", opts: []stream.Option{stream.WithWriteTimeout(3 * time.Second)}, want: 3 * time.Second},
+		{name: "zero keeps the default", opts: []stream.Option{stream.WithWriteTimeout(0)}, want: 10 * time.Second},
+		{name: "negative keeps the default", opts: []stream.Option{stream.WithWriteTimeout(-1)}, want: 10 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, stream.NewWebsocketService(tt.opts...).WriteTimeout())
 		})
 	}
 }

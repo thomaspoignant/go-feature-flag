@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -45,6 +46,43 @@ func TestParseConfigDisableFlagDetailsInStream(t *testing.T) {
 			require.NoError(t, err)
 			defer got.StopConfigChangeWatcher()
 			assert.True(t, got.DisableFlagDetailsInStream)
+		})
+	}
+}
+
+func TestParseConfigStreamWriteTimeout(t *testing.T) {
+	const envKey = "SERVER_STREAMWRITETIMEOUT"
+	tests := []struct {
+		name        string
+		content     string
+		environment string
+		want        time.Duration
+	}{
+		{name: "not set", content: "fileFormat: yaml\n", want: 0},
+		{name: "explicit zero", content: "server:\n  streamWriteTimeout: 0\n", want: 0},
+		{name: "number in nanoseconds", content: "server:\n  streamWriteTimeout: 1000000000\n", want: time.Second},
+		{name: "set by config file", content: "server:\n  streamWriteTimeout: 5s\n", want: 5 * time.Second},
+		{name: "set by environment variable", content: "fileFormat: yaml\n", environment: "7s", want: 7 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "goff-proxy.yaml")
+			require.NoError(t, os.WriteFile(configPath, []byte(tt.content), 0o600))
+			// Setenv restores the original value on cleanup. An empty value still overrides the file.
+			t.Setenv(envKey, tt.environment)
+			if tt.environment == "" {
+				require.NoError(t, os.Unsetenv(envKey))
+			}
+
+			flagSet := pflag.NewFlagSet("config", pflag.ContinueOnError)
+			flagSet.String("config", "", "Location of your config file")
+			require.NoError(t, flagSet.Parse([]string{"--config=" + configPath}))
+
+			got, err := config.New(flagSet, zap.NewNop(), "1.X.X")
+			require.NoError(t, err)
+			defer got.StopConfigChangeWatcher()
+			assert.Equal(t, tt.want, got.Server.StreamWriteTimeout)
 		})
 	}
 }
@@ -519,6 +557,51 @@ func TestConfig_IsValid(t *testing.T) {
 				OfrepEventStream: config.OfrepEventStream{BaseURL: "gofeatureflag.example.com"},
 			},
 			wantErr: assert.Error,
+		},
+		{
+			name: "streamWriteTimeout given as a number of nanoseconds",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: 10000,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.Error,
+		},
+		{
+			name: "negative streamWriteTimeout",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: -1 * time.Second,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.Error,
+		},
+		{
+			name: "minimum valid streamWriteTimeout",
+			fields: fields{
+				Server: config.Server{
+					Port:               8080,
+					Mode:               config.ServerModeHTTP,
+					StreamWriteTimeout: time.Second,
+				},
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file",
+					Path: "../testdata/config/valid-file.yaml",
+				},
+			},
+			wantErr: assert.NoError,
 		},
 		{
 			name:    "empty config",

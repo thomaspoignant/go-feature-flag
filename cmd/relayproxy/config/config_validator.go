@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -55,6 +56,10 @@ func (c *Config) validateServerConfig() error {
 		if c.UnixSocketPath() == "" {
 			return errors.New("unixSocketPath must be set when server mode is unixsocket")
 		}
+	}
+	// A number without unit is read as nanoseconds.
+	if timeout := c.Server.StreamWriteTimeout; timeout != 0 && timeout < time.Second {
+		return fmt.Errorf("server.streamWriteTimeout must be at least 1s (e.g. \"10s\"), got %s", timeout)
 	}
 	return nil
 }
