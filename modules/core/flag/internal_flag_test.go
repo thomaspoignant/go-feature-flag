@@ -2222,6 +2222,9 @@ func TestInternalFlag_Value(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, got1 := tt.flag.Value(tt.args.flagName, tt.args.user, tt.args.flagContext)
+			// The context used is covered by TestInternalFlag_Value_EvaluationContextUsed.
+			assert.NotNil(t, got1.EvaluationContextUsed)
+			got1.EvaluationContextUsed = nil
 			assert.Equalf(t, tt.want, got, "not expected value: %s", cmp.Diff(tt.want, got))
 			assert.Equalf(t, tt.want1, got1, "not expected value: %s", cmp.Diff(tt.want1, got1))
 		})
@@ -2433,6 +2436,8 @@ func TestInternalFlag_ValueWithInvalidBucketingKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, got := tt.flag.Value(tt.args.flagName, tt.args.user, tt.args.flagContext)
+			assert.NotNil(t, got.EvaluationContextUsed)
+			got.EvaluationContextUsed = nil
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -3243,6 +3248,8 @@ func TestInternalFlag_ApplySheduledRollout(t *testing.T) {
 				},
 			)
 			assert.Equalf(t, wantResult, got, "not expected value: %s", cmp.Diff(wantResult, got))
+			assert.NotNil(t, got1.EvaluationContextUsed)
+			got1.EvaluationContextUsed = nil
 			assert.Equalf(
 				t,
 				wantDetails,

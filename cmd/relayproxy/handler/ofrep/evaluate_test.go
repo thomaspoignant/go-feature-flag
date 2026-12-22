@@ -3,10 +3,12 @@ package ofrep_test
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -511,6 +513,90 @@ func Test_Evaluate_FlagEvaluationMetric(t *testing.T) {
 			}
 
 			assert.NoError(t, testutil.GatherAndCompare(metrics.Registry, strings.NewReader(tt.want), metricName))
+		})
+	}
+}
+
+func Test_Evaluate_DoesNotModifyCachedFlagMetadata(t *testing.T) {
+	tests := []struct {
+		name       string
+		flagConfig string
+		want       map[string]any
+	}{
+		{
+			name: "disabled flag with metadata",
+			flagConfig: `
+new-checkout:
+  variations: {enabled: true, disabled: false}
+  defaultRule: {variation: enabled}
+  metadata: {description: "off for now"}
+  disable: true
+`,
+			want: map[string]any{"description": "off for now"},
+		},
+		{
+			name: "enabled flag with metadata",
+			flagConfig: `
+new-checkout:
+  variations: {enabled: true, disabled: false}
+  defaultRule: {variation: enabled}
+  metadata: {description: "on"}
+`,
+			want: map[string]any{"description": "on"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flagFile := t.TempDir() + "/flags.yaml"
+			require.NoError(t, os.WriteFile(flagFile, []byte(tt.flagConfig), 0o600))
+			conf := &config.Config{
+				CommonFlagSet: config.CommonFlagSet{
+					PollingInterval: 60000,
+					FileFormat:      "yaml",
+					Retrievers: &[]retrieverconf.RetrieverConf{
+						{Kind: retrieverconf.FileRetriever, Path: flagFile},
+					},
+				},
+			}
+			flagsetManager, err := service.NewFlagsetManager(conf, zap.NewNop(), nil, nil, nil)
+			require.NoError(t, err)
+			defer flagsetManager.Close()
+			metrics, err := metric.NewMetrics()
+			require.NoError(t, err)
+			ctrl := ofrep.NewOFREPEvaluate(flagsetManager, metrics, config.OfrepEventStream{})
+			e := echo.New()
+			e.POST("/ofrep/v1/evaluate/flags/:flagKey", ctrl.Evaluate)
+
+			wantResponseMetadata := maps.Clone(tt.want)
+			wantResponseMetadata["gofeatureflag_cacheable"] = true
+
+			// Concurrent requests for the same flag: run with -race.
+			const goroutines = 8
+			var wg sync.WaitGroup
+			wg.Add(goroutines)
+			for range goroutines {
+				go func() {
+					defer wg.Done()
+					for range 20 {
+						req := httptest.NewRequest(http.MethodPost, "/ofrep/v1/evaluate/flags/new-checkout",
+							strings.NewReader(`{"context":{"targetingKey":"user-1"}}`))
+						req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+						rec := httptest.NewRecorder()
+						e.ServeHTTP(rec, req)
+						assert.Equal(t, http.StatusOK, rec.Code)
+						var resp struct {
+							Metadata map[string]any `json:"metadata"`
+						}
+						assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+						assert.Equal(t, wantResponseMetadata, resp.Metadata)
+					}
+				}()
+			}
+			wg.Wait()
+
+			flags, err := flagsetManager.Default().GetFlagsFromCache()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, flags["new-checkout"].GetMetadata(), "the cached flag must not be modified")
 		})
 	}
 }

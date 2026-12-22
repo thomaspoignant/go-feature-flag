@@ -81,8 +81,8 @@ func (s *sseServiceImpl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.trackStream(streamID, 1)
 	defer s.trackStream(streamID, -1)
 
-	if flusher, ok := w.(http.Flusher); ok {
-		w = &connectedCommentWriter{ResponseWriter: w, flusher: flusher}
+	if _, ok := w.(http.Flusher); ok {
+		w = &connectedCommentWriter{ResponseWriter: w, controller: http.NewResponseController(w)}
 	}
 	s.server.ServeHTTP(w, r)
 }
@@ -130,14 +130,19 @@ func (s *sseServiceImpl) sendHeartbeats(interval time.Duration) {
 	}
 }
 
+// sseWriteTimeout is the time given to an SSE client to accept what is written to it.
+const sseWriteTimeout = 10 * time.Second
+
 // connectedCommentWriter sends an SSE comment right after the response headers.
 // Some browsers (e.g. Firefox) fire the EventSource "open" event only once the first
 // bytes of the body are received: without it, clients stay "connecting" until the first event.
+//
+// It limits the time spent writing each event and clears the deadline while the stream is idle.
 type connectedCommentWriter struct {
 	http.ResponseWriter
-	flusher http.Flusher
-	status  int
-	sent    bool
+	controller *http.ResponseController
+	status     int
+	sent       bool
 }
 
 func (w *connectedCommentWriter) WriteHeader(statusCode int) {
@@ -145,10 +150,26 @@ func (w *connectedCommentWriter) WriteHeader(statusCode int) {
 	w.ResponseWriter.WriteHeader(statusCode)
 }
 
+func (w *connectedCommentWriter) Write(data []byte) (int, error) {
+	w.setWriteDeadline()
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *connectedCommentWriter) setWriteDeadline() {
+	// Writers without deadline support keep the HTTP server's timeout.
+	_ = w.controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+}
+
 func (w *connectedCommentWriter) Flush() {
+	w.setWriteDeadline()
 	if !w.sent && w.status == http.StatusOK {
 		w.sent = true
 		_, _ = io.WriteString(w.ResponseWriter, ": connected\n\n")
 	}
-	w.flusher.Flush()
+	if err := w.controller.Flush(); err != nil {
+		return
+	}
+	// HTTP/2 resets the stream when the deadline expires, even if no write is
+	// pending. The next heartbeat can be further away than sseWriteTimeout.
+	_ = w.controller.SetWriteDeadline(time.Time{})
 }

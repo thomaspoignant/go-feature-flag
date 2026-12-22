@@ -90,11 +90,27 @@ Making a **GET** request to the URL path `/info` will give you information about
 of the relay proxy.
 
 ### `/metrics`
-This endpoint is providing metrics about the relay proxy in the prometheus format.
+`GET /metrics` exposes relay proxy metrics in Prometheus format. Each relay proxy instance serves up to
+**40 concurrent scrapes**, whether you use the API port or a dedicated monitoring port. Additional requests
+receive `503 Service Unavailable` until a scrape finishes. If you see repeated 503 responses, stagger your scrapes.
 
 :::note
 The relay proxy supports [Prometheus native histograms](https://prometheus.io/docs/specs/native_histograms/) for improved latency distribution precision. When scraping with Prometheus (especially using protobuf format), histogram metrics will include both classic bucket data and native histogram data for higher-fidelity percentile calculations. Classic histogram buckets are preserved for backward compatibility.
 :::
+
+#### HTTP request labels
+
+To limit the number of time series, the relay proxy restricts the label values on `gofeatureflag_requests_total`
+and the histograms for request duration, request size and response size.
+
+| Label | Value |
+| --- | --- |
+| `host` | Always empty (`host=""`). The relay proxy omits the request's `Host` header from metrics. |
+| `url` | The route template, such as `/v1/feature/:flagKey/eval`. Requests that match no route share `url=""`. |
+| `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `CONNECT`, `OPTIONS` or `TRACE`. All other methods share `method="_OTHER"`. |
+
+If a dashboard or alert filters on a specific `host`, that filter will no longer match. Use the Prometheus
+`instance` label to distinguish relay proxy instances.
 
 #### Loaded flags
 The gauge `gofeatureflag_flag_loaded` exposes one series per flag currently loaded in the relay proxy cache,
@@ -118,7 +134,8 @@ This is useful if you want to expose the monitoring endpoints on a different por
 
 ```yaml title="goff-proxy.yaml"
 # ...
-monitoringPort: 1032 # only the monitoring endpoints will be exposed on this port
+server:
+  monitoringPort: 1032 # only the monitoring endpoints will be exposed on this port
 # ...
 ```
 

@@ -110,7 +110,6 @@ func TestPostgreSQLRetriever(t *testing.T) {
 			want, err := os.ReadFile(filepath.Join("testdata", tt.want))
 			assert.NoError(t, err)
 			assert.JSONEq(t, string(want), string(got))
-
 		})
 	}
 }
@@ -472,7 +471,7 @@ func TestRetrieverEdgeCases(t *testing.T) {
 
 		_, err = conn.Exec(ctx, `
 			INSERT INTO custom_flags (name, environment, configuration) 
-			VALUES ('custom_flag', 'dev', '{"enabled": false}')
+			VALUES ('custom_flag', 'dev', '{"enabled": false}'), ('other_flag', 'default', '{"enabled": true}')
 		`)
 		assert.NoError(t, err)
 
@@ -486,7 +485,8 @@ func TestRetrieverEdgeCases(t *testing.T) {
 			},
 		}
 
-		err = r.Init(context.Background(), nil, nil)
+		name := "dev"
+		err = r.Init(context.Background(), nil, &name)
 		assert.NoError(t, err)
 		defer func() {
 			assert.NoError(t, r.Shutdown(context.Background()))
@@ -494,7 +494,7 @@ func TestRetrieverEdgeCases(t *testing.T) {
 
 		result, err := r.Retrieve(context.Background())
 		assert.NoError(t, err)
-		assert.Contains(t, string(result), "custom_flag")
+		assert.JSONEq(t, `{"custom_flag":{"enabled":false}}`, string(result))
 	})
 }
 

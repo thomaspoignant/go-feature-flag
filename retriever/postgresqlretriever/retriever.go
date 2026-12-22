@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
 	"github.com/thomaspoignant/go-feature-flag/utils"
@@ -81,18 +81,9 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("database connection pool is not initialized")
 	}
 
-	// Build the query using the configured table and column names
-	query := r.buildQuery()
-
-	// Build the arguments for the query
-	args := []any{}
-	if r.getFlagset() != "" {
-		args = []any{r.getFlagset()}
-	}
-
-	r.logger.Debug("Executing PostgreSQL query", slog.String("query", query), slog.Any("args", args))
-
-	rows, err := r.pool.Query(ctx, query, args...)
+	query, scope := r.buildQuery()
+	r.logger.Debug("Executing PostgreSQL query", "query", query, "flagset", scope)
+	rows, err := r.pool.Query(ctx, query, scope)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
 	}
@@ -101,14 +92,36 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 	// Map to store flag configurations with flag_name as key
 	flagConfigs := make(map[string]any)
 
+	// Rows for each key are ordered by priority. Keep the first and reject ambiguous winners.
+	var winner pgtype.Text
+	var lastName string
+	var haveWinner, loggedDuplicate bool
 	for rows.Next() {
 		var flagName string
 		var configData []byte
+		var source pgtype.Text
 
-		if err := rows.Scan(&flagName, &configData); err != nil {
+		if err := rows.Scan(&flagName, &configData, &source); err != nil {
 			r.logger.Error("Failed to scan row", "error", err)
 			continue
 		}
+
+		if haveWinner && lastName == flagName {
+			if source == winner {
+				err := fmt.Errorf("duplicate flag %q has multiple highest-priority rows in flagset %q",
+					flagName, flagsetLabel(winner))
+				r.logger.Error(err.Error())
+				return nil, err
+			}
+			if !loggedDuplicate {
+				r.logger.Error("duplicate flag in default scope, using highest priority row",
+					"flagName", flagName, "selectedFlagset", flagsetLabel(winner))
+				loggedDuplicate = true
+			}
+			continue
+		}
+		lastName, winner = flagName, source
+		haveWinner, loggedDuplicate = true, false
 
 		// Parse the JSON config data into a map
 		var config map[string]any
@@ -145,25 +158,34 @@ func (r *Retriever) OutputFormat() string {
 	return "json"
 }
 
-// buildQuery constructs the SQL query and arguments based on whether a flagset is specified.
-// It uses pgx.Identifier to safely quote identifiers and prevent SQL injection.
-func (r *Retriever) buildQuery() string {
-	var query string
+func flagsetLabel(source pgtype.Text) string {
+	switch {
+	case !source.Valid:
+		return "NULL"
+	case source.String == "":
+		return "empty"
+	default:
+		return source.String
+	}
+}
 
+// buildQuery always scopes the query, even for standalone clients.
+func (r *Retriever) buildQuery() (string, string) {
 	flagNameCol := pgx.Identifier{r.columns["flag_name"]}.Sanitize()
 	configCol := pgx.Identifier{r.columns["config"]}.Sanitize()
 	tableCol := pgx.Identifier{r.Table}.Sanitize()
 	flagsetCol := pgx.Identifier{r.columns["flagset"]}.Sanitize()
 
-	if r.getFlagset() != "" {
-		query = fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s = $1 ORDER BY %s",
-			flagNameCol, configCol, tableCol, flagsetCol, flagNameCol)
-	} else {
-		query = fmt.Sprintf("SELECT %s, %s FROM %s ORDER BY %s",
-			flagNameCol, configCol, tableCol, flagNameCol)
+	query := fmt.Sprintf("SELECT %s, %s, %s FROM %s WHERE %s = $1",
+		flagNameCol, configCol, flagsetCol, tableCol, flagsetCol)
+	if r.flagset != nil && *r.flagset != "" && *r.flagset != utils.DefaultFlagSetName {
+		return query + " ORDER BY " + flagNameCol, *r.flagset
 	}
 
-	return query
+	// Equality with $1 sorts true (default), false (empty), then NULL.
+	query += fmt.Sprintf(" OR %s = '' OR %s IS NULL ORDER BY %s, (%s = $1) DESC NULLS LAST",
+		flagsetCol, flagsetCol, flagNameCol, flagsetCol)
+	return query, utils.DefaultFlagSetName
 }
 
 // getColumnNames returns the column names to use for database queries.
@@ -184,11 +206,4 @@ func (r *Retriever) getColumnNames() map[string]string {
 	}
 
 	return columns
-}
-
-func (r *Retriever) getFlagset() string {
-	if r.flagset != nil && *r.flagset != "" && *r.flagset != utils.DefaultFlagSetName {
-		return *r.flagset
-	}
-	return ""
 }

@@ -31,8 +31,10 @@ type ConfigLoader struct {
 
 	// internal state
 	k              *koanf.Koanf
-	fileProvider   *file.File
+	fileWatchMu    sync.Mutex
+	fileWatcher    *file.File
 	configFilePath string // stored config file path for reload
+	fileLoadErr    error
 
 	// flagSets loaded from studio.url, the provider and its parser are reused on reload
 	studioProvider *httpprovider.HTTP
@@ -74,7 +76,7 @@ func NewConfigLoader(
 	configLoader.loadConfig()
 
 	// start watching for changes
-	if watchChanges {
+	if watchChanges && configLoader.fileLoadErr == nil {
 		configLoader.startWatchChanges()
 	}
 	return &configLoader
@@ -93,7 +95,13 @@ func (c *ConfigLoader) loadConfig() {
 	}, "."), nil)
 
 	c.loadPosflag(c.cmdLineFlagSet)
-	c.loadConfigFile()
+	if c.fileLoadErr = c.loadConfigFile(); c.fileLoadErr != nil {
+		// Studio polling may already have accepted the update. Retry it on the next poll.
+		if c.studioProvider != nil {
+			c.studioProvider.Invalidate()
+		}
+		return
+	}
 	c.loadEnvVariables()
 	c.loadStudioFlagSets()
 	_ = c.k.Set("version", c.version)
@@ -108,7 +116,7 @@ func (c *ConfigLoader) AddConfigChangeCallback(callback func(newConfig *Config))
 
 // startWatchChanges starts watching for changes in the configuration file and Studio
 func (c *ConfigLoader) startWatchChanges() {
-	if (c.fileProvider == nil && c.studioProvider == nil) || !c.watchChanges {
+	if (c.configFilePath == "" && c.studioProvider == nil) || !c.watchChanges {
 		return
 	}
 
@@ -136,15 +144,50 @@ func (c *ConfigLoader) startWatchChanges() {
 			// Channel full, event already pending - skip this one
 		}
 	}
-	if c.fileProvider != nil {
-		if errWatch := c.fileProvider.Watch(onChange); errWatch != nil {
-			c.log.Error("error watching for configuration changes (error from file provider)", zap.Error(errWatch))
-		}
+	if c.configFilePath != "" {
+		c.watchConfigFile(onChange, false)
 	}
 	if c.studioProvider != nil {
 		if errWatch := c.studioProvider.Watch(onChange); errWatch != nil {
 			c.log.Error("error watching for studio flagSets changes", zap.Error(errWatch))
 		}
+	}
+}
+
+// The file provider stops watching on removal or a symlink error. Register a fresh
+// watcher when the path returns and reload any changes missed in the meantime.
+func (c *ConfigLoader) watchConfigFile(onChange func(any, error), retry bool) {
+	c.fileWatchMu.Lock()
+	defer c.fileWatchMu.Unlock()
+	select {
+	case <-c.stopChan:
+		return
+	default:
+	}
+
+	restart := func() {
+		time.AfterFunc(time.Second, func() { c.watchConfigFile(onChange, true) })
+	}
+	watcher := file.Provider(c.configFilePath)
+	err := watcher.Watch(func(event any, err error) {
+		if err != nil {
+			// Recoverable: renaming a new file over the config (atomic update) reports a removal on macOS.
+			c.log.Warn("config file watch interrupted, restarting", zap.Error(err))
+			restart()
+			return
+		}
+		onChange(event, nil)
+	})
+	if err != nil {
+		if !retry {
+			onChange(nil, err)
+		}
+		restart()
+		return
+	}
+	c.fileWatcher = watcher
+	if retry {
+		onChange(nil, nil)
 	}
 }
 
@@ -217,6 +260,9 @@ func (c *ConfigLoader) reloadConfigAndNotify() {
 
 // ToConfig returns the configuration.
 func (c *ConfigLoader) ToConfig() (*Config, error) {
+	if c.fileLoadErr != nil {
+		return nil, c.fileLoadErr
+	}
 	proxyConf := &Config{}
 	errUnmarshal := c.k.Unmarshal("", proxyConf)
 	if errUnmarshal != nil {
@@ -239,7 +285,7 @@ func (c *ConfigLoader) ToConfig() (*Config, error) {
 
 // StopWatchChanges stops watching for changes in the configuration file and Studio
 func (c *ConfigLoader) StopWatchChanges() error {
-	if (c.fileProvider == nil && c.studioProvider == nil) || !c.watchChanges {
+	if (c.configFilePath == "" && c.studioProvider == nil) || !c.watchChanges {
 		return nil
 	}
 
@@ -251,9 +297,11 @@ func (c *ConfigLoader) StopWatchChanges() error {
 	}
 
 	var errs []error
-	if c.fileProvider != nil {
-		errs = append(errs, c.fileProvider.Unwatch())
+	c.fileWatchMu.Lock()
+	if c.fileWatcher != nil {
+		errs = append(errs, c.fileWatcher.Unwatch())
 	}
+	c.fileWatchMu.Unlock()
 	if c.studioProvider != nil {
 		errs = append(errs, c.studioProvider.Unwatch())
 	}
@@ -270,23 +318,35 @@ func (c *ConfigLoader) loadPosflag(cmdLineFlagSet *pflag.FlagSet) {
 }
 
 // loadConfigFile loads the configuration file
-func (c *ConfigLoader) loadConfigFile() {
-	var errFileLocation error
-
-	// Use stored config file path if available (for reload), otherwise read from flag set
+func (c *ConfigLoader) loadConfigFile() error {
 	if c.configFilePath == "" {
-		c.configFilePath, errFileLocation = locateConfigFile(c.k.String("config"))
-		if errFileLocation != nil {
-			c.log.Error("not using any configuration file", zap.Error(errFileLocation))
-			return
+		path, err := locateConfigFile(c.k.String("config"))
+		if err != nil || path == "" {
+			return err
+		}
+		c.configFilePath = path
+	}
+
+	// Check the file separately from defaults. YAML and TOML accept empty documents.
+	provider := file.Provider(c.configFilePath)
+	fileConfig := koanf.New(".")
+	if err := fileConfig.Load(provider, selectParserForFile(c.configFilePath)); err != nil {
+		return fmt.Errorf("cannot load config file %s: %w", c.configFilePath, err)
+	}
+	settings := fileConfig.All()
+	if len(settings) == 0 {
+		return fmt.Errorf("config file %s is empty", c.configFilePath)
+	}
+	// A YAML field with no value decodes as null. Use [] to explicitly clear a key list.
+	for key, value := range settings {
+		switch strings.ToLower(key) {
+		case "authorizedkeys", "authorizedkeys.evaluation", "authorizedkeys.admin", "apikeys":
+			if value == nil {
+				return fmt.Errorf("config file %s: %s must not be null", c.configFilePath, key)
+			}
 		}
 	}
-
-	parser := selectParserForFile(c.configFilePath)
-	c.fileProvider = file.Provider(c.configFilePath)
-	if errBindFile := c.k.Load(c.fileProvider, parser); errBindFile != nil {
-		c.log.Error("error loading file", zap.Error(errBindFile))
-	}
+	return c.k.Merge(fileConfig)
 }
 
 // loadEnvVariables loads the environment variables
@@ -330,23 +390,20 @@ func locateConfigFile(inputFilePath string) (string, error) {
 	supportedExtensions := []string{"yaml", "toml", "json", "yml"}
 
 	if inputFilePath != "" {
-		if _, err := os.Stat(inputFilePath); err != nil {
-			return "", fmt.Errorf("impossible to find config file %s", inputFilePath)
-		}
 		return inputFilePath, nil
 	}
 	for _, location := range defaultLocations {
 		for _, ext := range supportedExtensions {
 			configFile := fmt.Sprintf("%s%s.%s", location, filename, ext)
-			if _, err := os.Stat(configFile); err == nil {
+			if _, err := os.Lstat(configFile); err == nil {
 				return configFile, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
 			}
 		}
 	}
-	return "", fmt.Errorf(
-		"impossible to find config file in the default locations [%s]",
-		strings.Join(defaultLocations, ","),
-	)
+	// Without an explicit path or a default file the environment can supply all settings.
+	return "", nil
 }
 
 // selectParserForFile returns the appropriate parser based on file extension

@@ -15,7 +15,7 @@ go get github.com/thomaspoignant/go-feature-flag/retriever/postgresqlretriever
 The retriever requires a table with these **minimum columns**:
 
 - `flag_name` (VARCHAR): The name of the feature flag
-- `flagset` (VARCHAR): The flagset/namespace for the flag (typically "default")
+- `flagset` (VARCHAR): The flag set name. Use `default` for a standalone configuration.
 - `config` (JSONB): The feature flag configuration as JSON
 
 > **Note**: These are the default column names. You can use different column names in your table and map them using the `Columns` field in the retriever configuration.
@@ -59,6 +59,22 @@ retriever := &postgresqlretriever.Retriever{
     Table: "go_feature_flag",
 }
 ```
+
+#### Selecting a flag set
+
+Set `ffclient.Config.Name` to read only rows with a matching `flagset` value.
+
+```go
+name := "team-a"
+config := ffclient.Config{Name: &name, Retriever: retriever}
+```
+
+With a nil, empty or `"default"` name, the retriever reads only `'default'`, `''` and SQL `NULL` rows, in that order of preference.
+The example schema disallows `NULL` but existing nullable tables are supported.
+Duplicate flag keys produce an error log identifying the selected source. A tie at the highest priority fails retrieval.
+
+**Upgrade note**: Whole-table reads are no longer supported. Under the relay proxy's `flagSets`, choose a nonblank name other than `default` and update the corresponding database rows.
+Use a fresh `PersistentFlagConfigurationFile` path for each affected client so it cannot fall back to flags previously cached from other sets.
 
 #### Custom Column Names
 

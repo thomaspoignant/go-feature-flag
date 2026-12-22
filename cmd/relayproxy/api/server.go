@@ -15,6 +15,7 @@ import (
 	controller "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/goff"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/manifest"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/ofrep"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/helper"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
 	helpermiddleware "github.com/thomaspoignant/go-feature-flag/cmdhelpers/api/middleware"
@@ -78,6 +79,14 @@ func (s *Server) initRoutes() {
 		s.apiEcho.Use(echoprometheus.NewMiddlewareWithConfig(echoprometheus.MiddlewareConfig{
 			Subsystem:  metric.GOFFSubSystem,
 			Registerer: s.services.Metrics.Registry,
+			// A series is never deleted and these metrics are recorded for every request, so a label
+			// cannot take a value chosen by the client: the requests matching no route share the same
+			// url, the Host header is not reported and the non-standard methods share the same value.
+			DoNotUseRequestPathFor404: true,
+			LabelFuncs: map[string]echoprometheus.LabelValueFunc{
+				"host":   func(_ *echo.Context, _ error) string { return "" },
+				"method": func(c *echo.Context, _ error) string { return helper.MetricMethodLabel(c.Request().Method) },
+			},
 			HistogramOptsFunc: func(opts prometheus.HistogramOpts) prometheus.HistogramOpts {
 				// Enable native histograms for all middleware histograms
 				// This provides higher-fidelity latency distributions while preserving

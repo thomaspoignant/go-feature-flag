@@ -1,7 +1,6 @@
 package middleware_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,60 +12,62 @@ import (
 )
 
 func TestStreamAuthorizer(t *testing.T) {
-	type args struct {
-		confAPIKey string
-		urlAPIKey  string
-	}
 	tests := []struct {
-		name    string
-		args    args
-		want    int
-		wantErr assert.ErrorAssertionFunc
+		name  string
+		keys  config.APIKeys
+		query string
+		want  int
 	}{
 		{
-			name: "valid apiKey",
-			args: args{
-				confAPIKey: "valid-api-key",
-				urlAPIKey:  "valid-api-key",
-			},
-			want:    http.StatusOK,
-			wantErr: assert.NoError,
+			name:  "valid apiKey",
+			keys:  config.APIKeys{Evaluation: []string{"valid-api-key", ""}},
+			query: "?apiKey=valid-api-key",
+			want:  http.StatusOK,
 		},
 		{
-			name: "invalid apiKey",
-			args: args{
-				confAPIKey: "valid-api-key",
-				urlAPIKey:  "invalid-api-key",
-			},
-			want:    http.StatusUnauthorized,
-			wantErr: assert.Error,
+			name:  "invalid apiKey",
+			keys:  config.APIKeys{Evaluation: []string{"valid-api-key"}},
+			query: "?apiKey=invalid-api-key",
+			want:  http.StatusUnauthorized,
+		},
+		{
+			name: "missing apiKey with only a blank evaluation key",
+			keys: config.APIKeys{Evaluation: []string{""}},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name: "missing apiKey with an empty admin key",
+			keys: config.APIKeys{Evaluation: []string{"valid-api-key"}, Admin: []string{""}},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name:  "whitespace apiKey with a blank admin key",
+			keys:  config.APIKeys{Evaluation: []string{"valid-api-key"}, Admin: []string{" "}},
+			query: "?apiKey=%20",
+			want:  http.StatusUnauthorized,
+		},
+		{
+			name: "admin keys alone leave evaluation open",
+			keys: config.APIKeys{Admin: []string{"admin-key"}},
+			want: http.StatusOK,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := echo.New()
-			req := httptest.NewRequest(
-				http.MethodGet,
-				fmt.Sprintf("/stream?apiKey=%s", tt.args.urlAPIKey),
-				nil,
-			)
-			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			req := httptest.NewRequest(http.MethodGet, "/stream"+tt.query, nil)
 			rec := httptest.NewRecorder()
-			c := e.NewContext(req, rec)
-			conf := &config.Config{
-				AuthorizedKeys: config.APIKeys{
-					Evaluation: []string{tt.args.confAPIKey},
-				},
-			}
+			conf := &config.Config{AuthorizedKeys: tt.keys}
 			conf.ForceReloadAPIKeys()
-			middleware := middleware2.StreamAuthorizer(conf)
-			handler := middleware(func(c *echo.Context) error {
+			handler := middleware2.StreamAuthorizer(conf)(func(c *echo.Context) error {
 				return c.String(http.StatusOK, "Authorized")
 			})
-
-			err := handler(c)
-			tt.wantErr(t, err)
+			if err := handler(e.NewContext(req, rec)); err != nil {
+				assert.Equal(t, tt.want, echo.StatusCode(err))
+			} else {
+				assert.Equal(t, tt.want, rec.Code)
+			}
 		})
 	}
 }

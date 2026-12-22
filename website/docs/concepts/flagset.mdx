@@ -21,6 +21,12 @@ This enables better organization and isolation of flags based on teams, environm
 - 🔑 **API key-based access**: Accessing to a flag set requires an API key, you can have multiple API keys for a flag set, we are using the API key to route the request to the appropriate flag set.
 - 🏰 **Complete isolation**: There is no inheritance between flag sets - each is completely independent.
 
+## Naming flag sets
+
+The relay proxy reserves `default` for top-level configuration. Use a distinct name for each entry under `flagSets`.
+If a flag set uses [PostgreSQL](../integrations/store-flags-configuration/postgresql.mdx#filter-on-flagset), its name must be nonblank and match the `flagset` column.
+For other retrievers, the proxy generates a UUID when you omit the name.
+
 ## When to use flag sets ?
 
 Flag sets are particularly useful in the following scenarios:
@@ -91,5 +97,5 @@ The relay proxy watches its configuration file and applies changes to flag sets 
 **Modifying** an existing flag set (its `retrievers`, `exporters`, `notifiers`, `pollingInterval`, …) is **not supported at runtime** — the only exception is its API keys.
 Any other modification is **ignored** and an error is logged; the change will only take effect the next time the relay proxy is **restarted** (because, on restart, the whole configuration file is loaded from scratch).
 
-Runtime add/remove only works for flag sets that have an explicit, unique `name`. Flag sets without a name (or named `default`) get a generated name at startup and cannot be managed at runtime.
+Runtime add/remove only works for flag sets that have an explicit, unique `name`. Flag sets with generated UUIDs cannot be managed at runtime.
 :::

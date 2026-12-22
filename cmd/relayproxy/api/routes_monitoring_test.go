@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/api"
@@ -129,6 +132,107 @@ func Test_VersionHeader_On_MonitoringServer(t *testing.T) {
 				tt.expectedVersion,
 				apiResp.Header.Get("X-GOFEATUREFLAG-VERSION"),
 				"api server")
+		})
+	}
+}
+
+// blockingCollector is a prometheus collector that holds every scrape in flight until it is released.
+type blockingCollector struct {
+	collecting chan struct{}
+	release    chan struct{}
+}
+
+func (b *blockingCollector) Describe(chan<- *prometheus.Desc) {
+	// nothing to describe: this collector exposes no metric
+}
+
+func (b *blockingCollector) Collect(chan<- prometheus.Metric) {
+	select {
+	case b.collecting <- struct{}{}:
+		<-b.release
+	case <-b.release:
+	}
+}
+
+// Test_Metrics_LimitsRequestsInFlight checks that /metrics rejects the requests over the limit:
+// each request in flight holds its own copy of the gathered metrics.
+func Test_Metrics_LimitsRequestsInFlight(t *testing.T) {
+	tests := []struct {
+		name           string
+		monitoringPort bool
+	}{
+		{name: "metrics on the API port"},
+		{name: "metrics on the monitoring port", monitoringPort: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conf := testConfig(t)
+			if tt.monitoringPort {
+				conf.Server.MonitoringPort = testutils.GetFreePort(t)
+			}
+			log := newTestLogger(t)
+			metrics, err := metric.NewMetrics()
+			require.NoError(t, err)
+			blocker := &blockingCollector{collecting: make(chan struct{}), release: make(chan struct{})}
+			require.NoError(t, metrics.Registry.Register(blocker))
+			release := sync.OnceFunc(func() { close(blocker.release) })
+			flagsetManager, err := service.NewFlagsetManager(conf, log.ZapLogger, nil, nil, nil)
+			require.NoError(t, err)
+			t.Cleanup(flagsetManager.Close)
+			wsService := stream.NewWebsocketService()
+			t.Cleanup(wsService.Close)
+
+			s := api.New(conf, service.Services{
+				MonitoringService: service.NewMonitoring(flagsetManager),
+				WebsocketService:  wsService,
+				FlagsetManager:    flagsetManager,
+				Metrics:           metrics,
+			}, log.ZapLogger)
+			go func() { s.StartWithContext(context.Background()) }()
+			t.Cleanup(func() { s.Stop(context.Background()) })
+			// cleanups run in reverse order: the scrapes are released before the server is stopped.
+			t.Cleanup(release)
+			metricsURL := fmt.Sprintf("http://localhost:%d", conf.ServerPort(log.ZapLogger))
+			waitForServer(t, metricsURL)
+			if tt.monitoringPort {
+				metricsURL = fmt.Sprintf("http://localhost:%d", conf.Server.MonitoringPort)
+				waitForServer(t, metricsURL)
+			}
+
+			statusCodes := make(chan int)
+			scrape := func() {
+				resp, err := http.Get(metricsURL + "/metrics")
+				if err != nil {
+					statusCodes <- 0
+					return
+				}
+				_ = resp.Body.Close()
+				statusCodes <- resp.StatusCode
+			}
+
+			// one scrape is sent at a time until one is rejected, all the previous ones are still in flight.
+			inFlight := 0
+			for refused := false; !refused && inFlight < 100; {
+				go scrape()
+				select {
+				case <-blocker.collecting:
+					inFlight++
+				case statusCode := <-statusCodes:
+					assert.Equal(t, http.StatusServiceUnavailable, statusCode)
+					refused = true
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "the scrape is neither in flight nor answered")
+				}
+			}
+			assert.Equal(t, 40, inFlight, "number of /metrics requests served at the same time")
+
+			release()
+			for range inFlight {
+				assert.Equal(t, http.StatusOK, <-statusCodes)
+			}
+
+			resp := doRequest(t, http.MethodGet, metricsURL+"/metrics", nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, "/metrics should be available again")
 		})
 	}
 }

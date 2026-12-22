@@ -45,6 +45,7 @@ type httpRequestCheck struct {
 }
 
 func TestConfigChangeDefaultMode(t *testing.T) {
+	t.Setenv("AUTHORIZEDKEYS_ADMIN", "admin-key")
 	tests := []struct {
 		name               string
 		port               string
@@ -63,6 +64,7 @@ func TestConfigChangeDefaultMode(t *testing.T) {
 				{apiKey: "test", expectedStatus: http.StatusOK},
 			},
 			checksAfterChange: []httpRequestCheck{
+				{apiKey: "", expectedStatus: http.StatusUnauthorized},
 				{apiKey: "test", expectedStatus: http.StatusUnauthorized},
 				{apiKey: "test2", expectedStatus: http.StatusOK},
 			},
