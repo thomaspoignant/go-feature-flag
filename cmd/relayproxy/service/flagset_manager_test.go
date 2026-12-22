@@ -1015,7 +1015,10 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 				},
 			},
 		}
-		manager, logs := setupManager(t, cfg)
+		core, logs := observer.New(zap.DebugLevel)
+		manager, err := service.NewFlagsetManager(cfg, zap.New(core), nil, nil, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { manager.Close() })
 
 		// Try to update with invalid config (duplicate API keys across flagsets)
 		newConfig := &config.Config{
@@ -1048,8 +1051,11 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 		})
 
 		// Verify that the error log was displayed
-		assert.Equal(t, 1, logs.Len(), "Expected exactly one error log message")
-		logEntry := logs.All()[0]
+		entries := logs.FilterLevelExact(zap.ErrorLevel).All()
+		require.Len(t, entries, 1)
+		logEntry := entries[0]
+		assert.NotContains(t, logEntry.ContextMap()["error"], "duplicate-key")
+		assert.Empty(t, logs.FilterFieldKey("newConfig").All())
 		assert.Equal(t, zap.ErrorLevel, logEntry.Level)
 		assert.Contains(t, logEntry.Message, "the new configuration is invalid, it will not be applied")
 

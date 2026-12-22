@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"time"
@@ -91,13 +90,9 @@ func (r *Retriever) Retrieve(ctx context.Context) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode > 399 {
-		return nil, fmt.Errorf("request to %s failed with code %d", r.URL, resp.StatusCode)
+		return nil, fmt.Errorf("HTTP request failed with code %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	return internal.ReadHTTPBody(resp.Body)
 }
 
 func (r *Retriever) getHTTPClient() (internal.HTTPClient, error) {

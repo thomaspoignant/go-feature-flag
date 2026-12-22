@@ -214,7 +214,7 @@ func TestDiscordNotifier_Notify(t *testing.T) {
 			name: "should err if error while calling webhook",
 			expected: expected{
 				err:    true,
-				errMsg: "error: (Discord Notifier) error calling webhook: random error",
+				errMsg: "error: (Discord Notifier) error calling webhook: HTTP request failed",
 			},
 			args: args{
 				url:        "https://discord.com/api/webhooks/000000000000000000/XXXXXXXXXXXXXXXXXXXXXXXX",
@@ -238,7 +238,7 @@ func TestDiscordNotifier_Notify(t *testing.T) {
 			name: "invalid discord url",
 			expected: expected{
 				err:    true,
-				errMsg: "error: (Discord Notifier) invalid DiscordWebhookURL: https://{}discord.com/api/webhooks/000000000000000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+				errMsg: "error: (Discord Notifier) invalid DiscordWebhookURL",
 			},
 			args: args{
 				url:        "https://{}discord.com/api/webhooks/000000000000000000/XXXXXXXXXXXXXXXXXXXXXXXX",
@@ -273,6 +273,21 @@ func TestDiscordNotifier_Notify(t *testing.T) {
 				assert.Equal(t, tt.expected.signature, mockHTTPClient.Signature)
 			}
 		})
+	}
+}
+
+func TestDiscordNotifier_Notify_errorWithoutWebhookURL(t *testing.T) {
+	for _, webhookURL := range []string{
+		"https://discord.com/api/webhooks/000000000000000000/SECRET",
+		"https://{}discord.com/api/webhooks/000000000000000000/SECRET",
+	} {
+		c := Notifier{
+			DiscordWebhookURL: webhookURL,
+			httpClient:        &http.Client{Transport: testutils.FailingRoundTripper{}},
+		}
+		err := c.Notify(notifier.DiffCache{})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "SECRET")
 	}
 }
 

@@ -160,7 +160,7 @@ func TestSlackNotifier_Notify(t *testing.T) {
 			name: "should err if error while calling webhook",
 			expected: expected{
 				err:    true,
-				errMsg: "error: (Slack Notifier) error: while calling webhook: random error",
+				errMsg: "error: (Slack Notifier) error: while calling webhook: HTTP request failed",
 			},
 			args: args{
 				url:        "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
@@ -184,7 +184,7 @@ func TestSlackNotifier_Notify(t *testing.T) {
 			name: "invalid slack url",
 			expected: expected{
 				err:    true,
-				errMsg: "error: (Slack Notifier) invalid SlackWebhookURL: https://{}hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+				errMsg: "error: (Slack Notifier) invalid SlackWebhookURL",
 			},
 			args: args{
 				url:        "https://{}hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
@@ -218,6 +218,21 @@ func TestSlackNotifier_Notify(t *testing.T) {
 				assert.Equal(t, tt.expected.signature, mockHTTPClient.Signature)
 			}
 		})
+	}
+}
+
+func TestSlackNotifier_Notify_errorWithoutWebhookURL(t *testing.T) {
+	for _, webhookURL := range []string{
+		"https://hooks.slack.com/services/T00000000/B00000000/SECRET",
+		"https://{}hooks.slack.com/services/T00000000/B00000000/SECRET",
+	} {
+		c := Notifier{
+			SlackWebhookURL: webhookURL,
+			httpClient:      &http.Client{Transport: testutils.FailingRoundTripper{}},
+		}
+		err := c.Notify(notifier.DiffCache{})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "SECRET")
 	}
 }
 

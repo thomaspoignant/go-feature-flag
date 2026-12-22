@@ -122,7 +122,7 @@ func (c *ConfigLoader) startWatchChanges() {
 	// This prevents blocking the fsnotify goroutine
 	onChange := func(event any, err error) {
 		if err != nil {
-			c.log.Error("error watching for configuration changes", zap.Error(err))
+			c.log.Error("error watching for configuration changes", zap.Error(studioError(err)))
 			return
 		}
 
@@ -316,8 +316,8 @@ func (c *ConfigLoader) loadStudioFlagSets() {
 		// Polling may already have accepted this document. Retry it even if its
 		// ETag and content are unchanged, since this reload could not use it.
 		c.studioProvider.Invalidate()
-		c.studioLoadErr = err
-		c.log.Error("error loading the flagSets from studio", zap.Error(err))
+		c.studioLoadErr = studioError(err)
+		c.log.Error("error loading the flagSets from studio", zap.Error(c.studioLoadErr))
 		return
 	}
 	c.studioFlagSets = flagSets

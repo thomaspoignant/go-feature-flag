@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,10 +26,9 @@ func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) k
 				log.Error(
 					"config: error loading array env",
 					zap.String("key", key),
-					zap.String("value", v),
 					zap.Error(err),
 				)
-				return key, v
+				return "", nil
 			}
 			// Update the global config with the modified configMap
 			for configKey, configValue := range modifiedConfigMap {
@@ -53,6 +53,13 @@ func (c *ConfigLoader) mapEnvVariablesProvider(prefix string, log *zap.Logger) k
 // Load the ENV Like:RETRIEVERS_0_HEADERS_AUTHORIZATION
 func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error) {
 	paths := normalizePaths(s)
+	if len(paths) < 3 {
+		return configMap, errors.New("expected an array index and field name")
+	}
+	index, err := strconv.Atoi(paths[1])
+	if err != nil || index < 0 {
+		return configMap, errors.New("expected a non-negative array index")
+	}
 	prefixKey := paths[0]
 
 	configArray, ok := configMap[prefixKey].([]any)
@@ -60,11 +67,6 @@ func loadArrayEnv(s, v string, configMap map[string]any) (map[string]any, error)
 		// Initialize the array if it doesn't exist
 		configArray = []any{}
 		configMap[prefixKey] = configArray
-	}
-
-	index, err := strconv.Atoi(paths[1])
-	if err != nil {
-		return configMap, err
 	}
 
 	configItem := fetchOrInitConfigItemAtIndex(configArray, index)

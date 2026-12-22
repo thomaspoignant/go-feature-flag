@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -187,7 +188,7 @@ func Test_webhookNotifier_Notify(t *testing.T) {
 			name: "should log if error while calling webhook",
 			expected: expected{
 				err:      true,
-				errorMsg: "error: while calling webhook: random error",
+				errorMsg: "error: while calling webhook: HTTP request failed",
 			},
 			args: args{
 				url:        "http://webhook.example/hook",
@@ -278,6 +279,21 @@ func Test_webhookNotifier_Notify(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func Test_webhookNotifier_errorWithoutEndpointURL(t *testing.T) {
+	for _, endpointURL := range []string{
+		"https://webhook.example/hook?token=SECRET",
+		"https://{}webhook.example/hook?token=SECRET",
+	} {
+		c := Notifier{
+			EndpointURL: endpointURL,
+			httpClient:  &http.Client{Transport: testutils.FailingRoundTripper{}},
+		}
+		err := c.Notify(notifier.DiffCache{})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "SECRET")
 	}
 }
 

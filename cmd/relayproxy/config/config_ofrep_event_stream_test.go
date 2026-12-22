@@ -59,7 +59,11 @@ func TestOfrepEventStream_IsValid(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.wantErr(t, tt.eventStream.IsValid())
+			err := tt.eventStream.IsValid()
+			tt.wantErr(t, err)
+			if err != nil && tt.eventStream.BaseURL != "" {
+				assert.NotContains(t, err.Error(), tt.eventStream.BaseURL)
+			}
 		})
 	}
 }

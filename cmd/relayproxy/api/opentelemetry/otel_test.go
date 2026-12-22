@@ -3,6 +3,7 @@ package opentelemetry
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"testing"
@@ -235,5 +236,27 @@ func TestInit(t *testing.T) {
 		}}
 
 		assert.Equal(t, want, logs.AllUntimed())
+		logs.TakeAll()
+
+		for _, tt := range []struct {
+			name string
+			err  error
+			want string
+		}{
+			{"transport", &url.Error{Op: "Post", URL: "https://host/SECRET", Err: context.DeadlineExceeded}, "deadline exceeded"},
+			{"status", errors.New("traces export: failed to send to https://host/SECRET/v1/traces: 413 Request Entity Too Large (body: /SECRET)"), "413"},
+			{"retry", errors.New("traces export: retry failed: body: /SECRET"), "export"},
+			{"partial success", errors.New("traces export: partial success: rejected /SECRET"), "export"},
+			{"gRPC", errors.New("traces export: rpc error: code = Unknown desc = /SECRET"), "export"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				otel.GetErrorHandler().Handle(tt.err)
+				entries := logs.TakeAll()
+				require.Len(t, entries, 1)
+				got := entries[0].ContextMap()["error"]
+				assert.NotContains(t, got, "SECRET")
+				assert.Contains(t, got, tt.want)
+			})
+		}
 	})
 }
