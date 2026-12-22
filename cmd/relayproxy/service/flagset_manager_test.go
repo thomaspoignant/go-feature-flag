@@ -429,48 +429,6 @@ func TestFlagsetManager_AllFlagSets(t *testing.T) {
 		assert.Contains(t, flagsets, "test-flagset-2")
 	})
 
-	t.Run("flagset mode using default flagset name", func(t *testing.T) {
-		config := &config.Config{
-			FlagSets: []config.FlagSet{
-				{
-					Name: "default",
-					CommonFlagSet: config.CommonFlagSet{
-						Retriever: &retrieverconf.RetrieverConf{
-							Kind: "file",
-							Path: flagConfig,
-						},
-					},
-					APIKeys: []string{"api-key-1"},
-				},
-				{
-					Name: "test-flagset-2",
-					CommonFlagSet: config.CommonFlagSet{
-						Retriever: &retrieverconf.RetrieverConf{
-							Kind: "file",
-							Path: flagConfig,
-						},
-					},
-					APIKeys: []string{"api-key-2"},
-				},
-			},
-		}
-		logger := zap.NewNop()
-		notifiers := []notifier.Notifier{}
-		manager, err := service.NewFlagsetManager(config, logger, notifiers, nil, nil)
-		if err != nil {
-			t.Fatalf("failed to create FlagsetManager: %v", err)
-		}
-		assert.NotNil(t, manager)
-		defer manager.Close()
-
-		flagsets, err := manager.AllFlagSets()
-		assert.NoError(t, err)
-		assert.Len(t, flagsets, 2)
-		assert.NotContains(t, flagsets, "default")
-		assert.Contains(t, flagsets, "test-flagset-2")
-	})
-
-	// Test default mode
 	t.Run("default mode", func(t *testing.T) {
 		config := &config.Config{
 			FlagSets: []config.FlagSet{},
@@ -1441,61 +1399,6 @@ func TestFlagsetManager_OnConfigChange(t *testing.T) {
 		assert.NotNil(t, flagset)
 	})
 
-	t.Run("should not update API keys for flagset named default", func(t *testing.T) {
-		// Create manager with a flagset named "default" (gets auto-generated)
-		cfg := &config.Config{
-			FlagSets: []config.FlagSet{
-				{
-					Name: "default", // Reserved name - will be auto-generated
-					CommonFlagSet: config.CommonFlagSet{
-						Retriever: &retrieverconf.RetrieverConf{
-							Kind: "file",
-							Path: flagConfig,
-						},
-					},
-					APIKeys: []string{"original-key"},
-				},
-			},
-		}
-		obs, logs := observer.New(zap.WarnLevel)
-		logger := zap.New(obs)
-		manager, err := service.NewFlagsetManager(cfg, logger, nil, nil, nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { manager.Close() })
-
-		// Verify the warning about using 'default' name was logged
-		warnLogs := logs.FilterMessageSnippet("using 'default' as a flagset name")
-		assert.Equal(t, 1, warnLogs.Len(), "Expected warning about using 'default' as flagset name")
-
-		// Verify original key works
-		flagset, err := manager.FlagSet("original-key")
-		assert.NoError(t, err)
-		assert.NotNil(t, flagset)
-
-		// Try to update config with "default" name flagset - should be ignored
-		newConfig := &config.Config{
-			FlagSets: []config.FlagSet{
-				{
-					Name: "default",
-					CommonFlagSet: config.CommonFlagSet{
-						Retriever: &retrieverconf.RetrieverConf{
-							Kind: "file",
-							Path: flagConfig,
-						},
-					},
-					APIKeys: []string{"new-key"},
-				},
-			},
-		}
-
-		manager.OnConfigChange(newConfig)
-
-		// Original key should still work because "default" name flagsets can't be updated
-		flagset, err = manager.FlagSet("original-key")
-		assert.NoError(t, err)
-		assert.NotNil(t, flagset)
-	})
-
 	t.Run("should update multiple flagsets API keys simultaneously", func(t *testing.T) {
 		// Create manager with multiple flagsets
 		cfg := &config.Config{
@@ -2268,8 +2171,10 @@ func TestFlagsetManager_StudioEmptyFlagSets(t *testing.T) {
 			mu.Lock()
 			body = tt.next
 			mu.Unlock()
-			assert.Eventually(t, func() bool { return routes() == tt.wantNext }, 5*time.Second, 20*time.Millisecond)
-			assert.Equal(t, tt.wantNext, cfg.APIKeyExists("key-a"))
+			// The routing and the list of valid API keys are updated one after the other, wait for both.
+			assert.Eventually(t, func() bool {
+				return routes() == tt.wantNext && cfg.APIKeyExists("key-a") == tt.wantNext
+			}, 5*time.Second, 20*time.Millisecond)
 			assert.True(t, cfg.IsAuthenticationEnabled(), "an empty list must lock the relay proxy, not open it")
 			all, err := manager.AllFlagSets()
 			require.NoError(t, err)
@@ -2278,6 +2183,55 @@ func TestFlagsetManager_StudioEmptyFlagSets(t *testing.T) {
 				wantLen = 1
 			}
 			assert.Len(t, all, wantLen)
+		})
+	}
+}
+
+func TestFlagsetManagerRejectsInvalidNames(t *testing.T) {
+	file := retrieverconf.RetrieverConf{Kind: "file", Path: "../testdata/goff/configuration_flags.yaml"}
+	pg := retrieverconf.RetrieverConf{Kind: "postgresql", URI: "postgres://localhost", Table: "flags"}
+	valid := config.FlagSet{
+		Name: "team", APIKeys: []string{"team-key"},
+		CommonFlagSet: config.CommonFlagSet{Retriever: &file},
+	}
+	tests := []struct {
+		name        string
+		flagsetName string
+		common      config.CommonFlagSet
+		wantErr     string
+	}{
+		{"reserved name with file", "default", config.CommonFlagSet{Retriever: &file}, "reserved"},
+		{"reserved name with PostgreSQL", "default", config.CommonFlagSet{Retriever: &pg}, "reserved"},
+		{"missing name", "", config.CommonFlagSet{Retriever: &pg}, "nonblank name"},
+		{"blank name in mixed list", "  ", config.CommonFlagSet{
+			Retrievers: &[]retrieverconf.RetrieverConf{file, pg},
+		}, "nonblank name"},
+		{"both retriever fields", "", config.CommonFlagSet{
+			Retriever: &file, Retrievers: &[]retrieverconf.RetrieverConf{pg},
+		}, "nonblank name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bad := &config.Config{FlagSets: []config.FlagSet{
+				valid, {Name: tt.flagsetName, APIKeys: []string{"bad-key"}, CommonFlagSet: tt.common},
+			}}
+			require.ErrorContains(t, bad.IsValid(), tt.wantErr)
+			manager, err := service.NewFlagsetManager(bad, zap.NewNop(), nil, nil, nil)
+			require.ErrorContains(t, err, tt.wantErr)
+			require.Nil(t, manager)
+
+			current := &config.Config{FlagSets: []config.FlagSet{valid}}
+			manager, err = service.NewFlagsetManager(current, zap.NewNop(), nil, nil, nil)
+			require.NoError(t, err)
+			defer manager.Close()
+			bad.FlagSets[0].APIKeys = []string{"replacement"}
+			manager.OnConfigChange(bad)
+			_, err = manager.FlagSet("team-key")
+			require.NoError(t, err)
+			for _, key := range []string{"bad-key", "replacement"} {
+				_, err = manager.FlagSet(key)
+				assert.Error(t, err)
+			}
 		})
 	}
 }

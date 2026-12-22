@@ -22,7 +22,7 @@ If you use Postgresql to store your flags, you need a specific format to store y
 **The table should have the following columns:**
 
 - `flag_name`: the name of your feature flag.
-- `flagset`: the name of your flagset, if you don't use a flagset, you can leave this column empty.
+- `flagset`: the flag set name. Use `default` for top-level configuration.
 - `config`: the configuration of your feature flag in JSON format.
 
 :::note
@@ -63,13 +63,47 @@ You can use the [init_table.sql](https://github.com/thomaspoignant/go-feature-fl
 
 ## Filter on flagset
 
-The {retrieverName} retriever, is **flagset** aware. This means that when you are using flagsets, the retriever will only retrieve the flags for the specific flagset.  
-To do this, the retriever will use the **flagset name** in your flagset configuration to add a `WHERE` clause to the query and filter on the `flagset` column.
+Every query filters on the `flagset` column. A flag set named `team-a` reads only rows where `flagset = 'team-a'`, even if another team uses the same flag key.
 
-:::warning
-When you are using flagsets, be sure to use the same name in your flagset configuration as the one used in the `flagset` column in your postgres table.
+| Configuration | Rows returned |
+| --- | --- |
+| Relay proxy with a PostgreSQL entry under `flagSets` | Exact match for the required flag set name |
+| Go module with an explicit name other than `default` or `""` | Exact match for `ffclient.Config.Name` |
+| Top-level relay proxy retriever, CLI `evaluate`, or Go module with a nil, empty or `default` name | Only `'default'`, `''` and SQL `NULL` |
+
+For example, this flag set reads only the rows for `team-a`:
+
+```yaml title="goff-proxy.yaml"
+flagSets:
+  - name: team-a
+    apiKeys:
+      - "team-a-api-key"
+    retriever:
+      kind: postgresql
+      uri: "postgres://user:password@localhost:5432/dbname"
+      table: go_feature_flag
+```
+
+The default query selects the following rows:
+
+```sql
+SELECT flag_name, config FROM go_feature_flag
+WHERE flagset = 'default' OR flagset = '' OR flagset IS NULL;
+```
+
+Use `'default'` for new rows. The example schema requires a non-null value, but the retriever also supports tables with a nullable `flagset` column.
+If the same flag key appears more than once, the retriever logs an error and prefers `'default'`, then `''`, then `NULL`.
+If multiple rows share the highest priority, retrieval fails. Keep one row per flag key in each flag set.
+
+:::warning Upgrading an existing deployment
+The relay proxy reserves `default` for top-level configuration. Rename any explicit `default` flag set and give every unnamed PostgreSQL flag set a nonblank name.
+Update the corresponding database rows to match each new name. Check which team owns each row before changing a shared table.
+
+Standalone clients that previously read the entire table now read only default rows. To read a named set, configure its name in the Go module or under `flagSets` in the relay proxy.
+
+If you use `persistentFlagConfigurationFile`, give each affected flag set a fresh, separate cache path before restarting.
+Start with PostgreSQL available so the proxy can rebuild the cache. An old fallback file may contain flags from other sets.
 :::
-
 
 ## Configure the relay proxy
 

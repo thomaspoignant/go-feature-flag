@@ -46,6 +46,13 @@ func newTestLogger(t *testing.T) *log.Logger {
 	return l
 }
 
+// Read small responses to EOF before the next request so the client can reuse
+// the connection. An unused connection opened in parallel can delay server shutdown.
+func drainAndCloseResponse(resp *http.Response) error {
+	_, err := io.Copy(io.Discard, resp.Body)
+	return errors.Join(err, resp.Body.Close())
+}
+
 // waitForServer blocks until the server accepts connections on baseURL. Binding a listener is
 // asynchronous, so a fixed sleep is a coin flip: 10ms is below the Windows timer granularity and
 // a loaded runner needs far more than that.
@@ -56,8 +63,7 @@ func waitForServer(t *testing.T, baseURL string) {
 		if err != nil {
 			return false
 		}
-		_ = resp.Body.Close()
-		return true
+		return drainAndCloseResponse(resp) == nil
 	}, 10*time.Second, 20*time.Millisecond, "server never became reachable on %s", baseURL)
 }
 
@@ -1097,11 +1103,11 @@ func Test_NativeHistograms_Enabled(t *testing.T) {
 	// Make some requests to generate histogram data
 	healthResp, err := http.Get(baseURL + "/health")
 	require.NoError(t, err)
-	_ = healthResp.Body.Close()
+	require.NoError(t, drainAndCloseResponse(healthResp))
 
 	infoResp, err := http.Get(baseURL + "/info")
 	require.NoError(t, err)
-	_ = infoResp.Body.Close()
+	require.NoError(t, drainAndCloseResponse(infoResp))
 
 	// Scrape /metrics with protobuf Accept header
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/metrics", nil)

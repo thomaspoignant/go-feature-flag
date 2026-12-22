@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // APIKeys is a struct to store the API keys for the different endpoints
 type APIKeys struct {
 	Admin      []string `mapstructure:"admin"      koanf:"admin"`
@@ -43,9 +45,17 @@ func (c *Config) IsAuthenticationEnabled() bool {
 // This function should never be called directly; use preloadAPIKeys() or ForceReloadAPIKeys() instead.
 func (c *Config) preloadAPIKeysLocked() {
 	apiKeySet := make(map[string]ApiKeyType)
+	// Studio always requires authentication, even when all keys have been revoked.
+	c.forceAuthenticatedRequests = c.flagSetMode == flagSetModeStudio
 	addAPIKeys := func(keys []string, keyType ApiKeyType) {
+		// A list of only blank keys still requires authentication.
+		if keyType != AdminKeyType && len(keys) > 0 {
+			c.forceAuthenticatedRequests = true
+		}
 		for _, k := range keys {
-			apiKeySet[k] = keyType
+			if strings.TrimSpace(k) != "" {
+				apiKeySet[k] = keyType
+			}
 		}
 	}
 
@@ -54,16 +64,6 @@ func (c *Config) preloadAPIKeysLocked() {
 
 	for _, flagSet := range c.FlagSets {
 		addAPIKeys(flagSet.APIKeys, FlagSetKeyType)
-	}
-
-	// it has to be before adding the admin keys, because when we add only the admin keys,
-	// we don't want to force the authentication (except for the admin endpoints).
-	// In Studio mode authentication stays on without any key: an empty flagSets list (every
-	// API key revoked) must lock the relay proxy, not open it.
-	if len(apiKeySet) > 0 || c.flagSetMode == flagSetModeStudio {
-		c.forceAuthenticatedRequests = true
-	} else {
-		c.forceAuthenticatedRequests = false
 	}
 
 	addAPIKeys(c.AuthorizedKeys.Admin, AdminKeyType)
@@ -83,7 +83,5 @@ func (c *Config) preloadAPIKeys() {
 func (c *Config) ForceReloadAPIKeys() {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	c.forceAuthenticatedRequests = false
-	c.apiKeysSet = nil
 	c.preloadAPIKeysLocked()
 }

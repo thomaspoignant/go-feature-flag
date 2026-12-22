@@ -41,14 +41,7 @@ func (g *GoFeatureFlag) GetFlagStates(
 		return flagstate.NewAllFlags()
 	}
 
-	// prepare evaluation context enrichment
-	flagCtx := flag.Context{
-		EvaluationContextEnrichment: g.config.EvaluationContextEnrichment,
-		DefaultSdkValue:             nil,
-	}
-	if g.config.Environment != "" {
-		flagCtx.AddIntoEvaluationContextEnrichment("env", g.config.Environment)
-	}
+	flagCtx := g.newFlagContext(nil)
 
 	// Evaluate only the flags in flagsToEvaluate
 	if len(flagsToEvaluate) != 0 {

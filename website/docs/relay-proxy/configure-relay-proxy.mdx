@@ -18,8 +18,7 @@ Despite that you can start with a minimum configuration and fine tune it later.
 
 ## Configuration file
 
-The configuration of the **relay proxy** is based on a configuration file that you have to provide.
-This is a `yaml` file and usage is to call it `goff-proxy.yaml` but you can name it as you will.
+You can configure the **relay proxy** with a YAML, TOML or JSON file, environment variables, or both.
 
 You can provide the configuration file with the option `--config=/path_to_your_file.yaml` when launching the relay proxy.
 
@@ -28,13 +27,16 @@ go-feature-flag --config=/goff-proxy.yaml
 ```
 
 :::info
-By default, if you omit the `--config` option, the relay proxy will look for a configuration file named `goff-proxy.yaml` in _(int this order)_:
+If you omit `--config`, the relay proxy checks the following directories in order for `goff-proxy` with the extension `.yaml`, `.toml`, `.json` or `.yml`.
 
 1. `./` _(the current directory)_
 1. `/goff/`
 1. `/etc/opt/goff/`
 
 :::
+
+The relay proxy stops at startup if the file you specify is missing, or if the selected file is unreadable, malformed, or contains no settings.
+For an environment-only deployment, omit `--config` and leave the default locations free of configuration files.
 
 ## Configuration Patterns
 
@@ -85,6 +87,7 @@ You can override file configurations using environment variables.
 
 - If you want to set a nested field, you can use `_` to separate each field.  
   For example, to set the `server.port` option, you can set the `SERVER_PORT` environment variable.
+  The override applies only to that field. For example, `AUTHORIZEDKEYS_ADMIN` replaces the admin list and preserves `authorizedKeys.evaluation` from the file.
 
   ```shell
   export SERVER_PORT=8080
@@ -120,6 +123,18 @@ It allows the internal server behaviors such as your execution mode, monitoring 
 - default: **none**
 - mandatory: <NotMandatory />
 - Check the [server configuration types](#type-serverconfig) to have more information about the available options.
+
+#### HTTP server limits
+
+In `http` and `unixsocket` modes, the API and the optional monitoring server use the same fixed limits.
+
+- **Request line and headers** share a **16 KiB** limit, including the URL and query string. Go's HTTP/1.x server
+  allows an additional 4 KiB of read-ahead before returning `431 Request Header Fields Too Large`.
+  The request body does not count toward this limit.
+- **The 45-second write timeout** starts when the server finishes reading the request headers.
+  Time spent receiving the body and processing the request counts toward this timeout.
+- **Server-sent events (SSE)** have a **10-second timeout** for each write and flush. Idle time between events
+  does not count. WebSocket connections are exempt from the HTTP write timeout after the upgrade.
 
 ### `retrievers`
 
@@ -477,7 +492,7 @@ a newly added flag set is started immediately and a removed flag set is stopped.
 
 :::warning
 - **Modifying** an existing flag set (its `retrievers`, `exporters`, `notifiers`, `pollingInterval`, …) is **not supported at runtime**. The only exception is its `apiKeys`, which can be changed live, even in the same change as an unsupported modification. Any other modification is **ignored** and an error is logged; the change will only be applied the next time the relay proxy is **restarted**.
-- Runtime add/remove only works for flag sets that have an explicit, unique [`name`](#flagsetname). Flag sets without a name (or named `default`) get a generated name at startup and cannot be added or removed at runtime.
+- Runtime add/remove only works for flag sets that have an explicit, unique [`name`](#flagsetname). The proxy reserves `default` for top-level configuration. PostgreSQL flag sets require a nonblank name.
 :::
 
 ### `studio`
@@ -554,7 +569,9 @@ When enabled, this option provides more granular metrics by including the flag n
 
 ### type `authorizedKeys`
 
-`authorizedKeys` is an object were it is possible to configure the list of API Keys that are accepted by the relay proxy.
+`authorizedKeys` lists the API keys the relay proxy accepts.
+Use an empty list (`[]`) to clear a list of keys. The relay proxy rejects `null` for `authorizedKeys` or a key list.
+Empty and whitespace-only entries never match a request. A list containing only blank evaluation keys still requires authentication.
 
 #### `authorizedKeys.evaluation`
 
@@ -642,15 +659,14 @@ The server port used by the relay proxy to bind the HTTP server.
 
 #### `server.monitoringPort`
 
-If set the monitoring endpoints will be served on this specific port.
-
-Check [_"Use specific port for the monitoring"_](./observability#use-specific-port-for-the-monitoring) to have more information.
+Set a [dedicated monitoring port](./observability#use-specific-port-for-the-monitoring) to serve
+`/health`, `/info` and `/metrics` separately from the API.
 
 - option name: `monitoringPort`
 - type: **int**
 - default: **none**
 - mandatory: <NotMandatory />
-- This field is used only in `http` mode.
+- This field applies in `http` and `unixsocket` modes.
 
 #### `server.awsLambdaAdapter`
 
@@ -760,16 +776,19 @@ flagSets:
 
 #### `flagSet.name`
 
-The name of the flag set. This allows you to identify the flag set.
+The relay proxy reserves `default` for its top-level configuration. Choose a different name for every entry under `flagSets`.
 
 - option name: `name`
 - type: **string**
-- default: **auto-generated UUID**
-- mandatory: <NotMandatory />
+- mandatory: **yes** if any `retriever` or `retrievers` entry uses [PostgreSQL](../integrations/store-flags-configuration/postgresql.mdx#filter-on-flagset)
+- default: **auto-generated UUID** for other retrievers when omitted
+
+For PostgreSQL, supply a nonblank name matching the `flagset` column. These rules also apply to flag sets loaded from Studio.
+An invalid name prevents startup. During a reload, the proxy rejects the whole update and keeps the previous configuration and API keys.
 
 :::warning
-If you want to **add/remove the flag set** or **update its API keys** at runtime without restarting the relay proxy, you **must provide a `name`** for your flag set.  
-Without a name (or using `default` as the name), a UUID is generated and the flag set cannot be managed at runtime.
+To add or remove a flag set or update its API keys at runtime, give it an explicit, unique name.
+Flag sets with generated UUIDs cannot be managed at runtime.
 :::
 
 #### `flagSet.apiKeys`
@@ -846,12 +865,6 @@ Additional context data to merge with all evaluation requests for this flag set.
 File path to persist flag configurations for this flag set.
 
 - [_see `persistentFlagConfigurationFile`_](#persistentflagconfigurationfile)
-
-#### `flagSet.environment`
-
-Environment identifier for this flag set (e.g., "dev", "staging", "prod").
-
-- [_see how environments are used in targeting rules_](../configure_flag/target-with-flags#environments)
 
 ### type `notifier`
 
@@ -1079,7 +1092,7 @@ See the [Runtime configuration updates](#runtime-configuration-updates) section 
 
 :::warning
 To enable runtime API key updates, your flag sets **must have a `name` configured**.  
-Without a name, a UUID is generated automatically and runtime updates won't work.
+See [flag set naming requirements](#flagsetname) for details.
 
 ```yaml
 flagSets:
@@ -1200,7 +1213,7 @@ In **flagset mode** (when using flag sets), you can update API keys for each fla
 
 :::warning
 To enable runtime API key updates, your flag sets **must have a `name` configured**.  
-Without a name, a UUID is generated automatically and runtime updates won't work.
+See [flag set naming requirements](#flagsetname) for details.
 
 ```yaml
 flagSets:
@@ -1212,6 +1225,10 @@ flagSets:
 :::
 
 ### How runtime updates work
+
+Write the complete configuration to a temporary file in the same directory, then rename it over the original file.
+If the relay proxy cannot read or parse the file, or the document contains no settings, it keeps the previous configuration.
+A partial write that forms a valid configuration can still take effect, including the removal of API keys.
 
 1. The relay proxy detects the configuration file change
 2. It validates the new configuration _(if the configuration is invalid, the relay proxy will not apply the changes)_

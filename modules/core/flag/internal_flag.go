@@ -74,38 +74,46 @@ func (f *InternalFlag) Value(
 		evaluationCtx = ffcontext.NewEvaluationContext("")
 	}
 
+	if len(flagContext.EvaluationContextEnrichment) > 0 {
+		// The enrichment is merged into a copy: the caller owns evaluationCtx and may share it
+		// across goroutines, so the evaluation must never write into it.
+		enrichedCtx := ffcontext.NewEvaluationContext(evaluationCtx.GetKey())
+		maps.Copy(enrichedCtx.GetCustom(), evaluationCtx.GetCustom())
+		maps.Copy(enrichedCtx.GetCustom(), flagContext.EvaluationContextEnrichment)
+		evaluationCtx = enrichedCtx
+	}
+
 	evaluationDate := DateFromContextOrDefault(evaluationCtx, time.Now())
 	flag, err := f.applyScheduledRolloutSteps(evaluationDate)
 	if err != nil {
 		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:      VariationSDKDefault,
-			Reason:       ReasonError,
-			ErrorCode:    ErrorCodeGeneral,
-			ErrorMessage: err.Error(),
+			Variant:               VariationSDKDefault,
+			Reason:                ReasonError,
+			ErrorCode:             ErrorCodeGeneral,
+			ErrorMessage:          err.Error(),
+			EvaluationContextUsed: evaluationCtx,
 		}
-	}
-
-	if flagContext.EvaluationContextEnrichment != nil {
-		maps.Copy(evaluationCtx.GetCustom(), flagContext.EvaluationContextEnrichment)
 	}
 
 	key, keyError := flag.GetBucketingKeyValue(evaluationCtx)
 	if keyError != nil {
 		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:      VariationSDKDefault,
-			Reason:       ReasonError,
-			ErrorCode:    ErrorCodeTargetingKeyMissing,
-			ErrorMessage: keyError.Error(),
-			Metadata:     f.GetMetadata(),
+			Variant:               VariationSDKDefault,
+			Reason:                ReasonError,
+			ErrorCode:             ErrorCodeTargetingKeyMissing,
+			ErrorMessage:          keyError.Error(),
+			Metadata:              f.GetMetadata(),
+			EvaluationContextUsed: evaluationCtx,
 		}
 	}
 
 	if flag.IsDisable() || flag.isExperimentationOver(evaluationDate) {
 		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:   VariationSDKDefault,
-			Reason:    ReasonDisabled,
-			Cacheable: f.isCacheable(),
-			Metadata:  f.GetMetadata(),
+			Variant:               VariationSDKDefault,
+			Reason:                ReasonDisabled,
+			Cacheable:             f.isCacheable(),
+			Metadata:              f.GetMetadata(),
+			EvaluationContextUsed: evaluationCtx,
 		}
 	}
 
@@ -113,21 +121,28 @@ func (f *InternalFlag) Value(
 	if err != nil {
 		return flagContext.DefaultSdkValue,
 			ResolutionDetails{
-				Variant:      VariationSDKDefault,
-				Reason:       ReasonError,
-				ErrorCode:    ErrorFlagConfiguration,
-				ErrorMessage: err.Error(),
-				Metadata:     flag.GetMetadata(),
+				Variant:               VariationSDKDefault,
+				Reason:                ReasonError,
+				ErrorCode:             ErrorFlagConfiguration,
+				ErrorMessage:          err.Error(),
+				Metadata:              flag.GetMetadata(),
+				EvaluationContextUsed: evaluationCtx,
 			}
 	}
 
-	return flag.GetVariationValue(variationSelection.name), ResolutionDetails{
-		Variant:   variationSelection.name,
-		Reason:    variationSelection.reason,
-		RuleIndex: variationSelection.ruleIndex,
-		RuleName:  variationSelection.ruleName,
-		Cacheable: variationSelection.cacheable,
-		Metadata:  constructMetadata(flag.GetMetadata(), variationSelection.ruleName),
+	value := flag.GetVariationValue(variationSelection.name)
+	if f.Scheduled != nil {
+		// The rollout reads the original typed values. Isolate only the value we return.
+		value = cloneScheduledValue(value)
+	}
+	return value, ResolutionDetails{
+		Variant:               variationSelection.name,
+		Reason:                variationSelection.reason,
+		RuleIndex:             variationSelection.ruleIndex,
+		RuleName:              variationSelection.ruleName,
+		Cacheable:             variationSelection.cacheable,
+		Metadata:              constructMetadata(flag.GetMetadata(), variationSelection.ruleName),
+		EvaluationContextUsed: evaluationCtx,
 	}
 }
 
@@ -225,11 +240,23 @@ func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) (*In
 		return &InternalFlag{}, err
 	}
 
+	// JSON decodes numbers in variations as float64, which can round large integers.
+	// Keep the private map and use the original typed values for it and each override.
+	maps.Copy(flagCopy.GetVariations(), f.GetVariations())
+
+	// A pointer to a nil slice is encoded as null and decodes to a nil pointer: no step to apply.
+	if flagCopy.Scheduled == nil {
+		return flagCopy, nil
+	}
+
 	// We only keep the steps that are already active (date in the past or now).
-	dueSteps := make([]ScheduledStep, 0, len(*f.Scheduled))
-	for _, step := range *f.Scheduled {
+	// The steps are read from the copy, not from f: merging a step keeps references to its
+	// percentages and progressive rollout, and a later step writes through them.
+	dueSteps := make([]ScheduledStep, 0, len(*flagCopy.Scheduled))
+	for i, step := range *flagCopy.Scheduled {
 		if step.Date != nil &&
 			(step.Date.Before(evaluationDate) || step.Date.Equal(evaluationDate)) {
+			step.Variations = (*f.Scheduled)[i].Variations
 			dueSteps = append(dueSteps, step)
 		}
 	}
@@ -496,12 +523,13 @@ func (f *InternalFlag) requiresBucketingCheck(requiresBucketing bool, key string
 	return "", nil
 }
 
-// GetMetadata return the metadata associated to the flag
+// GetMetadata returns a copy of the metadata associated to the flag.
+// The flag is shared by every evaluation, so callers get their own map and may modify it.
 func (f *InternalFlag) GetMetadata() map[string]any {
 	if f.Metadata == nil {
 		return nil
 	}
-	return *f.Metadata
+	return maps.Clone(*f.Metadata)
 }
 
 func DateFromContextOrDefault(ctx ffcontext.Context, defaultDate time.Time) time.Time {

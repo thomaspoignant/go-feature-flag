@@ -40,6 +40,13 @@ You can look at the [helm doc](https://github.com/thomaspoignant/go-feature-flag
 helm install go-feature-flag/relay-proxy -f values.yaml
 ```
 
+For an environment-only deployment, set `relayproxy.config` to `""` and supply the configurations through `env`.
+This skips the ConfigMap and its volume mount. Omitting `relayproxy.config` keeps the chart's example configuration.
+See the [environment-only values example](https://github.com/thomaspoignant/go-feature-flag/blob/main/cmd/relayproxy/helm-charts/relay-proxy/README.md#environment-only-configuration).
+
+If you use a separate monitoring port, keep `server.monitoringPort` in `relayproxy.config` so the chart can configure the Service and health probes.
+Setting the monitoring port only through an environment variable leaves the probes on the main HTTP port.
+
 ### Step 3: Verify The Chart Installation
 
 Verify the Helm Chart installation with the Helm list command. For example:

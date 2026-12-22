@@ -160,6 +160,10 @@ func newFlagsetManagerWithFlagsets(
 	config *config.Config, logger *zap.Logger, notifiers []notifier.Notifier,
 	sseService stream.SSEService, wsService stream.WebsocketService,
 ) (FlagsetManager, error) {
+	// Validate the full list before creating clients so a bad name cannot cause a partial startup.
+	if err := config.ValidateFlagSetNames(); err != nil {
+		return nil, err
+	}
 	flagsets := make(map[string]*ffclient.GoFeatureFlag)
 	apiKeysToFlagSet := make(map[string]string)
 
@@ -168,13 +172,8 @@ func newFlagsetManagerWithFlagsets(
 		if !isNamedFlagset(flagset) {
 			flagSetName = uuid.New().String()
 
-			startLog := "no flagset name provided"
-			if flagset.Name == utils.DefaultFlagSetName {
-				startLog = "using 'default' as a flagset name"
-			}
-			logMessage := startLog + ", generating a default flagset name. This is not recommended. " +
-				"Not having a flagset name will not allow you to change API Keys associated to the flagset during runtime."
-			logger.Warn(logMessage, zap.String("flagset", flagSetName))
+			logger.Warn("no flagset name provided, generating a UUID. Set a name to manage API keys at runtime.",
+				zap.String("flagset", flagSetName))
 		}
 
 		allNotifiers := appendStreamNotifiers(notifiers, sseService, wsService, flagSetName)
@@ -344,7 +343,7 @@ func (m *flagsetManagerImpl) OnConfigChange(newConfig *config.Config) {
 // runtime and will only be applied the next time the relay proxy is restarted. An API-key
 // change made in the same reload is still applied, so a revoked key stops working at once.
 //
-// Flagsets are tracked by their explicit name. Flagsets without a name (or named "default")
+// Flagsets are tracked by their explicit name. Flagsets without a name
 // get a generated name at startup and therefore cannot be added or removed at runtime.
 func (m *flagsetManagerImpl) onConfigChangeWithFlagsets(newConfig *config.Config) {
 	currentFlagsets := m.config.GetFlagSets()
@@ -384,14 +383,14 @@ func (m *flagsetManagerImpl) onConfigChangeWithFlagsets(newConfig *config.Config
 }
 
 // isNamedFlagset returns true if the flagset has an explicit, stable name that allows it to be
-// managed at runtime. Flagsets without a name (or named "default") get a generated name at
+// managed at runtime. Flagsets without a name get a generated name at
 // startup and cannot be added, removed or have their API keys changed at runtime.
 func isNamedFlagset(flagset config.FlagSet) bool {
-	return flagset.Name != "" && flagset.Name != utils.DefaultFlagSetName
+	return flagset.Name != ""
 }
 
 // indexNamedFlagsets indexes the given flagsets by their name, ignoring flagsets that do not
-// have an explicit name (empty or "default"): those cannot be tracked across reloads because
+// have an explicit name: those cannot be tracked across reloads because
 // they are assigned a generated name at startup.
 func indexNamedFlagsets(flagsets []config.FlagSet) map[string]config.FlagSet {
 	out := make(map[string]config.FlagSet, len(flagsets))
@@ -501,7 +500,7 @@ func (m *flagsetManagerImpl) reconcileExistingFlagset(current, newFlagset config
 	}
 }
 
-// warnIfUnnamedFlagsetsChanged logs a warning when the number of unnamed (or "default" named)
+// warnIfUnnamedFlagsetsChanged logs a warning when the number of unnamed
 // flagsets differs between the current and the new configuration: those flagsets cannot be
 // added or removed at runtime and the change requires a restart.
 func (m *flagsetManagerImpl) warnIfUnnamedFlagsetsChanged(current, newFlagsets []config.FlagSet) {

@@ -41,6 +41,7 @@ import (
 	"github.com/xitongsys/parquet-go/parquet"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/net/proxy"
 )
 
@@ -1036,6 +1037,43 @@ func TestNewGoFeatureFlagClient_DisableNotifierAlwaysKeepsInjectedNotifiers(t *t
 			} else {
 				time.Sleep(300 * time.Millisecond)
 				assert.Zero(t, webhookCalls.Load())
+			}
+		})
+	}
+}
+
+func TestNewGoFeatureFlagClient_DeprecatedEnvironment(t *testing.T) {
+	tests := []struct {
+		name         string
+		environment  string
+		nilLogger    bool
+		wantWarnings int
+	}{
+		{name: "environment set logs a deprecation warning", environment: "production", wantWarnings: 1},
+		{name: "environment not set does not log", environment: "", wantWarnings: 0},
+		{name: "environment set with a nil logger still initializes the client", environment: "production", nilLogger: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obs, logs := observer.New(zap.WarnLevel)
+			var logger *zap.Logger
+			if !tt.nilLogger {
+				logger = zap.New(obs)
+			}
+			goff, err := NewGoFeatureFlagClient(&config.FlagSet{
+				CommonFlagSet: config.CommonFlagSet{
+					PollingInterval: 1000,
+					Retrievers: &[]retrieverconf.RetrieverConf{
+						{Kind: "file", Path: "../../../testdata/flag-config.yaml"},
+					},
+					Environment: tt.environment,
+				},
+			}, logger, nil)
+			require.NoError(t, err)
+			require.NotNil(t, goff)
+			defer goff.Close()
+			if !tt.nilLogger {
+				assert.Equal(t, tt.wantWarnings, logs.FilterMessageSnippet("`environment` is deprecated").Len())
 			}
 		})
 	}
