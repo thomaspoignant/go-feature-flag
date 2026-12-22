@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
@@ -905,4 +906,52 @@ func TestInternalFlag_Value_ChildKeyErrorWithDependencyDetails(t *testing.T) {
 // aloneResolver resolves the flag under test as "child" and nothing else.
 func aloneResolver(child *flag.InternalFlag) flag.Context {
 	return resolverOf(map[string]flag.Flag{"child": child})
+}
+
+// the exported events are built from the evaluation context given back: a gate on the dependencies must give the
+// context the flag was evaluated with, enrichment included, as every other result does.
+func TestInternalFlag_Value_DependencyGateGivesTheEnrichedContext(t *testing.T) {
+	tests := []struct {
+		name       string
+		parents    map[string]flag.Flag
+		child      *flag.InternalFlag
+		wantReason flag.ResolutionReason
+		wantCode   string
+	}{
+		{
+			name:       "unmet dependency",
+			wantReason: flag.ReasonDisabled,
+			child:      boolFlag("enabled", dep("parent", strPtr("enabled"), nil)),
+			parents: map[string]flag.Flag{
+				"parent": boolFlag("disabled"),
+			},
+		},
+		{
+			name:       "missing parent",
+			wantReason: flag.ReasonDisabled,
+			child:      boolFlag("enabled", dep("missing", strPtr("enabled"), nil)),
+		},
+		{
+			name:       "dependency in error",
+			wantReason: flag.ReasonError,
+			wantCode:   flag.ErrorFlagConfiguration,
+			child:      boolFlag("enabled", dep("child", strPtr("enabled"), nil)),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := map[string]flag.Flag{"child": tt.child}
+			for n, p := range tt.parents {
+				flags[n] = p
+			}
+			flagCtx := resolverOf(flags)
+			flagCtx.EvaluationContextEnrichment = map[string]any{"added": "yes"}
+			_, details := tt.child.Value("child", ffcontext.NewEvaluationContext("user"), flagCtx)
+			assert.Equal(t, tt.wantReason, details.Reason)
+			assert.Equal(t, tt.wantCode, details.ErrorCode)
+			require.NotNil(t, details.EvaluationContextUsed)
+			assert.Equal(t, "yes", details.EvaluationContextUsed.GetCustom()["added"])
+			assert.Equal(t, "user", details.EvaluationContextUsed.GetKey())
+		})
+	}
 }

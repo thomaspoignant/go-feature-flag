@@ -77,19 +77,21 @@ func (f *InternalFlag) gatedByDependencies(
 	cause, errorCode, message := flag.unmetDependency(flagName, evaluationCtx, flagContext)
 	if errorCode != "" {
 		return ResolutionDetails{
-			Variant:      VariationSDKDefault,
-			Reason:       ReasonError,
-			ErrorCode:    errorCode,
-			ErrorMessage: message,
-			Metadata:     f.GetMetadata(),
+			Variant:               VariationSDKDefault,
+			Reason:                ReasonError,
+			ErrorCode:             errorCode,
+			ErrorMessage:          message,
+			Metadata:              f.GetMetadata(),
+			EvaluationContextUsed: evaluationCtx,
 		}, true
 	}
 	if cause != nil {
 		return ResolutionDetails{
-			Variant:   VariationSDKDefault,
-			Reason:    ReasonDisabled,
-			Cacheable: f.isCacheable(),
-			Metadata:  cause.metadataWith(f.GetMetadata()),
+			Variant:               VariationSDKDefault,
+			Reason:                ReasonDisabled,
+			Cacheable:             f.isCacheable(),
+			Metadata:              cause.metadataWith(f.GetMetadata()),
+			EvaluationContextUsed: evaluationCtx,
 		}, true
 	}
 	return ResolutionDetails{}, false
