@@ -2171,8 +2171,10 @@ func TestFlagsetManager_StudioEmptyFlagSets(t *testing.T) {
 			mu.Lock()
 			body = tt.next
 			mu.Unlock()
-			assert.Eventually(t, func() bool { return routes() == tt.wantNext }, 5*time.Second, 20*time.Millisecond)
-			assert.Equal(t, tt.wantNext, cfg.APIKeyExists("key-a"))
+			// The routing and the list of valid API keys are updated one after the other, wait for both.
+			assert.Eventually(t, func() bool {
+				return routes() == tt.wantNext && cfg.APIKeyExists("key-a") == tt.wantNext
+			}, 5*time.Second, 20*time.Millisecond)
 			assert.True(t, cfg.IsAuthenticationEnabled(), "an empty list must lock the relay proxy, not open it")
 			all, err := manager.AllFlagSets()
 			require.NoError(t, err)
