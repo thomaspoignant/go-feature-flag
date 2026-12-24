@@ -3,7 +3,7 @@ module github.com/thomaspoignant/go-feature-flag
 go 1.26.12
 
 require (
-	cloud.google.com/go/bigquery v1.86.5
+	cloud.google.com/go/bigquery v1.87.0
 	cloud.google.com/go/pubsub v1.52.0
 	cloud.google.com/go/pubsub/v2 v2.9.0
 	cloud.google.com/go/storage v1.71.1
