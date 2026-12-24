@@ -196,7 +196,7 @@ func New(cmdLineFlagSet *pflag.FlagSet, log *zap.Logger, version string) (*Confi
 	}
 	proxyConf.configLoader = configLoader
 	proxyConf.logger = log
-	proxyConf.preloadAPIKeys()
+	proxyConf.ForceReloadAPIKeys()
 	return proxyConf, nil
 }
 
