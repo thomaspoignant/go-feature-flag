@@ -1,5 +1,7 @@
 package ffcontext
 
+import "maps"
+
 // NewEvaluationContextBuilder constructs a new EvaluationContextBuilder, specifying the user targetingKey.
 //
 // For authenticated users, the targetingKey may be a username or e-mail address. For anonymous users,
@@ -49,6 +51,6 @@ func (u *evaluationContextBuilderImpl) AddCustom(
 func (u *evaluationContextBuilderImpl) Build() EvaluationContext {
 	return EvaluationContext{
 		targetingKey: u.key,
-		attributes:   u.custom,
+		attributes:   maps.Clone(u.custom),
 	}
 }
