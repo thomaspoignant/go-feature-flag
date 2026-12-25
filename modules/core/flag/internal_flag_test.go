@@ -2690,6 +2690,19 @@ func TestInternalFlag_IsValid(t *testing.T) {
 			wantErr: assert.NoError,
 		},
 		{
+			name: "different types in variation float/int64 should be ok",
+			fields: fields{
+				Variations: &map[string]*any{
+					"A": testconvert.Interface(120.1),
+					"B": testconvert.Interface(int64(120)),
+				},
+				DefaultRule: &flag.Rule{
+					VariationResult: testconvert.String("A"),
+				},
+			},
+			wantErr: assert.NoError,
+		},
+		{
 			name: "no default rule",
 			fields: fields{
 				Variations: &map[string]*any{
