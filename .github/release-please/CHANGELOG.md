@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.60.1](https://github.com/thomaspoignant/go-feature-flag/compare/v1.60.0...v1.60.1) (2026-12-25)
+
+
+### 🔧 Chores
+
+* Bump @openfeature/go-feature-flag-provider ([#6768](https://github.com/thomaspoignant/go-feature-flag/issues/6768)) ([bbf14f7](https://github.com/thomaspoignant/go-feature-flag/commit/bbf14f761f2990e5820c541affe957a6c8460d0a))
+* Bump @types/react in /examples/openfeature_react/react-app ([#6774](https://github.com/thomaspoignant/go-feature-flag/issues/6774)) ([9f6167f](https://github.com/thomaspoignant/go-feature-flag/commit/9f6167f242c73d545db0d9c96f1d237a9a241916))
+* Bump @typescript-eslint/eslint-plugin ([#6780](https://github.com/thomaspoignant/go-feature-flag/issues/6780)) ([1439a1e](https://github.com/thomaspoignant/go-feature-flag/commit/1439a1ec47ab216052d0f2d731e6bbc0ceb08853))
+* Bump @typescript-eslint/parser ([#6779](https://github.com/thomaspoignant/go-feature-flag/issues/6779)) ([cd2f513](https://github.com/thomaspoignant/go-feature-flag/commit/cd2f513870f85f86f421206790ec5ff691b89823))
+* Bump acifani/setup-tinygo from 3.0.1 to 3.0.2 ([#6792](https://github.com/thomaspoignant/go-feature-flag/issues/6792)) ([29fa648](https://github.com/thomaspoignant/go-feature-flag/commit/29fa64816328625e08380b99c5bdc2ee299a5012))
+* Bump anthropics/claude-code-action from 1.0.296 to 1.0.298 ([#6787](https://github.com/thomaspoignant/go-feature-flag/issues/6787)) ([caeffd2](https://github.com/thomaspoignant/go-feature-flag/commit/caeffd229c847cf00c3857bcf71893dea7970561))
+* Bump cloud.google.com/go/bigquery from 1.86.5 to 1.87.0 ([#6761](https://github.com/thomaspoignant/go-feature-flag/issues/6761)) ([579d0a8](https://github.com/thomaspoignant/go-feature-flag/commit/579d0a8686d6610d2823f200cbb0015791a883a7))
+* Bump cloud.google.com/go/storage from 1.71.1 to 1.72.0 ([#6784](https://github.com/thomaspoignant/go-feature-flag/issues/6784)) ([45a6b20](https://github.com/thomaspoignant/go-feature-flag/commit/45a6b20eb007a1da75d973cd69cebe97a7bee3e8))
+* Bump dev.openfeature.contrib.providers:go-feature-flag ([#6767](https://github.com/thomaspoignant/go-feature-flag/issues/6767)) ([1dad45d](https://github.com/thomaspoignant/go-feature-flag/commit/1dad45dcf0a21ba1f701e80aeb37e745984d31d5))
+* Bump eslint in /examples/openfeature_react/react-app ([#6772](https://github.com/thomaspoignant/go-feature-flag/issues/6772)) ([fb4fa56](https://github.com/thomaspoignant/go-feature-flag/commit/fb4fa566879b7935f777cbbdc6db89b06b784753))
+* Bump eslint in /examples/openfeature_web/webapp ([#6770](https://github.com/thomaspoignant/go-feature-flag/issues/6770)) ([c093ba2](https://github.com/thomaspoignant/go-feature-flag/commit/c093ba2edab138b82a61465f34f75ffe66b59468))
+* Bump FluentAssertions from 8.11.0 to 8.12.0 ([#6785](https://github.com/thomaspoignant/go-feature-flag/issues/6785)) ([e54bc62](https://github.com/thomaspoignant/go-feature-flag/commit/e54bc62c161f43ad27fe2615f00649650db20927))
+* Bump github.com/aws/smithy-go ([#6760](https://github.com/thomaspoignant/go-feature-flag/issues/6760)) ([517669c](https://github.com/thomaspoignant/go-feature-flag/commit/517669c4eafdb0e851137972109f0ffeab36f8d8))
+* Bump github/codeql-action/upload-sarif from 4.39.6 to 4.39.7 ([#6788](https://github.com/thomaspoignant/go-feature-flag/issues/6788)) ([ce292ba](https://github.com/thomaspoignant/go-feature-flag/commit/ce292baa1b459d253c5f8d8a78c9f2f78a493525))
+* Bump googleapis/release-please-action from 5.0.2 to 5.0.3 ([#6791](https://github.com/thomaspoignant/go-feature-flag/issues/6791)) ([e232320](https://github.com/thomaspoignant/go-feature-flag/commit/e2323202d1ad79d01a37375ba1ca9ee23fbba7c2))
+* Bump gradle/actions/setup-gradle from 6.4.1 to 6.5.0 ([#6786](https://github.com/thomaspoignant/go-feature-flag/issues/6786)) ([dbecf08](https://github.com/thomaspoignant/go-feature-flag/commit/dbecf08c3a150c64e27fb73d06a61e512f4e8abb))
+* Bump gradle/actions/wrapper-validation from 6.4.1 to 6.5.0 ([#6790](https://github.com/thomaspoignant/go-feature-flag/issues/6790)) ([5150954](https://github.com/thomaspoignant/go-feature-flag/commit/51509546186f5e3e0ae685c30f54bfcdfc2eb8fc))
+* Bump highlight.js in /examples/openfeature_web/webapp ([#6778](https://github.com/thomaspoignant/go-feature-flag/issues/6778)) ([76255f3](https://github.com/thomaspoignant/go-feature-flag/commit/76255f3e441312a74537444c60581dd5fb435580))
+* Bump k8s.io/client-go from 0.37.4 to 0.38.0 ([#6763](https://github.com/thomaspoignant/go-feature-flag/issues/6763)) ([274cc76](https://github.com/thomaspoignant/go-feature-flag/commit/274cc76e6c0ef43169e42e28033406e0c2beaf44))
+* Bump marocchino/sticky-pull-request-comment from 4.0.0 to 4.0.2 ([#6793](https://github.com/thomaspoignant/go-feature-flag/issues/6793)) ([408d1d8](https://github.com/thomaspoignant/go-feature-flag/commit/408d1d8dadf7af120ff5b93bd50529c6e24ef478))
+* Bump NUnit.Analyzers from 4.15.0 to 4.16.0 ([#6759](https://github.com/thomaspoignant/go-feature-flag/issues/6759)) ([f47c17c](https://github.com/thomaspoignant/go-feature-flag/commit/f47c17c50061599aa4dbc23852f878838f4ec48d))
+* Bump peter-evans/create-pull-request from 8.1.3 to 8.1.4 ([#6789](https://github.com/thomaspoignant/go-feature-flag/issues/6789)) ([828e87a](https://github.com/thomaspoignant/go-feature-flag/commit/828e87a1d02067e359d796b3358571b637eccc9d))
+* Bump postcss in /examples/openfeature_react/react-app ([#6781](https://github.com/thomaspoignant/go-feature-flag/issues/6781)) ([e12e9c1](https://github.com/thomaspoignant/go-feature-flag/commit/e12e9c1636e5d3ce301e6d1e0bca5fad568db38b))
+* Bump posthtml in /examples/openfeature_web/webapp ([#6773](https://github.com/thomaspoignant/go-feature-flag/issues/6773)) ([66e8cdb](https://github.com/thomaspoignant/go-feature-flag/commit/66e8cdb6e70ddd6e101659783c347a91c279e923))
+* Bump the aws group with 9 updates ([#6756](https://github.com/thomaspoignant/go-feature-flag/issues/6756)) ([ff7a9c0](https://github.com/thomaspoignant/go-feature-flag/commit/ff7a9c0acf5090abb45473d3a1c8434f84ed8db4))
+* Bump the aws group with 9 updates ([#6783](https://github.com/thomaspoignant/go-feature-flag/issues/6783)) ([b867f26](https://github.com/thomaspoignant/go-feature-flag/commit/b867f26ac533b9c9ff32e2e4cfc768b13ec6fcfc))
+* Bump typescript in /examples/openfeature_nodejs/nodejs-app ([#6771](https://github.com/thomaspoignant/go-feature-flag/issues/6771)) ([74babf9](https://github.com/thomaspoignant/go-feature-flag/commit/74babf9c1d084e95e699cdcf48c7189944bd5966))
+* Bump typescript in /examples/openfeature_react/react-app ([#6776](https://github.com/thomaspoignant/go-feature-flag/issues/6776)) ([24d046f](https://github.com/thomaspoignant/go-feature-flag/commit/24d046fa900a6d6fcb3cf7b0aa4dec2c2380bb71))
+* Bump vite in /examples/openfeature_react/react-app ([#6782](https://github.com/thomaspoignant/go-feature-flag/issues/6782)) ([f6773cb](https://github.com/thomaspoignant/go-feature-flag/commit/f6773cbbf68046cd9a443d4d10c514634a6e08d9))
+* Bump webpack in /examples/openfeature_web/webapp ([#6775](https://github.com/thomaspoignant/go-feature-flag/issues/6775)) ([2f6b223](https://github.com/thomaspoignant/go-feature-flag/commit/2f6b223d4ba9239724f29ed2dfdb174f78476871))
+
 ## [1.60.0](https://github.com/thomaspoignant/go-feature-flag/compare/v1.59.1...v1.60.0) (2026-12-22)
 
 
