@@ -110,3 +110,45 @@ func TestNewEvaluationContextBuilderWithoutTargetingKey(t *testing.T) {
 	assert.Equal(t, "admin", ctx.GetCustom()["role"], "Should have custom attributes")
 	assert.True(t, ctx.IsAnonymous(), "Should be anonymous when set")
 }
+
+func TestEvaluationContextBuilderReuseDoesNotChangeBuiltContext(t *testing.T) {
+	tests := []struct {
+		name          string
+		reuse         func(b EvaluationContextBuilder)
+		wantCustom    map[string]any
+		wantAnonymous bool
+	}{
+		{
+			name: "changing a custom attribute after Build",
+			reuse: func(b EvaluationContextBuilder) {
+				b.AddCustom("plan", "pro")
+			},
+			wantCustom: map[string]any{"plan": "free"},
+		},
+		{
+			name: "adding a custom attribute after Build",
+			reuse: func(b EvaluationContextBuilder) {
+				b.AddCustom("region", "eu")
+			},
+			wantCustom: map[string]any{"plan": "free"},
+		},
+		{
+			name: "changing anonymous after Build",
+			reuse: func(b EvaluationContextBuilder) {
+				b.Anonymous(true)
+			},
+			wantCustom: map[string]any{"plan": "free"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := NewEvaluationContextBuilder("random-targetingKey").AddCustom("plan", "free")
+			ctx := builder.Build()
+
+			tt.reuse(builder)
+
+			assert.Equal(t, tt.wantCustom, ctx.GetCustom())
+			assert.Equal(t, tt.wantAnonymous, ctx.IsAnonymous())
+		})
+	}
+}
