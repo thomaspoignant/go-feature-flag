@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.6](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.5...modules/core/v0.8.6) (2026-12-25)
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6757](https://github.com/thomaspoignant/go-feature-flag/issues/6757)) ([ac23bff](https://github.com/thomaspoignant/go-feature-flag/commit/ac23bff8b0649534c7ecdcc4f770d96f1e621b53))
+* **dependencies:** Bump github.com/diegoholiveira/jsonlogic/v3 ([#6766](https://github.com/thomaspoignant/go-feature-flag/issues/6766)) ([c981fcb](https://github.com/thomaspoignant/go-feature-flag/commit/c981fcb086d80e01a238ac4f8d2dfed9f1b1ecd4))
+
 ## [0.8.5](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.4...modules/core/v0.8.5) (2026-12-21)
 
 
