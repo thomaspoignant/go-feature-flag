@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.3](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.2...cmd/wasm/v0.3.3) (2026-12-25)
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+* **dependency:** Bump module modules/core 0.8.5 ([#6744](https://github.com/thomaspoignant/go-feature-flag/issues/6744)) ([a6a06cc](https://github.com/thomaspoignant/go-feature-flag/commit/a6a06cc2704a83a9c24a50ccbf34e19ff9a79d3d))
+
 ## [0.3.2](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.1...cmd/wasm/v0.3.2) (2026-12-13)
 
 
