@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.5.0...openfeature/providers/python-provider/v1.5.1) (2026-12-25)
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+
 ## [1.5.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.4.0...openfeature/providers/python-provider/v1.5.0) (2026-12-13)
 
 
