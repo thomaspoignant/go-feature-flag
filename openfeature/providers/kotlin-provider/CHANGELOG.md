@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.1](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/kotlin-provider/v1.0.0...openfeature/providers/kotlin-provider/v1.0.1) (2026-12-25)
+
+
+### 🐛 Bug Fixes
+
+* **deps:** bump github.com/apache/thrift to v0.25.0 ([#6629](https://github.com/thomaspoignant/go-feature-flag/issues/6629)) ([f47b69f](https://github.com/thomaspoignant/go-feature-flag/commit/f47b69fe736cf967a41d38460f9cbdcc04d81ae9))
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+
 ## [1.0.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/kotlin-provider/v1.0.0...openfeature/providers/kotlin-provider/v1.0.0) (2026-02-05)
 
 
