@@ -43,7 +43,7 @@
     "onchange": "^7.1.0",
     "postcss-cli": "^12.0.0",
     "postcss-scss": "^4.0.9",
-    "posthtml": "^0.16.7",
+    "posthtml": "^0.17.0",
     "posthtml-modules": "^0.9.1",
     "sass": "^1.109.0",
     "stylelint": "^18.2.0",
