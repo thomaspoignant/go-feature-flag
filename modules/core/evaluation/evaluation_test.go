@@ -280,3 +280,74 @@ func Test_evaluate_nilFlagInstance(t *testing.T) {
 		})
 	}
 }
+
+// Evaluate is deprecated, but the OpenFeature Go provider still calls it: it must forward all its arguments.
+func Test_Evaluate_withoutParents(t *testing.T) {
+	newFlag := func(dependsOn *[]flag.FlagDependency) *flag.InternalFlag {
+		return &flag.InternalFlag{
+			Variations: &map[string]*any{
+				"matched": testconvert.Interface(float64(3)),
+				"default": testconvert.Interface("not an int"),
+			},
+			Rules: &[]flag.Rule{{
+				Query:           testconvert.String(`key eq "user-1" and env eq "prod"`),
+				VariationResult: testconvert.String("matched"),
+			}},
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("default")},
+			DependsOn:   dependsOn,
+		}
+	}
+	tests := []struct {
+		name          string
+		flag          flag.Flag
+		userKey       string
+		wantValue     int
+		wantVariation string
+		wantReason    string
+		wantErr       string
+	}{
+		{
+			name:          "should use both contexts and convert the value to the expected type",
+			flag:          newFlag(nil),
+			userKey:       "user-1",
+			wantValue:     3,
+			wantVariation: "matched",
+			wantReason:    flag.ReasonTargetingMatch,
+		},
+		{
+			name:          "should return the SDK default value and name the flag on a type mismatch",
+			flag:          newFlag(nil),
+			userKey:       "user-2",
+			wantValue:     42,
+			wantVariation: flag.VariationSDKDefault,
+			wantReason:    flag.ReasonError,
+			wantErr:       "wrong variation used for flag my-flag",
+		},
+		{
+			name:          "should disable a flag with a parent, because no parent is available",
+			flag:          newFlag(&[]flag.FlagDependency{{Name: "parent", Variation: "on"}}),
+			userKey:       "user-1",
+			wantValue:     42,
+			wantVariation: flag.VariationSDKDefault,
+			wantReason:    flag.ReasonDisabled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flagCtx := flag.Context{
+				EvaluationContextEnrichment: map[string]any{"env": "prod"},
+				DefaultSdkValue:             42,
+			}
+			got, err := evaluation.Evaluate(
+				tt.flag, "my-flag", ffcontext.NewEvaluationContext(tt.userKey), flagCtx, "int", 42)
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantValue, got.Value)
+			assert.Equal(t, tt.wantVariation, got.VariationType)
+			assert.Equal(t, tt.wantReason, got.Reason)
+		})
+	}
+}
