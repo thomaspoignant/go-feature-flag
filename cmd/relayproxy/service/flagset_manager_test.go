@@ -124,6 +124,66 @@ func TestNewFlagsetManager(t *testing.T) {
 	}
 }
 
+func TestNewFlagsetManager_DeprecatedNotifierKey(t *testing.T) {
+	tests := []struct {
+		name   string
+		config func(common config.CommonFlagSet) *config.Config
+	}{
+		{
+			name: "default mode",
+			config: func(common config.CommonFlagSet) *config.Config {
+				return &config.Config{CommonFlagSet: common}
+			},
+		},
+		{
+			name: "flagsets mode",
+			config: func(common config.CommonFlagSet) *config.Config {
+				return &config.Config{FlagSets: []config.FlagSet{
+					{Name: "flagset-1", APIKeys: []string{"flagset-1-key"}, CommonFlagSet: common},
+				}}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var webhookCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				webhookCalls.Add(1)
+			}))
+			defer srv.Close()
+
+			manager, err := service.NewFlagsetManager(tt.config(config.CommonFlagSet{
+				Retriever: &retrieverconf.RetrieverConf{
+					Kind: "file", Path: "../testdata/goff/configuration_flags.yaml",
+				},
+				FixNotifiers: []config.NotifierConf{ //nolint:staticcheck // test the deprecated notifier field
+					{Kind: config.WebhookNotifier, EndpointURL: srv.URL},
+				},
+			}), zap.NewNop(), nil, nil, nil)
+			require.NoError(t, err)
+			defer manager.Close()
+
+			assert.Eventually(t, func() bool { return webhookCalls.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestNewFlagsetManager_DefaultModeWarnsAboutDeprecatedEnvironment(t *testing.T) {
+	obs, logs := observer.New(zap.WarnLevel)
+	manager, err := service.NewFlagsetManager(&config.Config{
+		CommonFlagSet: config.CommonFlagSet{
+			Retriever: &retrieverconf.RetrieverConf{
+				Kind: "file", Path: "../testdata/goff/configuration_flags.yaml",
+			},
+			Environment: "production", //nolint:staticcheck // test the deprecated environment field
+		},
+	}, zap.New(obs), nil, nil, nil)
+	require.NoError(t, err)
+	defer manager.Close()
+
+	assert.Equal(t, 1, logs.FilterMessageSnippet("the option `environment` is deprecated").Len())
+}
+
 // fakeSSEService records the flagset name of every broadcast.
 type fakeSSEService struct {
 	stream.SSEService
