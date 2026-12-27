@@ -170,7 +170,15 @@ func Test_evaluate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := evaluation.Evaluate(tt.args.flag, tt.args.flagKey, tt.args.evaluationCtx, tt.args.flagCtx, tt.args.expectedType, tt.args.sdkDefaultValue)
+			query := evaluation.EvaluateQuery[any]{
+				FlagInstance:    tt.args.flag,
+				FlagName:        tt.args.flagKey,
+				EvaluationCtx:   tt.args.evaluationCtx,
+				FlagCtx:         tt.args.flagCtx,
+				ExpectedType:    tt.args.expectedType,
+				SdkDefaultValue: tt.args.sdkDefaultValue,
+			}
+			got, err := evaluation.EvaluateWithParents(query, nil)
 			tt.errAssertion(t, err)
 			if err == nil {
 				assert.Equal(t, tt.args.evaluationCtx, got.EvaluationContextUsed)
@@ -191,7 +199,15 @@ func Test_evaluate_typeMisMatch(t *testing.T) {
 			VariationResult: testconvert.String("on"),
 		},
 	}
-	got, err := evaluation.Evaluate[int](f, "my-flag", ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"), flag.Context{}, "int", 42)
+	query := evaluation.EvaluateQuery[int]{
+		FlagInstance:    f,
+		FlagName:        "my-flag",
+		EvaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+		FlagCtx:         flag.Context{},
+		ExpectedType:    "int",
+		SdkDefaultValue: 42,
+	}
+	got, err := evaluation.EvaluateWithParents(query, nil)
 	assert.Error(t, err)
 	want := model.VariationResult[int]{
 		VariationType: flag.VariationSDKDefault,
@@ -212,11 +228,55 @@ func Test_evaluate_typeMismatchReturnsACopyOfTheMetadata(t *testing.T) {
 		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
 		Metadata:    &map[string]any{"description": "a string flag"},
 	}
-	res, err := evaluation.Evaluate[bool](
-		f, "my-flag", ffcontext.NewEvaluationContext("user-1"), flag.Context{}, "bool", false)
+	query := evaluation.EvaluateQuery[bool]{
+		FlagInstance:    f,
+		FlagName:        "my-flag",
+		EvaluationCtx:   ffcontext.NewEvaluationContext("user-1"),
+		FlagCtx:         flag.Context{},
+		ExpectedType:    "bool",
+		SdkDefaultValue: false,
+	}
+	res, err := evaluation.EvaluateWithParents(query, nil)
 	assert.Error(t, err)
 	assert.Equal(t, flag.ErrorCodeTypeMismatch, res.ErrorCode)
 
 	res.Metadata["added_by_caller"] = true
 	assert.Equal(t, map[string]any{"description": "a string flag"}, f.GetMetadata())
+}
+
+func Test_evaluate_nilFlagInstance(t *testing.T) {
+	type wrappedFlag struct{ flag.Flag }
+
+	tests := []struct {
+		name string
+		flag flag.Flag
+	}{
+		{name: "nil flag instance", flag: nil},
+		{name: "typed nil InternalFlag", flag: (*flag.InternalFlag)(nil)},
+		{name: "typed nil custom flag", flag: (*wrappedFlag)(nil)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query := evaluation.EvaluateQuery[bool]{
+				FlagInstance:    tt.flag,
+				FlagName:        "my-flag",
+				EvaluationCtx:   ffcontext.NewEvaluationContext("user-1"),
+				FlagCtx:         flag.Context{},
+				ExpectedType:    "bool",
+				SdkDefaultValue: false,
+			}
+
+			got, err := evaluation.EvaluateWithParents(query, nil)
+			assert.EqualError(t, err, "impossible to evaluate the flag: flag instance is nil")
+			assert.Equal(t, model.VariationResult[bool]{
+				Value:         false,
+				VariationType: flag.VariationSDKDefault,
+				Reason:        flag.ReasonError,
+				ErrorCode:     flag.ErrorCodeGeneral,
+				ErrorDetails:  "impossible to evaluate the flag: flag instance is nil",
+				Failed:        true,
+			}, got)
+		})
+	}
 }

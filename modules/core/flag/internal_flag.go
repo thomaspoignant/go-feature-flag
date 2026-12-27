@@ -18,6 +18,8 @@ const (
 	PercentageMultiplier = float64(1000)
 )
 
+var _ Flag = &InternalFlag{}
+
 // InternalFlag is the internal representation of a flag when using go-feature-flag.
 // All the flags in your configuration files can have different format but will be
 // converted into an InternalFlag to be used in the library.
@@ -60,13 +62,20 @@ type InternalFlag struct {
 
 	// Metadata is a field containing information about your flag such as an issue tracker link, a description, etc ...
 	Metadata *map[string]any `json:"metadata,omitempty" yaml:"metadata,omitempty" toml:"metadata,omitempty"`
+
+	// DependsOn gates the flag on the state of other flags (its parents): the flag is disabled unless all of
+	// them are in the expected state.
+	DependsOn *[]FlagDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" toml:"dependsOn,omitempty" jsonschema:"-"` // nolint: lll
 }
 
-// Value is returning the Value associate to the flag
-func (f *InternalFlag) Value(
+// ValueWithParents is returning the Value associate to the flag with its parents.
+// The parents are evaluated in the order they are defined in the configuration file.
+// If a parent is not in the expected variation, the flag is not evaluated and the error is returned.
+func (f *InternalFlag) ValueWithParents(
 	flagName string,
 	evaluationCtx ffcontext.Context,
 	flagContext Context,
+	parentFlags ParentLookup,
 ) (any, ResolutionDetails) {
 	// if the evaluation context is nil, we create a new one with an empty key
 	// this is to avoid any nil pointer exception.
@@ -83,35 +92,32 @@ func (f *InternalFlag) Value(
 		evaluationCtx = enrichedCtx
 	}
 
+	// Check the flag dependencies, and return the value and details if the dependencies are not met.
+	checkParentDependencyResult := f.checkParentDependency(evaluationCtx, flagContext, parentFlags)
+	if !checkParentDependencyResult.met {
+		return checkParentDependencyResult.value, checkParentDependencyResult.details
+	}
+	cacheable := checkParentDependencyResult.cacheable
+
+	// starting here we know that all the parent flags are in the expected variation
 	evaluationDate := DateFromContextOrDefault(evaluationCtx, time.Now())
 	flag, err := f.applyScheduledRolloutSteps(evaluationDate)
 	if err != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:               VariationSDKDefault,
-			Reason:                ReasonError,
-			ErrorCode:             ErrorCodeGeneral,
-			ErrorMessage:          err.Error(),
-			EvaluationContextUsed: evaluationCtx,
-		}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorCodeGeneral, err.Error(), nil)
 	}
 
 	key, keyError := flag.GetBucketingKeyValue(evaluationCtx)
 	if keyError != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:               VariationSDKDefault,
-			Reason:                ReasonError,
-			ErrorCode:             ErrorCodeTargetingKeyMissing,
-			ErrorMessage:          keyError.Error(),
-			Metadata:              f.GetMetadata(),
-			EvaluationContextUsed: evaluationCtx,
-		}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorCodeTargetingKeyMissing, keyError.Error(), f.GetMetadata())
 	}
 
 	if flag.IsDisable() || flag.isExperimentationOver(evaluationDate) {
 		return flagContext.DefaultSdkValue, ResolutionDetails{
 			Variant:               VariationSDKDefault,
 			Reason:                ReasonDisabled,
-			Cacheable:             f.isCacheable(),
+			Cacheable:             f.isCacheable() && cacheable,
 			Metadata:              f.GetMetadata(),
 			EvaluationContextUsed: evaluationCtx,
 		}
@@ -119,15 +125,8 @@ func (f *InternalFlag) Value(
 
 	variationSelection, err := flag.selectVariation(flagName, key, evaluationCtx)
 	if err != nil {
-		return flagContext.DefaultSdkValue,
-			ResolutionDetails{
-				Variant:               VariationSDKDefault,
-				Reason:                ReasonError,
-				ErrorCode:             ErrorFlagConfiguration,
-				ErrorMessage:          err.Error(),
-				Metadata:              flag.GetMetadata(),
-				EvaluationContextUsed: evaluationCtx,
-			}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorFlagConfiguration, err.Error(), flag.GetMetadata())
 	}
 
 	value := flag.GetVariationValue(variationSelection.name)
@@ -140,10 +139,19 @@ func (f *InternalFlag) Value(
 		Reason:                variationSelection.reason,
 		RuleIndex:             variationSelection.ruleIndex,
 		RuleName:              variationSelection.ruleName,
-		Cacheable:             variationSelection.cacheable,
-		Metadata:              constructMetadata(flag.GetMetadata(), variationSelection.ruleName),
+		Cacheable:             variationSelection.cacheable && cacheable,
+		Metadata:              constructMetadataRule(flag.GetMetadata(), variationSelection.ruleName),
 		EvaluationContextUsed: evaluationCtx,
 	}
+}
+
+// Value is returning the Value associate to the flag
+func (f *InternalFlag) Value(
+	flagName string,
+	evaluationCtx ffcontext.Context,
+	flagContext Context,
+) (any, ResolutionDetails) {
+	return f.ValueWithParents(flagName, evaluationCtx, flagContext, nil)
 }
 
 // selectEvaluationReason is choosing which reason has been chosen for the evaluation.
@@ -315,7 +323,7 @@ func (f *InternalFlag) isExperimentationOver(evaluationDate time.Time) bool {
 			(f.Experimentation.End != nil && evaluationDate.After(*f.Experimentation.End)))
 }
 
-// IsValid is checking if the current flag is valid.
+// IsValid checks a single flag definition. Use IsValidWithParents when validating a flag configuration.
 func (f *InternalFlag) IsValid() error {
 	if len(f.GetVariations()) == 0 {
 		return fmt.Errorf("no variation available")
@@ -371,7 +379,7 @@ func (f *InternalFlag) IsValid() error {
 		}
 	}
 
-	return nil
+	return f.validateDependencies()
 }
 
 // GetVariations is the getter of the field Variations
@@ -537,4 +545,24 @@ func DateFromContextOrDefault(ctx ffcontext.Context, defaultDate time.Time) time
 		return defaultDate
 	}
 	return *ctx.ExtractGOFFProtectedFields().CurrentDateTime
+}
+
+// constructEvaluationError is returning the default value and a ResolutionDetails object with the error details.
+// The flag is not evaluated and the metadata is enriched to explain why the error occurred.
+// The flag is not cacheable because the error occurred.
+func constructEvaluationError(
+	defaultSdkValue any,
+	evaluationCtx ffcontext.Context,
+	errorCode ErrorCode,
+	errorMessage string,
+	metadata map[string]any) (any, ResolutionDetails) {
+	return defaultSdkValue, ResolutionDetails{
+		Variant:               VariationSDKDefault,
+		Reason:                ReasonError,
+		ErrorCode:             errorCode,
+		ErrorMessage:          errorMessage,
+		Metadata:              metadata,
+		EvaluationContextUsed: evaluationCtx,
+		Cacheable:             false,
+	}
 }

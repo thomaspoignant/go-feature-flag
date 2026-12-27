@@ -12,6 +12,15 @@ type Flag interface {
 		flagContext Context,
 	) (any, ResolutionDetails)
 
+	// ValueWithParents evaluates the flag with its direct parents.
+	// A nil lookup treats all parents as missing.
+	ValueWithParents(
+		flagName string,
+		evaluationContext ffcontext.Context,
+		flagContext Context,
+		parentFlags ParentLookup,
+	) (any, ResolutionDetails)
+
 	// GetVersion is the getter for the field Version
 	// Default: 0.0
 	GetVersion() string
@@ -29,4 +38,7 @@ type Flag interface {
 
 	// GetMetadata return the metadata associated to the flag
 	GetMetadata() map[string]any
+
+	// GetDependsOn returns a copy of the flag's direct dependencies.
+	GetDependsOn() []FlagDependency
 }

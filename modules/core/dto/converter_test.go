@@ -1,14 +1,40 @@
 package dto_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/dto"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 )
+
+func TestDependsOnRoundTrip(t *testing.T) {
+	const input = `{"dependsOn":[{"flag":"rollout","variation":"on"},{"flag":"access","variation":"beta"}]}`
+	var config dto.DTO
+	require.NoError(t, json.Unmarshal([]byte(input), &config))
+
+	internal := config.Convert()
+	assert.Equal(t, &[]flag.FlagDependency{
+		{Name: "rollout", Variation: "on"},
+		{Name: "access", Variation: "beta"},
+	}, internal.DependsOn)
+
+	data, err := json.Marshal(dto.ConvertInternalFlagToDto(internal))
+	require.NoError(t, err)
+	assert.JSONEq(t, input, string(data))
+}
+
+func TestParents_Lookup(t *testing.T) {
+	parent := dto.DTO{DependsOn: &[]flag.FlagDependency{{Name: "root", Variation: "on"}}}
+	parents := dto.ParentsDto{"parent": parent}
+	converted := parent.Convert()
+	assert.Equal(t, &converted, parents.Lookup("parent"))
+	assert.Nil(t, parents.Lookup("missing"))
+}
 
 func TestConvertV1DtoToInternalFlag(t *testing.T) {
 	tests := []struct {
