@@ -19,7 +19,7 @@ func constructMetadataRule(
 // constructMetadata is the internal generic func used to enhance a map adding the thingsToAdd map.
 // flagMetadata is modified: it must be a map owned by the caller, such as the copy returned by GetMetadata.
 func constructMetadata(
-	flagMetadata map[string]any, thingsToAdd map[string]any) map[string]any {
+	flagMetadata, thingsToAdd map[string]any) map[string]any {
 	if flagMetadata == nil {
 		flagMetadata = make(map[string]any, len(thingsToAdd))
 	}
