@@ -1,6 +1,6 @@
 module github.com/thomaspoignant/go-feature-flag
 
-go 1.27.0
+go 1.27.5
 
 require (
 	cloud.google.com/go/bigquery v1.87.0
