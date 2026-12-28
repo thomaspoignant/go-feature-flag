@@ -293,3 +293,17 @@ func TestConvertInternalFlagToDto(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertDependsOn(t *testing.T) {
+	deps := []flag.FlagDependency{
+		{Flag: "parent", Variation: strp("enabled")},
+		{Flag: "other", NotVariation: strp("disabled")},
+	}
+	internal := dto.ConvertDtoToInternalFlag(dto.DTO{DependsOn: &deps})
+	assert.Equal(t, &deps, internal.DependsOn)
+
+	back := dto.ConvertInternalFlagToDto(internal)
+	assert.Equal(t, &deps, back.DependsOn)
+}
+
+func strp(s string) *string { return &s }
