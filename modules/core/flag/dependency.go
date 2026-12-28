@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 )
+
+var _ ffcontext.Context = (*parentEvaluationContext)(nil)
 
 // FlagDependency is a struct that represents a dependency between two flags.
 type FlagDependency struct {
@@ -94,12 +97,34 @@ func (f *InternalFlag) IsValidWithParents(parents ParentLookup) error {
 	return nil
 }
 
+// parentEvaluationContext supplies the child's evaluation time to Flag.Value
+// without adding a timestamp to targeting attributes or exported events.
+type parentEvaluationContext struct {
+	// Context is the evaluation context for the parent flag.
+	ffcontext.Context
+
+	// date is the evaluation date for the parent flag.
+	// It is used to ensure that the parent flag is evaluated at the same time as the child flag.
+	// This is important to avoid race conditions when the parent flag is evaluated at a different time
+	// than the child flag.
+	date time.Time
+}
+
+func (c *parentEvaluationContext) ExtractGOFFProtectedFields() ffcontext.GoffContextSpecifics {
+	fields := c.Context.ExtractGOFFProtectedFields()
+	date := c.date
+	fields.CurrentDateTime = &date
+	return fields
+}
+
 // checkParentDependency stops at the first unmet dependency and records its cause.
 func (f *InternalFlag) checkParentDependency(
 	evaluationCtx ffcontext.Context,
 	flagContext Context,
 	parentFlags ParentLookup,
+	evaluationDate time.Time,
 ) ParentDependencyCheckResult {
+	parentCtx := &parentEvaluationContext{Context: evaluationCtx, date: evaluationDate}
 	for _, dependsOn := range f.dependencies() {
 		var parent Flag
 		if parentFlags != nil {
@@ -112,7 +137,7 @@ func (f *InternalFlag) checkParentDependency(
 		}
 
 		// we are calling Value and not ValueWithParents to guarantee only 1 parent level evaluation
-		_, parentDetails := parent.Value(dependsOn.Name, evaluationCtx, flagContext)
+		_, parentDetails := parent.Value(dependsOn.Name, parentCtx, flagContext)
 		if parentDetails.Reason == ReasonDisabled {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentDisabled, dependsOn.Name)

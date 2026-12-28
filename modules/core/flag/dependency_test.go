@@ -2,6 +2,7 @@ package flag_test
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -227,6 +228,101 @@ type parentLookupFunc func(string) flag.Flag
 
 func (lookup parentLookupFunc) Lookup(name string) flag.Flag {
 	return lookup(name)
+}
+
+type recordingParent struct {
+	flag.Flag
+	evaluatedAt *time.Time
+}
+
+func (p *recordingParent) Value(name string, ctx ffcontext.Context, options flag.Context) (any, flag.ResolutionDetails) {
+	p.evaluatedAt = ctx.ExtractGOFFProtectedFields().CurrentDateTime
+	return p.Flag.Value(name, ctx, options)
+}
+
+func TestInternalFlag_ParentsShareEvaluationTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		switchAt := start.Add(time.Second)
+		scheduled := func(before, after string) *flag.InternalFlag {
+			f := newDependencyTestFlag(before)
+			f.Scheduled = &[]flag.ScheduledStep{{
+				Date:         &switchAt,
+				InternalFlag: flag.InternalFlag{DefaultRule: &flag.Rule{VariationResult: &after}},
+			}}
+			return f
+		}
+		// The two parents are never on at the same time.
+		first := scheduled("on", "off")
+		second := &recordingParent{Flag: scheduled("off", "on")}
+		child := newDependencyTestFlag("on")
+		child.DependsOn = &[]flag.FlagDependency{
+			{Name: "first", Variation: "on"},
+			{Name: "second", Variation: "on"},
+		}
+		lookup := parentLookupFunc(func(name string) flag.Flag {
+			if name == "first" {
+				return first
+			}
+			time.Sleep(2 * time.Second) // Advance the virtual clock past the switch.
+			return second
+		})
+		ctx := ffcontext.NewEvaluationContext("user")
+		options := flag.Context{
+			DefaultSdkValue:             false,
+			EvaluationContextEnrichment: map[string]any{"env": "production"},
+		}
+
+		value, details := child.ValueWithParents("child", ctx, options, lookup)
+		assert.Equal(t, false, value)
+		assert.Equal(t, flag.ReasonDisabled, details.Reason)
+		assert.Equal(t, "second", details.Metadata["unmetDependsOnFlagName"])
+		assert.Equal(t, &start, second.evaluatedAt)
+		assert.Equal(t, map[string]any{"env": "production"}, details.EvaluationContextUsed.GetCustom())
+		assert.Nil(t, details.EvaluationContextUsed.ExtractGOFFProtectedFields().CurrentDateTime)
+		assert.Empty(t, ctx.GetCustom())
+
+		// A new evaluation must see the new time, even with the same inputs.
+		_, details = child.ValueWithParents("child", ctx, options, lookup)
+		assert.Equal(t, "first", details.Metadata["unmetDependsOnFlagName"])
+	})
+}
+
+func TestInternalFlag_ChildUsesTimeBeforeParentLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		switchAt := start.Add(time.Second)
+		end := switchAt.Add(time.Second)
+		parent := &recordingParent{Flag: newDependencyTestFlag("on")}
+		lookup := parentLookupFunc(func(string) flag.Flag {
+			time.Sleep(3 * time.Second)
+			return parent
+		})
+		child := newDependencyTestFlag("off")
+		child.DependsOn = &[]flag.FlagDependency{{Name: "parent", Variation: "on"}}
+		child.Experimentation = &flag.ExperimentationRollout{End: &end}
+		child.DefaultRule = &flag.Rule{ProgressiveRollout: &flag.ProgressiveRollout{
+			Initial: &flag.ProgressiveRolloutStep{
+				Date: &switchAt, Variation: testconvert.String("on"), Percentage: testconvert.Float64(0),
+			},
+			End: &flag.ProgressiveRolloutStep{
+				Date: &end, Variation: testconvert.String("off"), Percentage: testconvert.Float64(100),
+			},
+		}}
+		ctx := ffcontext.NewEvaluationContext("user")
+		options := flag.Context{DefaultSdkValue: false}
+
+		value, details := child.ValueWithParents("child", ctx, options, lookup)
+		assert.Equal(t, true, value)
+		assert.Equal(t, "on", details.Variant)
+		assert.Equal(t, ctx, details.EvaluationContextUsed)
+
+		// Replaying with an explicit time must still use that time after the window ends.
+		ctx.AddCustomAttribute("gofeatureflag", ffcontext.GoffContextSpecifics{CurrentDateTime: &start})
+		_, details = child.ValueWithParents("child", ctx, options, lookup)
+		assert.Equal(t, "on", details.Variant)
+		assert.Equal(t, &start, parent.evaluatedAt)
+	})
 }
 
 func TestInternalFlag_LooksUpParentsOnDemand(t *testing.T) {
