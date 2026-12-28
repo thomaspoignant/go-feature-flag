@@ -16,18 +16,19 @@ import (
 const errorWrongVariation = "wrong variation used for flag %v"
 
 // EvaluateQuery holds what EvaluateWithParents needs to evaluate a flag.
+// FlagCtx.DefaultSdkValue must be nil or assignable to T.
 type EvaluateQuery[T model.JSONType] struct {
-	FlagInstance    flag.Flag
-	FlagName        string
-	EvaluationCtx   ffcontext.Context
-	FlagCtx         flag.Context
-	ExpectedType    string
-	SdkDefaultValue T
+	FlagInstance  flag.Flag
+	FlagName      string
+	EvaluationCtx ffcontext.Context
+	FlagCtx       flag.Context
+	ExpectedType  string
 }
 
-// Deprecated: Use EvaluateWithParents instead. If you don't need to evaluate with parents, set parents to nil.
-// Evaluate evaluates a flag with the given key, evaluation context, flag context, expected type and SDK default value.
-// It returns the variation result and an error if the evaluation fails.
+// Evaluate evaluates a flag without parents. It uses the enrichment from flagCtx
+// and the typed sdkDefaultValue for every fallback, even when flagCtx.DefaultSdkValue differs.
+//
+// Deprecated: Use EvaluateWithParents with nil parents for flags without dependencies.
 func Evaluate[T model.JSONType](
 	f flag.Flag,
 	flagKey string,
@@ -35,13 +36,13 @@ func Evaluate[T model.JSONType](
 	flagCtx flag.Context,
 	expectedType string,
 	sdkDefaultValue T) (model.VariationResult[T], error) {
+	flagCtx.DefaultSdkValue = sdkDefaultValue
 	return EvaluateWithParents(EvaluateQuery[T]{
-		FlagInstance:    f,
-		FlagName:        flagKey,
-		EvaluationCtx:   evaluationCtx,
-		FlagCtx:         flagCtx,
-		ExpectedType:    expectedType,
-		SdkDefaultValue: sdkDefaultValue,
+		FlagInstance:  f,
+		FlagName:      flagKey,
+		EvaluationCtx: evaluationCtx,
+		FlagCtx:       flagCtx,
+		ExpectedType:  expectedType,
 	}, nil)
 }
 
@@ -49,15 +50,27 @@ func Evaluate[T model.JSONType](
 // Pass nil when no parents are available.
 func EvaluateWithParents[T model.JSONType](
 	q EvaluateQuery[T], parentFlags flag.ParentLookup) (model.VariationResult[T], error) {
+	sdkDefaultValue, ok := q.FlagCtx.DefaultSdkValue.(T)
 	if isNilFlag(q.FlagInstance) {
 		return model.VariationResult[T]{
-			Value:         q.SdkDefaultValue,
+			Value:         sdkDefaultValue,
 			VariationType: flag.VariationSDKDefault,
 			Reason:        flag.ReasonError,
 			ErrorCode:     flag.ErrorCodeGeneral,
 			ErrorDetails:  "impossible to evaluate the flag: flag instance is nil",
 			Failed:        true,
 		}, errors.New("impossible to evaluate the flag: flag instance is nil")
+	}
+	if !ok && q.FlagCtx.DefaultSdkValue != nil {
+		err := fmt.Errorf("invalid SDK default for flag %q: got %T, want %T",
+			q.FlagName, q.FlagCtx.DefaultSdkValue, sdkDefaultValue)
+		return model.VariationResult[T]{
+			VariationType: flag.VariationSDKDefault,
+			Reason:        flag.ReasonError,
+			ErrorCode:     flag.ErrorCodeTypeMismatch,
+			ErrorDetails:  err.Error(),
+			Failed:        true,
+		}, err
 	}
 	flagValue, resolutionDetails := q.FlagInstance.ValueWithParents(q.FlagName, q.EvaluationCtx, q.FlagCtx, parentFlags)
 	var convertedValue any
@@ -80,7 +93,7 @@ func EvaluateWithParents[T model.JSONType](
 	default:
 		if val != nil {
 			return model.VariationResult[T]{
-				Value:         q.SdkDefaultValue,
+				Value:         sdkDefaultValue,
 				VariationType: flag.VariationSDKDefault,
 				Reason:        flag.ReasonError,
 				ErrorCode:     flag.ErrorCodeTypeMismatch,

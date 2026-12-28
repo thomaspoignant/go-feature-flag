@@ -13,12 +13,11 @@ import (
 
 func Test_evaluate(t *testing.T) {
 	type args struct {
-		flag            flag.Flag
-		flagKey         string
-		evaluationCtx   ffcontext.Context
-		flagCtx         flag.Context
-		expectedType    string
-		sdkDefaultValue any
+		flag          flag.Flag
+		flagKey       string
+		evaluationCtx ffcontext.Context
+		flagCtx       flag.Context
+		expectedType  string
 	}
 	tests := []struct {
 		name         string
@@ -38,11 +37,10 @@ func Test_evaluate(t *testing.T) {
 						VariationResult: testconvert.String("on"),
 					},
 				},
-				flagKey:         "my-flag",
-				evaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-				flagCtx:         flag.Context{},
-				expectedType:    "bool",
-				sdkDefaultValue: false,
+				flagKey:       "my-flag",
+				evaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+				flagCtx:       flag.Context{DefaultSdkValue: false},
+				expectedType:  "bool",
 			},
 			want: model.VariationResult[any]{
 				TrackEvents:   true,
@@ -66,11 +64,10 @@ func Test_evaluate(t *testing.T) {
 						VariationResult: testconvert.String("on"),
 					},
 				},
-				flagKey:         "my-flag",
-				evaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-				flagCtx:         flag.Context{},
-				expectedType:    "bool",
-				sdkDefaultValue: false,
+				flagKey:       "my-flag",
+				evaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+				flagCtx:       flag.Context{DefaultSdkValue: false},
+				expectedType:  "bool",
 			},
 			want: model.VariationResult[any]{
 				VariationType: "on",
@@ -94,11 +91,10 @@ func Test_evaluate(t *testing.T) {
 						VariationResult: testconvert.String("on"),
 					},
 				},
-				flagKey:         "my-flag",
-				evaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-				flagCtx:         flag.Context{},
-				expectedType:    "int",
-				sdkDefaultValue: 0,
+				flagKey:       "my-flag",
+				evaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+				flagCtx:       flag.Context{DefaultSdkValue: 0},
+				expectedType:  "int",
 			},
 			want: model.VariationResult[any]{
 				VariationType: "on",
@@ -122,11 +118,10 @@ func Test_evaluate(t *testing.T) {
 						VariationResult: testconvert.String("on"),
 					},
 				},
-				flagKey:         "my-flag",
-				evaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-				flagCtx:         flag.Context{},
-				expectedType:    "int",
-				sdkDefaultValue: 0,
+				flagKey:       "my-flag",
+				evaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+				flagCtx:       flag.Context{DefaultSdkValue: 0},
+				expectedType:  "int",
 			},
 			want: model.VariationResult[any]{
 				VariationType: "on",
@@ -150,11 +145,10 @@ func Test_evaluate(t *testing.T) {
 						VariationResult: testconvert.String("on"),
 					},
 				},
-				flagKey:         "my-flag",
-				evaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-				flagCtx:         flag.Context{},
-				expectedType:    "float",
-				sdkDefaultValue: 0,
+				flagKey:       "my-flag",
+				evaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+				flagCtx:       flag.Context{DefaultSdkValue: 0},
+				expectedType:  "float",
 			},
 			want: model.VariationResult[any]{
 				VariationType: "on",
@@ -171,12 +165,11 @@ func Test_evaluate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			query := evaluation.EvaluateQuery[any]{
-				FlagInstance:    tt.args.flag,
-				FlagName:        tt.args.flagKey,
-				EvaluationCtx:   tt.args.evaluationCtx,
-				FlagCtx:         tt.args.flagCtx,
-				ExpectedType:    tt.args.expectedType,
-				SdkDefaultValue: tt.args.sdkDefaultValue,
+				FlagInstance:  tt.args.flag,
+				FlagName:      tt.args.flagKey,
+				EvaluationCtx: tt.args.evaluationCtx,
+				FlagCtx:       tt.args.flagCtx,
+				ExpectedType:  tt.args.expectedType,
 			}
 			got, err := evaluation.EvaluateWithParents(query, nil)
 			tt.errAssertion(t, err)
@@ -200,12 +193,11 @@ func Test_evaluate_typeMisMatch(t *testing.T) {
 		},
 	}
 	query := evaluation.EvaluateQuery[int]{
-		FlagInstance:    f,
-		FlagName:        "my-flag",
-		EvaluationCtx:   ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
-		FlagCtx:         flag.Context{},
-		ExpectedType:    "int",
-		SdkDefaultValue: 42,
+		FlagInstance:  f,
+		FlagName:      "my-flag",
+		EvaluationCtx: ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7"),
+		FlagCtx:       flag.Context{DefaultSdkValue: 42},
+		ExpectedType:  "int",
 	}
 	got, err := evaluation.EvaluateWithParents(query, nil)
 	assert.Error(t, err)
@@ -229,12 +221,11 @@ func Test_evaluate_typeMismatchReturnsACopyOfTheMetadata(t *testing.T) {
 		Metadata:    &map[string]any{"description": "a string flag"},
 	}
 	query := evaluation.EvaluateQuery[bool]{
-		FlagInstance:    f,
-		FlagName:        "my-flag",
-		EvaluationCtx:   ffcontext.NewEvaluationContext("user-1"),
-		FlagCtx:         flag.Context{},
-		ExpectedType:    "bool",
-		SdkDefaultValue: false,
+		FlagInstance:  f,
+		FlagName:      "my-flag",
+		EvaluationCtx: ffcontext.NewEvaluationContext("user-1"),
+		FlagCtx:       flag.Context{DefaultSdkValue: false},
+		ExpectedType:  "bool",
 	}
 	res, err := evaluation.EvaluateWithParents(query, nil)
 	assert.Error(t, err)
@@ -259,18 +250,17 @@ func Test_evaluate_nilFlagInstance(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			query := evaluation.EvaluateQuery[bool]{
-				FlagInstance:    tt.flag,
-				FlagName:        "my-flag",
-				EvaluationCtx:   ffcontext.NewEvaluationContext("user-1"),
-				FlagCtx:         flag.Context{},
-				ExpectedType:    "bool",
-				SdkDefaultValue: false,
+				FlagInstance:  tt.flag,
+				FlagName:      "my-flag",
+				EvaluationCtx: ffcontext.NewEvaluationContext("user-1"),
+				FlagCtx:       flag.Context{DefaultSdkValue: true},
+				ExpectedType:  "bool",
 			}
 
 			got, err := evaluation.EvaluateWithParents(query, nil)
 			assert.EqualError(t, err, "impossible to evaluate the flag: flag instance is nil")
 			assert.Equal(t, model.VariationResult[bool]{
-				Value:         false,
+				Value:         true,
 				VariationType: flag.VariationSDKDefault,
 				Reason:        flag.ReasonError,
 				ErrorCode:     flag.ErrorCodeGeneral,
@@ -281,7 +271,140 @@ func Test_evaluate_nilFlagInstance(t *testing.T) {
 	}
 }
 
-// Evaluate is deprecated, but the OpenFeature Go provider still calls it: it must forward all its arguments.
+func Test_EvaluateWithParents(t *testing.T) {
+	newFlag := func(servedVariation string) *flag.InternalFlag {
+		return &flag.InternalFlag{
+			Variations: &map[string]*any{
+				"on":  testconvert.Interface("on value"),
+				"off": testconvert.Interface("off value"),
+			},
+			DefaultRule: &flag.Rule{VariationResult: &servedVariation},
+		}
+	}
+	tests := []struct {
+		name            string
+		parentVariation string
+		wantValue       string
+		wantVariation   string
+		wantReason      string
+		wantMetadata    map[string]any
+	}{
+		{
+			name:            "should evaluate the flag if the parent serves the expected variation",
+			parentVariation: "on",
+			wantValue:       "on value",
+			wantVariation:   "on",
+			wantReason:      flag.ReasonStatic,
+		},
+		{
+			name:            "should return the SDK default value if the parent serves another variation",
+			parentVariation: "off",
+			wantValue:       "sdk default",
+			wantVariation:   flag.VariationSDKDefault,
+			wantReason:      flag.ReasonDisabled,
+			wantMetadata: map[string]any{
+				"unmetDependsOnFlagName": "parent",
+				"unmetDependsOnReason":   flag.DependencyReasonVariationNotMet,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			child := newFlag("on")
+			child.DependsOn = &[]flag.FlagDependency{{Name: "parent", Variation: "on"}}
+			query := evaluation.EvaluateQuery[string]{
+				FlagInstance:  child,
+				FlagName:      "child",
+				EvaluationCtx: ffcontext.NewEvaluationContext("user-1"),
+				FlagCtx:       flag.Context{DefaultSdkValue: "sdk default"},
+				ExpectedType:  "string",
+			}
+			got, err := evaluation.EvaluateWithParents(
+				query, flag.Parents[*flag.InternalFlag]{"parent": newFlag(tt.parentVariation)})
+			assert.NoError(t, err)
+			assert.False(t, got.Failed)
+			assert.Equal(t, tt.wantValue, got.Value)
+			assert.Equal(t, tt.wantVariation, got.VariationType)
+			assert.Equal(t, tt.wantReason, got.Reason)
+			assert.Equal(t, tt.wantMetadata, got.Metadata)
+		})
+	}
+}
+
+func Test_EvaluateWithParents_sdkDefault(t *testing.T) {
+	mismatched := &flag.InternalFlag{
+		Variations: &map[string]*any{
+			"on":  testconvert.Interface(true),
+			"off": testconvert.Interface(false),
+		},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("off")},
+	}
+	tests := []struct {
+		name    string
+		parents flag.ParentLookup
+	}{
+		{name: "missing parent"},
+		{name: "mismatched parent", parents: flag.Parents[*flag.InternalFlag]{"parent": mismatched}},
+		{name: "disabled parent", parents: flag.Parents[*flag.InternalFlag]{
+			"parent": {Disable: testconvert.Bool(true)},
+		}},
+		{name: "errored parent", parents: flag.Parents[*flag.InternalFlag]{
+			"parent": {BucketingKey: testconvert.String("missing")},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertSDKDefault(t, tt.parents, "int", 42)
+			assertSDKDefault(t, tt.parents, "int", 0)
+			assertSDKDefault(t, tt.parents, "bool", true)
+			assertSDKDefault(t, tt.parents, "string", "on")
+			assertSDKDefault(t, tt.parents, "object", map[string]any{"enabled": true})
+			assertSDKDefault(t, tt.parents, "object", map[string]any(nil))
+			assertSDKDefault[any](t, tt.parents, "interface{}", nil)
+		})
+	}
+}
+
+func assertSDKDefault[T model.JSONType](t *testing.T, parents flag.ParentLookup, expectedType string, fallback T) {
+	t.Helper()
+	query := evaluation.EvaluateQuery[T]{
+		FlagInstance: &flag.InternalFlag{
+			DependsOn:   &[]flag.FlagDependency{{Name: "parent", Variation: "on"}},
+			Variations:  &map[string]*any{"active": testconvert.Interface(1)},
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("active")},
+		},
+		FlagName:      "child",
+		EvaluationCtx: ffcontext.NewEvaluationContext("user-1"),
+		FlagCtx:       flag.Context{DefaultSdkValue: fallback},
+		ExpectedType:  expectedType,
+	}
+	got, err := evaluation.EvaluateWithParents(query, parents)
+	assert.NoError(t, err)
+	assert.Equal(t, fallback, got.Value)
+	assert.Equal(t, flag.VariationSDKDefault, got.VariationType)
+	assert.Equal(t, flag.ReasonDisabled, got.Reason)
+	assert.False(t, got.Failed)
+	assert.Empty(t, got.ErrorCode)
+}
+
+func Test_EvaluateWithParents_wrongDefaultType(t *testing.T) {
+	query := evaluation.EvaluateQuery[int]{
+		FlagInstance: &flag.InternalFlag{
+			Variations:  &map[string]*any{"on": testconvert.Interface(1)},
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+		},
+		FlagName:     "child",
+		FlagCtx:      flag.Context{DefaultSdkValue: "wrong type"},
+		ExpectedType: "int",
+	}
+	got, err := evaluation.EvaluateWithParents(query, nil)
+	assert.ErrorContains(t, err, "SDK default")
+	assert.True(t, got.Failed)
+	assert.Equal(t, flag.ReasonError, got.Reason)
+	assert.Equal(t, flag.ErrorCodeTypeMismatch, got.ErrorCode)
+}
+
+// The OpenFeature Go provider still calls the deprecated Evaluate function.
 func Test_Evaluate_withoutParents(t *testing.T) {
 	newFlag := func(dependsOn *[]flag.FlagDependency) *flag.InternalFlag {
 		return &flag.InternalFlag{
@@ -336,7 +459,7 @@ func Test_Evaluate_withoutParents(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			flagCtx := flag.Context{
 				EvaluationContextEnrichment: map[string]any{"env": "prod"},
-				DefaultSdkValue:             42,
+				DefaultSdkValue:             -1, // The typed argument must take precedence.
 			}
 			got, err := evaluation.Evaluate(
 				tt.flag, "my-flag", ffcontext.NewEvaluationContext(tt.userKey), flagCtx, "int", 42)
