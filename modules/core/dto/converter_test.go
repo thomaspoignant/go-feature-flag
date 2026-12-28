@@ -12,28 +12,21 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 )
 
-func TestDependsOnRoundTrip(t *testing.T) {
-	const input = `{"dependsOn":[{"flag":"rollout","variation":"on"},{"flag":"access","variation":"beta"}]}`
-	var config dto.DTO
-	require.NoError(t, json.Unmarshal([]byte(input), &config))
+func TestParentsDto_Lookup(t *testing.T) {
+	const input = `{"dependsOn":[{"flag":"root","variation":"on"}]}`
+	var parent dto.DTO
+	require.NoError(t, json.Unmarshal([]byte(input), &parent))
+	parents := dto.ParentsDto{"parent": parent}
 
-	internal := config.Convert()
-	assert.Equal(t, &[]flag.FlagDependency{
-		{Name: "rollout", Variation: "on"},
-		{Name: "access", Variation: "beta"},
-	}, internal.DependsOn)
+	got, ok := parents.Lookup("parent").(*flag.InternalFlag)
+	require.True(t, ok)
+	require.NotNil(t, got)
+	assert.Equal(t, &[]flag.FlagDependency{{Name: "root", Variation: "on"}}, got.DependsOn)
+	assert.Nil(t, parents.Lookup("missing"))
 
-	data, err := json.Marshal(dto.ConvertInternalFlagToDto(internal))
+	data, err := json.Marshal(dto.ConvertInternalFlagToDto(*got))
 	require.NoError(t, err)
 	assert.JSONEq(t, input, string(data))
-}
-
-func TestParents_Lookup(t *testing.T) {
-	parent := dto.DTO{DependsOn: &[]flag.FlagDependency{{Name: "root", Variation: "on"}}}
-	parents := dto.ParentsDto{"parent": parent}
-	converted := parent.Convert()
-	assert.Equal(t, &converted, parents.Lookup("parent"))
-	assert.Nil(t, parents.Lookup("missing"))
 }
 
 func TestConvertV1DtoToInternalFlag(t *testing.T) {
@@ -45,6 +38,7 @@ func TestConvertV1DtoToInternalFlag(t *testing.T) {
 		{
 			name: "all fields set",
 			input: dto.DTO{
+				DependsOn:    &[]flag.FlagDependency{{Name: "rollout", Variation: "on"}, {Name: "access", Variation: "beta"}},
 				BucketingKey: testconvert.String("bucketKey"),
 				Variations: &map[string]*any{
 					"var1": testconvert.Interface("var1"),
@@ -103,6 +97,7 @@ func TestConvertV1DtoToInternalFlag(t *testing.T) {
 				Version:     testconvert.String("v1"),
 			},
 			expected: flag.InternalFlag{
+				DependsOn:    &[]flag.FlagDependency{{Name: "rollout", Variation: "on"}, {Name: "access", Variation: "beta"}},
 				BucketingKey: testconvert.String("bucketKey"),
 				Variations: &map[string]*any{
 					"var1": testconvert.Interface("var1"),
@@ -184,6 +179,7 @@ func TestConvertInternalFlagToDto(t *testing.T) {
 		{
 			name: "all fields set",
 			input: flag.InternalFlag{
+				DependsOn:    &[]flag.FlagDependency{{Name: "rollout", Variation: "on"}, {Name: "access", Variation: "beta"}},
 				BucketingKey: testconvert.String("bucketKey"),
 				Variations: &map[string]*any{
 					"var1": testconvert.Interface("var1"),
@@ -240,6 +236,7 @@ func TestConvertInternalFlagToDto(t *testing.T) {
 				Version:     testconvert.String("v1"),
 			},
 			expected: dto.DTO{
+				DependsOn:    &[]flag.FlagDependency{{Name: "rollout", Variation: "on"}, {Name: "access", Variation: "beta"}},
 				BucketingKey: testconvert.String("bucketKey"),
 				Variations: &map[string]*any{
 					"var1": testconvert.Interface("var1"),

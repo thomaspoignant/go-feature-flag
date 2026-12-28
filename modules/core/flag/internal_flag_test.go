@@ -17,7 +17,45 @@ func TestInternalFlag_Value(t *testing.T) {
 		flagName    string
 		user        ffcontext.Context
 		flagContext flag.Context
+		parents     flag.ParentLookup
 	}
+	type wrappedFlag struct{ flag.Flag }
+	withLookup := func(parents flag.ParentLookup) args {
+		return args{
+			flagName:    "child",
+			user:        ffcontext.NewEvaluationContext("user"),
+			flagContext: flag.Context{DefaultSdkValue: false},
+			parents:     parents,
+		}
+	}
+	withParents := func(rollout, access flag.Flag) args {
+		return withLookup(flag.Parents[flag.Flag]{"rollout": rollout, "access": access})
+	}
+	unmet := func(name string, reason flag.UnmetDependencyReason) flag.ResolutionDetails {
+		return flag.ResolutionDetails{
+			Variant:  flag.VariationSDKDefault,
+			Reason:   flag.ReasonDisabled,
+			Metadata: map[string]any{"unmetDependsOnFlagName": name, "unmetDependsOnReason": reason},
+		}
+	}
+	on, off := newDependencyTestFlag("on"), newDependencyTestFlag("off")
+	disabled := newDependencyTestFlag("on")
+	disabled.Disable = testconvert.Bool(true)
+	nested := newDependencyTestFlag("on")
+	nested.DependsOn = &[]flag.FlagDependency{{Name: "access", Variation: "on"}}
+	experiment := newDependencyTestFlag("on")
+	experiment.Experimentation = &flag.ExperimentationRollout{}
+	scheduled := newDependencyTestFlag("on")
+	scheduled.Scheduled = &[]flag.ScheduledStep{{Date: testconvert.Time(time.Now().Add(time.Hour))}}
+	child := *newDependencyTestFlag("on")
+	child.DependsOn = &[]flag.FlagDependency{{Name: "rollout", Variation: "on"}, {Name: "access", Variation: "on"}}
+	disabledChild := child
+	disabledChild.Disable = testconvert.Bool(true)
+	emptyDeps := *newDependencyTestFlag("on")
+	emptyDeps.DependsOn = &[]flag.FlagDependency{}
+	missing := unmet("rollout", flag.DependencyReasonParentNotFound)
+	matched := flag.ResolutionDetails{Variant: "on", Reason: flag.ReasonStatic, Cacheable: false}
+
 	tests := []struct {
 		name  string
 		flag  flag.InternalFlag
@@ -25,6 +63,153 @@ func TestInternalFlag_Value(t *testing.T) {
 		want  any
 		want1 flag.ResolutionDetails
 	}{
+		{
+			name:  "empty dependency list leaves a static flag cacheable",
+			flag:  emptyDeps,
+			args:  withLookup(nil),
+			want:  true,
+			want1: flag.ResolutionDetails{Variant: "on", Reason: flag.ReasonStatic, Cacheable: true},
+		},
+		{
+			name:  "matching static parents prevent caching",
+			flag:  child,
+			args:  withParents(on, on),
+			want:  true,
+			want1: matched,
+		},
+		{
+			name:  "matching experimental parent",
+			flag:  child,
+			args:  withParents(experiment, on),
+			want:  true,
+			want1: matched,
+		},
+		{
+			name:  "matching scheduled parent",
+			flag:  child,
+			args:  withParents(on, scheduled),
+			want:  true,
+			want1: matched,
+		},
+		{
+			name:  "disabled child with matching parents is not cacheable",
+			flag:  disabledChild,
+			args:  withParents(on, on),
+			want:  false,
+			want1: flag.ResolutionDetails{Variant: flag.VariationSDKDefault, Reason: flag.ReasonDisabled, Cacheable: false},
+		},
+		{
+			name:  "non-pointer parent is evaluated normally",
+			flag:  child,
+			args:  withParents(wrappedFlag{on}, on),
+			want:  true,
+			want1: matched,
+		},
+		{
+			name:  "no parent lookup",
+			flag:  child,
+			args:  withLookup(nil),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "nil parent map",
+			flag:  child,
+			args:  withLookup(flag.Parents[*flag.InternalFlag](nil)),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "missing parent",
+			flag:  child,
+			args:  withLookup(flag.Parents[flag.Flag]{}),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "missing value in a map of non-pointer flags",
+			flag:  child,
+			args:  withLookup(flag.Parents[wrappedFlag]{}),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "nil parent entry",
+			flag:  child,
+			args:  withParents(nil, on),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "typed nil parent entry",
+			flag:  child,
+			args:  withParents((*flag.InternalFlag)(nil), on),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "typed nil custom parent",
+			flag:  child,
+			args:  withParents((*wrappedFlag)(nil), on),
+			want:  false,
+			want1: missing,
+		},
+		{
+			name:  "second parent has the wrong variation",
+			flag:  child,
+			args:  withParents(on, off),
+			want:  false,
+			want1: unmet("access", flag.DependencyReasonVariationNotMet),
+		},
+		{
+			name:  "first failure in declaration order wins",
+			flag:  child,
+			args:  withParents(off, disabled),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonVariationNotMet),
+		},
+		{
+			name:  "parent is disabled",
+			flag:  child,
+			args:  withParents(disabled, on),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonParentDisabled),
+		},
+		{
+			name:  "parent is missing a default rule",
+			flag:  child,
+			args:  withParents(&flag.InternalFlag{}, on),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonParentErrored),
+		},
+		{
+			name:  "matching parent reports an error code without a reason",
+			flag:  child,
+			args:  withParents(parentWithError{Flag: on, errorCode: flag.ErrorFlagConfiguration}, on),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonParentErrored),
+		},
+		{
+			name:  "error code takes precedence over a disabled reason",
+			flag:  child,
+			args:  withParents(parentWithError{Flag: on, reason: flag.ReasonDisabled, errorCode: flag.ErrorCodeGeneral}, on),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonParentErrored),
+		},
+		{
+			name:  "matching parent reports an error reason without a code",
+			flag:  child,
+			args:  withParents(on, parentWithError{Flag: on, reason: flag.ReasonError}),
+			want:  false,
+			want1: unmet("access", flag.DependencyReasonParentErrored),
+		},
+		{
+			name:  "a parent cannot resolve its own dependency even when it is available",
+			flag:  child,
+			args:  withParents(nested, on),
+			want:  false,
+			want1: unmet("rollout", flag.DependencyReasonParentDisabled),
+		},
 		{
 			name: "Should use default value if no targeting",
 			flag: flag.InternalFlag{
@@ -2221,7 +2406,13 @@ func TestInternalFlag_Value(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, got1 := tt.flag.Value(tt.args.flagName, tt.args.user, tt.args.flagContext)
+			var got any
+			var got1 flag.ResolutionDetails
+			if tt.args.parents == nil {
+				got, got1 = tt.flag.Value(tt.args.flagName, tt.args.user, tt.args.flagContext)
+			} else {
+				got, got1 = tt.flag.ValueWithParents(tt.args.flagName, tt.args.user, tt.args.flagContext, tt.args.parents)
+			}
 			// The context used is covered by TestInternalFlag_Value_EvaluationContextUsed.
 			assert.NotNil(t, got1.EvaluationContextUsed)
 			got1.EvaluationContextUsed = nil
@@ -2627,24 +2818,119 @@ func TestInternalFlag_GetVariationValue(t *testing.T) {
 }
 
 func TestInternalFlag_IsValid(t *testing.T) {
-	type fields struct {
-		Variations      *map[string]*any
-		Rules           *[]flag.Rule
-		DefaultRule     *flag.Rule
-		Rollout         *flag.Rollout
-		TrackEvents     *bool
-		Disable         *bool
-		Version         *string
-		Experimentation *flag.ExperimentationRollout
-		Scheduled       *[]flag.ScheduledStep
-		Metadata        *map[string]any
+	type fields = flag.InternalFlag
+	withDependencies := func(deps ...flag.FlagDependency) fields {
+		f := newDependencyTestFlag("on")
+		f.DependsOn = &deps
+		return *f
+	}
+	first := flag.FlagDependency{Name: "first", Variation: "on"}
+	second := flag.FlagDependency{Name: "second", Variation: "on"}
+	direct := *newDependencyTestFlag("on")
+	direct.DependsOn = &[]flag.FlagDependency{}
+	nested := withDependencies(first)
+	parents := func(other *flag.InternalFlag) flag.ParentLookup {
+		return flag.Parents[*flag.InternalFlag]{"first": &direct, "second": other}
+	}
+	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	past := flag.ScheduledStep{Date: testconvert.Time(now.Add(-time.Hour)), InternalFlag: nested}
+	future := flag.ScheduledStep{Date: testconvert.Time(now.Add(time.Hour)), InternalFlag: nested}
+	withSteps := func(f fields, steps ...flag.ScheduledStep) fields {
+		f.Scheduled = &steps
+		return f
 	}
 	tests := []struct {
-		name     string
-		fields   fields
-		wantErr  assert.ErrorAssertionFunc
-		errorMsg string
+		name       string
+		fields     fields
+		parents    flag.ParentLookup
+		evaluateAt *time.Time
+		wantErr    assert.ErrorAssertionFunc
+		errorMsg   string
 	}{
+		{
+			name:     "empty dependency",
+			fields:   withDependencies(first, flag.FlagDependency{}),
+			wantErr:  assert.Error,
+			errorMsg: "invalid dependsOn entry 2: flag and variation are required",
+		},
+		{
+			name:     "missing dependency flag",
+			fields:   withDependencies(first, flag.FlagDependency{Variation: "on"}),
+			wantErr:  assert.Error,
+			errorMsg: "invalid dependsOn entry 2: flag and variation are required",
+		},
+		{
+			name:     "missing dependency variation",
+			fields:   withDependencies(first, flag.FlagDependency{Name: "second"}),
+			wantErr:  assert.Error,
+			errorMsg: "invalid dependsOn entry 2: flag and variation are required",
+		},
+		{
+			name:     "same parent with different variations",
+			fields:   withDependencies(first, flag.FlagDependency{Name: "first", Variation: "off"}),
+			wantErr:  assert.Error,
+			errorMsg: `invalid dependsOn entry 2: flag "first" is already listed`,
+		},
+		{
+			name:     "same parent repeated later with the same variation",
+			fields:   withDependencies(first, second, first),
+			wantErr:  assert.Error,
+			errorMsg: `invalid dependsOn entry 3: flag "first" is already listed`,
+		},
+		{
+			name:    "different direct parents requiring the same variation",
+			fields:  withDependencies(first, second),
+			parents: parents(&direct),
+			wantErr: assert.NoError,
+		},
+		{
+			name:    "typed nil parent is handled at evaluation time",
+			fields:  withDependencies(first, second),
+			parents: parents(nil),
+			wantErr: assert.NoError,
+		},
+		{
+			name:     "second parent has its own dependency",
+			fields:   withDependencies(first, second),
+			parents:  parents(&nested),
+			wantErr:  assert.Error,
+			errorMsg: `cannot depend on flag "second" because it depends on "first"`,
+		},
+		{
+			name:     "second parent does not define the required variation",
+			fields:   withDependencies(first, second),
+			parents:  parents(&flag.InternalFlag{Variations: &map[string]*any{"off": testconvert.Interface(false)}}),
+			wantErr:  assert.Error,
+			errorMsg: `cannot depend on variation "on" because flag "second" does not define it`,
+		},
+		{
+			name:       "dependsOn in a past step",
+			fields:     withSteps(*newDependencyTestFlag("on"), past),
+			evaluateAt: &now,
+			wantErr:    assert.Error,
+			errorMsg:   "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name:       "dependsOn in a future step",
+			fields:     withSteps(*newDependencyTestFlag("on"), future),
+			evaluateAt: &now,
+			wantErr:    assert.Error,
+			errorMsg:   "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name:       "empty dependency list on an undated step",
+			fields:     withSteps(*newDependencyTestFlag("on"), flag.ScheduledStep{InternalFlag: direct}),
+			evaluateAt: &now,
+			wantErr:    assert.Error,
+			errorMsg:   "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name:       "original scheduled step number even when a root parent is missing",
+			fields:     withSteps(nested, flag.ScheduledStep{Date: &now}, past),
+			evaluateAt: &now,
+			wantErr:    assert.Error,
+			errorMsg:   "invalid scheduledRollout step 2: dependsOn must be defined at the flag level",
+		},
 		{
 			name: "no variation",
 			fields: fields{
@@ -3173,23 +3459,31 @@ func TestInternalFlag_IsValid(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := &flag.InternalFlag{
-				Variations:      tt.fields.Variations,
-				Rules:           tt.fields.Rules,
-				DefaultRule:     tt.fields.DefaultRule,
-				TrackEvents:     tt.fields.TrackEvents,
-				Disable:         tt.fields.Disable,
-				Version:         tt.fields.Version,
-				Scheduled:       tt.fields.Scheduled,
-				Experimentation: tt.fields.Experimentation,
+			err := tt.fields.IsValid()
+			if tt.parents != nil {
+				assert.NoError(t, err)
+				assert.NoError(t, tt.fields.IsValidWithParents(nil))
+				err = tt.fields.IsValidWithParents(tt.parents)
 			}
-			err := f.IsValid()
 			errMsg := ""
 			if err != nil {
 				errMsg = err.Error()
 			}
 			tt.wantErr(t, err, fmt.Sprintf("IsValid(): %s", err))
 			assert.Equal(t, tt.errorMsg, errMsg)
+
+			// Direct evaluators can receive scheduled flags that have never been validated.
+			if tt.evaluateAt != nil {
+				ctx := ffcontext.NewEvaluationContextBuilder("user").
+					AddCustom("gofeatureflag", ffcontext.GoffContextSpecifics{CurrentDateTime: tt.evaluateAt}).Build()
+				value, details := tt.fields.Value("child", ctx, flag.Context{DefaultSdkValue: false})
+				assert.Equal(t, false, value)
+				assert.Equal(t, flag.ResolutionDetails{
+					Variant: flag.VariationSDKDefault, Reason: flag.ReasonError,
+					ErrorCode: flag.ErrorFlagConfiguration, ErrorMessage: tt.errorMsg,
+					EvaluationContextUsed: ctx, Cacheable: false,
+				}, details)
+			}
 		})
 	}
 }

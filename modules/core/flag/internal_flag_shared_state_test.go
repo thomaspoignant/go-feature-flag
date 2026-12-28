@@ -419,16 +419,54 @@ func TestInternalFlag_GetMetadata_ReturnsACopy(t *testing.T) {
 	}
 }
 
+func TestInternalFlag_GetDependsOn_ReturnsACopy(t *testing.T) {
+	tests := []struct {
+		name      string
+		dependsOn *[]flag.FlagDependency
+		want      []flag.FlagDependency
+	}{
+		{name: "absent", want: []flag.FlagDependency{}},
+		{name: "empty", dependsOn: &[]flag.FlagDependency{}, want: []flag.FlagDependency{}},
+		{
+			name:      "one parent",
+			dependsOn: &[]flag.FlagDependency{{Name: "parent", Variation: "on"}},
+			want:      []flag.FlagDependency{{Name: "parent", Variation: "on"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &flag.InternalFlag{DependsOn: tt.dependsOn}
+			got := f.GetDependsOn()
+			require.Equal(t, tt.want, got)
+			if len(got) > 0 {
+				got[0].Variation = "off"
+				assert.Equal(t, tt.want, f.GetDependsOn(), "the flag dependencies must not be modified")
+			}
+		})
+	}
+}
+
 func TestInternalFlag_Value_EvaluationContextUsed(t *testing.T) {
 	f := &flag.InternalFlag{
 		Variations:  &map[string]*any{"on": testconvert.Interface(true)},
 		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
 	}
+	parent := newDependencyTestFlag("off")
+	parent.Rules = &[]flag.Rule{{
+		Query:           testconvert.String(`plan eq "pro" and env eq "production"`),
+		VariationResult: testconvert.String("on"),
+	}}
+	parents := flag.Parents[*flag.InternalFlag]{"parent": parent}
+	child := newDependencyTestFlag("on")
+	child.DependsOn = &[]flag.FlagDependency{{Name: "parent", Variation: "on"}}
+	child.Metadata = &map[string]any{"owner": "team"}
+
 	tests := []struct {
-		name       string
-		ctx        ffcontext.Context
-		enrichment map[string]any
-		want       ffcontext.Context
+		name            string
+		ctx             ffcontext.Context
+		enrichment      map[string]any
+		want            ffcontext.Context
+		wantParentMatch bool
 	}{
 		{
 			name: "without enrichment, the caller's context is used",
@@ -436,9 +474,10 @@ func TestInternalFlag_Value_EvaluationContextUsed(t *testing.T) {
 			want: ffcontext.NewEvaluationContextBuilder("user-1").AddCustom("plan", "pro").Build(),
 		},
 		{
-			name:       "with enrichment, the context used contains the caller's attributes and the enrichment",
-			ctx:        ffcontext.NewEvaluationContextBuilder("user-1").AddCustom("plan", "pro").Build(),
-			enrichment: map[string]any{"env": "production"},
+			name:            "with enrichment, the context used contains the caller's attributes and the enrichment",
+			ctx:             ffcontext.NewEvaluationContextBuilder("user-1").AddCustom("plan", "pro").Build(),
+			enrichment:      map[string]any{"env": "production"},
+			wantParentMatch: true,
 			want: ffcontext.NewEvaluationContextBuilder("user-1").
 				AddCustom("plan", "pro").
 				AddCustom("env", "production").
@@ -452,8 +491,24 @@ func TestInternalFlag_Value_EvaluationContextUsed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, details := f.Value("my-flag", tt.ctx, flag.Context{EvaluationContextEnrichment: tt.enrichment})
+			options := flag.Context{DefaultSdkValue: false, EvaluationContextEnrichment: tt.enrichment}
+			_, details := f.Value("my-flag", tt.ctx, options)
 			assert.Equal(t, tt.want, details.EvaluationContextUsed)
+
+			value, details := child.ValueWithParents("child", tt.ctx, options, parents)
+			assert.Equal(t, tt.want, details.EvaluationContextUsed)
+			assert.Equal(t, tt.wantParentMatch, value)
+			assert.False(t, details.Cacheable)
+			// Failure metadata must not leak into a later match on the same child.
+			metadata := map[string]any{"owner": "team"}
+			if !tt.wantParentMatch {
+				metadata["unmetDependsOnFlagName"] = "parent"
+				metadata["unmetDependsOnReason"] = flag.DependencyReasonVariationNotMet
+			}
+			assert.Equal(t, metadata, details.Metadata)
+			if tt.ctx != nil {
+				assert.NotContains(t, tt.ctx.GetCustom(), "env")
+			}
 		})
 	}
 }
