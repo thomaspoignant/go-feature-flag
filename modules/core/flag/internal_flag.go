@@ -123,7 +123,13 @@ func (f *InternalFlag) ValueWithParents(
 			evaluationCtx, ErrorFlagConfiguration, err.Error(), flag.GetMetadata())
 	}
 
-	value := flag.GetVariationValue(variationSelection.name)
+	// A flag can have a variation with value nil.
+	// If the variation is not found, we return an error.
+	value, exists := flag.lookupVariationValue(variationSelection.name)
+	if !exists {
+		return constructEvaluationError(flagContext.DefaultSdkValue, evaluationCtx, ErrorFlagConfiguration,
+			fmt.Sprintf("invalid variation: %s does not exist", variationSelection.name), flag.GetMetadata())
+	}
 	if f.Scheduled != nil {
 		// The rollout reads the original typed values. Isolate only the value we return.
 		value = cloneScheduledValue(value)
@@ -428,12 +434,19 @@ func (f *InternalFlag) GetVersion() string {
 	return *f.Version
 }
 
-// GetVariationValue return the value of variation from his name
+// GetVariationValue returns the value of the named variation or nil if it is missing.
 func (f *InternalFlag) GetVariationValue(name string) any {
-	if v, exists := f.GetVariations()[name]; exists && v != nil {
-		return *v
+	value, _ := f.lookupVariationValue(name)
+	return value
+}
+
+// lookupVariationValue distinguishes an explicitly nil value from an absent variation.
+func (f *InternalFlag) lookupVariationValue(name string) (any, bool) {
+	value, exists := f.GetVariations()[name]
+	if value == nil {
+		return nil, exists
 	}
-	return nil
+	return *value, true
 }
 
 // GetBucketingKey return the name of the custom bucketing key if we are using one.

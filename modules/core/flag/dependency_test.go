@@ -224,6 +224,70 @@ func TestInternalFlag_DependsOnWithScheduledRollouts(t *testing.T) {
 	}
 }
 
+func TestInternalFlag_DependsOnVariationBeforeScheduledDefinition(t *testing.T) {
+	selectAt := time.Date(2027, 3, 1, 10, 0, 0, 0, time.UTC)
+	defineAt := selectAt.Add(2 * time.Hour)
+	parent := newDependencyTestFlag("off")
+	parent.Scheduled = &[]flag.ScheduledStep{
+		{
+			Date:         &selectAt,
+			InternalFlag: flag.InternalFlag{DefaultRule: &flag.Rule{VariationResult: testconvert.String("beta")}},
+		},
+		{
+			Date:         &defineAt,
+			InternalFlag: flag.InternalFlag{Variations: &map[string]*any{"beta": testconvert.Interface(true)}},
+		},
+	}
+	child := newDependencyTestFlag("on")
+	child.DependsOn = &[]flag.FlagDependency{{Name: "parent", Variation: "beta"}}
+	parents := flag.Parents[*flag.InternalFlag]{"parent": parent}
+	require.NoError(t, child.IsValidWithParents(parents))
+
+	tests := []struct {
+		name        string
+		date        time.Time
+		wantParent  string
+		unmetReason flag.UnmetDependencyReason
+	}{
+		{"before selection", selectAt.Add(-time.Second), "off", flag.DependencyReasonVariationNotMet},
+		{"at selection", selectAt, flag.VariationSDKDefault, flag.DependencyReasonParentErrored},
+		{"before definition", defineAt.Add(-time.Second), flag.VariationSDKDefault, flag.DependencyReasonParentErrored},
+		{"at definition", defineAt, "beta", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ffcontext.NewEvaluationContextBuilder("user").
+				AddCustom("gofeatureflag", ffcontext.GoffContextSpecifics{CurrentDateTime: &tt.date}).Build()
+			options := flag.Context{DefaultSdkValue: false}
+			value, details := parent.Value("parent", ctx, options)
+			assert.Equal(t, tt.wantParent, details.Variant)
+			if tt.unmetReason == flag.DependencyReasonParentErrored {
+				assert.Equal(t, options.DefaultSdkValue, value)
+				assert.Equal(t, flag.ReasonError, details.Reason)
+				assert.Equal(t, flag.ErrorFlagConfiguration, details.ErrorCode)
+				assert.Contains(t, details.ErrorMessage, "beta")
+			} else {
+				assert.Empty(t, details.ErrorCode)
+			}
+
+			value, details = child.ValueWithParents("child", ctx, options, parents)
+			assert.Empty(t, details.ErrorCode)
+			assert.False(t, details.Cacheable)
+			if tt.unmetReason != "" {
+				assert.Equal(t, options.DefaultSdkValue, value)
+				assert.Equal(t, flag.ReasonDisabled, details.Reason)
+				assert.Equal(t, flag.VariationSDKDefault, details.Variant)
+				assert.Equal(t, tt.unmetReason, details.Metadata["unmetDependsOnReason"])
+				assert.Equal(t, "parent", details.Metadata["unmetDependsOnFlagName"])
+				return
+			}
+			assert.Equal(t, true, value)
+			assert.Equal(t, "on", details.Variant)
+			assert.Empty(t, details.Metadata)
+		})
+	}
+}
+
 type parentLookupFunc func(string) flag.Flag
 
 func (lookup parentLookupFunc) Lookup(name string) flag.Flag {
