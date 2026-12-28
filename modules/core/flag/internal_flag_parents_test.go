@@ -70,7 +70,7 @@ func TestInternalFlag_ValueWithParents(t *testing.T) {
 			wantDetails: flag.ResolutionDetails{
 				Variant:   "enabled",
 				Reason:    flag.ReasonStatic,
-				Cacheable: true,
+				Cacheable: false,
 			},
 		},
 		{
@@ -82,7 +82,7 @@ func TestInternalFlag_ValueWithParents(t *testing.T) {
 			wantDetails: flag.ResolutionDetails{
 				Variant:   "enabled",
 				Reason:    flag.ReasonStatic,
-				Cacheable: true,
+				Cacheable: false,
 			},
 		},
 		{

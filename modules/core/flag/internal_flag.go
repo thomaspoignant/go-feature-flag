@@ -97,7 +97,6 @@ func (f *InternalFlag) ValueWithParents(
 	if !checkParentDependencyResult.met {
 		return checkParentDependencyResult.value, checkParentDependencyResult.details
 	}
-	cacheable := checkParentDependencyResult.cacheable
 
 	// starting here we know that all the parent flags are in the expected variation
 	evaluationDate := DateFromContextOrDefault(evaluationCtx, time.Now())
@@ -117,7 +116,7 @@ func (f *InternalFlag) ValueWithParents(
 		return flagContext.DefaultSdkValue, ResolutionDetails{
 			Variant:               VariationSDKDefault,
 			Reason:                ReasonDisabled,
-			Cacheable:             f.isCacheable() && cacheable,
+			Cacheable:             f.isCacheable(),
 			Metadata:              f.GetMetadata(),
 			EvaluationContextUsed: evaluationCtx,
 		}
@@ -139,7 +138,7 @@ func (f *InternalFlag) ValueWithParents(
 		Reason:                variationSelection.reason,
 		RuleIndex:             variationSelection.ruleIndex,
 		RuleName:              variationSelection.ruleName,
-		Cacheable:             variationSelection.cacheable && cacheable,
+		Cacheable:             variationSelection.cacheable,
 		Metadata:              constructMetadataRule(flag.GetMetadata(), variationSelection.ruleName),
 		EvaluationContextUsed: evaluationCtx,
 	}
@@ -179,7 +178,8 @@ func selectEvaluationReason(
 
 func (f *InternalFlag) isCacheable() bool {
 	isDynamic := (f.Scheduled != nil && len(*f.Scheduled) > 0) || f.Experimentation != nil
-	return !isDynamic
+	// A parent's targeting or configuration can change the result of an otherwise static child.
+	return !isDynamic && len(f.dependencies()) == 0
 }
 
 // selectVariation is doing the magic to select the variation that should be used for this specific user

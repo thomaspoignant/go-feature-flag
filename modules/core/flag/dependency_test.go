@@ -230,23 +230,32 @@ func TestInternalFlag_ParentCacheability(t *testing.T) {
 	static := newDependencyTestFlag("on")
 	experiment := newDependencyTestFlag("on")
 	experiment.Experimentation = &flag.ExperimentationRollout{}
+	scheduled := newDependencyTestFlag("on")
+	scheduled.Scheduled = &[]flag.ScheduledStep{{Date: testconvert.Time(time.Now().Add(time.Hour))}}
+	parents := flag.Parents[*flag.InternalFlag]{
+		"first": static, "second": static, "experiment": experiment, "scheduled": scheduled,
+	}
 	tests := []struct {
 		name          string
-		first, second flag.Flag
+		parentNames   []string
 		wantCacheable bool
 	}{
-		{name: "both parents are static", first: static, second: static, wantCacheable: true},
-		{name: "first parent is dynamic", first: experiment, second: static, wantCacheable: false},
-		{name: "second parent is dynamic", first: static, second: experiment, wantCacheable: false},
+		{name: "no dependencies", wantCacheable: true},
+		{name: "empty dependency list", parentNames: []string{}, wantCacheable: true},
+		{name: "both parents are static", parentNames: []string{"first", "second"}},
+		{name: "first parent is dynamic", parentNames: []string{"experiment", "second"}},
+		{name: "second parent is scheduled", parentNames: []string{"first", "scheduled"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			child := newDependencyTestFlag("on")
-			child.DependsOn = &[]flag.FlagDependency{
-				{Name: "first", Variation: "on"},
-				{Name: "second", Variation: "on"},
+			if tt.parentNames != nil {
+				dependencies := make([]flag.FlagDependency, len(tt.parentNames))
+				for i, name := range tt.parentNames {
+					dependencies[i] = flag.FlagDependency{Name: name, Variation: "on"}
+				}
+				child.DependsOn = &dependencies
 			}
-			parents := flag.Parents[flag.Flag]{"first": tt.first, "second": tt.second}
 			ctx := ffcontext.NewEvaluationContext("user")
 			options := flag.Context{DefaultSdkValue: false}
 
@@ -279,6 +288,7 @@ func TestInternalFlag_ParentTargetingUsesEnrichedContext(t *testing.T) {
 
 	value, blocked := child.ValueWithParents("child", ctx, options, parents)
 	assert.Equal(t, false, value)
+	assert.False(t, blocked.Cacheable)
 	assert.Equal(t, map[string]any{
 		"owner":                  "team",
 		"unmetDependsOnFlagName": "parent",
@@ -289,6 +299,7 @@ func TestInternalFlag_ParentTargetingUsesEnrichedContext(t *testing.T) {
 	options.EvaluationContextEnrichment = map[string]any{"env": "production"}
 	value, matched := child.ValueWithParents("child", ctx, options, parents)
 	assert.Equal(t, true, value)
+	assert.False(t, matched.Cacheable)
 	assert.Equal(t, map[string]any{"owner": "team"}, matched.Metadata)
 	require.NotNil(t, matched.EvaluationContextUsed)
 	assert.Equal(t, "production", matched.EvaluationContextUsed.GetCustom()["env"])
@@ -311,6 +322,7 @@ func TestInternalFlag_ParentPercentageRollout(t *testing.T) {
 			require.Equal(t, flag.ReasonSplit, direct.Reason)
 			got, details := child.ValueWithParents("child", ctx, options, parents)
 			assert.Equal(t, want, got)
+			assert.False(t, details.Cacheable)
 			if direct.Variant == "on" {
 				assert.Equal(t, flag.ReasonStatic, details.Reason)
 			} else {

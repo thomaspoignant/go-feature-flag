@@ -19,10 +19,9 @@ type FlagDependency struct {
 
 // ParentDependencyCheckResult is the result of checking if the flag dependencies are met.
 type ParentDependencyCheckResult struct {
-	met       bool
-	cacheable bool
-	value     any
-	details   ResolutionDetails
+	met     bool
+	value   any
+	details ResolutionDetails
 }
 
 // GetDependsOn returns a copy of the flag's direct dependencies.
@@ -82,17 +81,12 @@ func (f *InternalFlag) IsValidWithParents(parents ParentLookup) error {
 	return nil
 }
 
-// checkParentDependency is checking if the flag dependencies are met.
-// If not, it returns the default value and a ResolutionDetails object with the error details.
-// The flag is not evaluated and the metadata is enriched to explain why the dependency is not met.
-// The flag is not cacheable because the dependency is not met.
+// checkParentDependency stops at the first unmet dependency and records its cause.
 func (f *InternalFlag) checkParentDependency(
 	evaluationCtx ffcontext.Context,
 	flagContext Context,
 	parentFlags ParentLookup,
 ) ParentDependencyCheckResult {
-	cacheable := true
-
 	for _, dependsOn := range f.dependencies() {
 		var parent Flag
 		if parentFlags != nil {
@@ -101,7 +95,7 @@ func (f *InternalFlag) checkParentDependency(
 		if isNilParent(parent) {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentNotFound, dependsOn.Name)
-			return ParentDependencyCheckResult{met: false, cacheable: false, value: val, details: details}
+			return ParentDependencyCheckResult{met: false, value: val, details: details}
 		}
 
 		// we are calling Value and not ValueWithParents to guarantee only 1 parent level evaluation
@@ -109,28 +103,22 @@ func (f *InternalFlag) checkParentDependency(
 		if parentDetails.Reason == ReasonDisabled {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentDisabled, dependsOn.Name)
-			return ParentDependencyCheckResult{met: false, cacheable: false, value: val, details: details}
+			return ParentDependencyCheckResult{met: false, value: val, details: details}
 		}
 		if parentDetails.Reason == ReasonError {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentErrored, dependsOn.Name)
-			return ParentDependencyCheckResult{met: false, cacheable: false, value: val, details: details}
+			return ParentDependencyCheckResult{met: false, value: val, details: details}
 		}
 
 		if parentDetails.Variant != dependsOn.Variation {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonVariationNotMet, dependsOn.Name)
-			return ParentDependencyCheckResult{met: false, cacheable: false, value: val, details: details}
+			return ParentDependencyCheckResult{met: false, value: val, details: details}
 		}
-
-		// if any parent is not cacheable, the flag is not cacheable
-		cacheable = cacheable && parentDetails.Cacheable
 	}
 
-	return ParentDependencyCheckResult{
-		met:       true,
-		cacheable: cacheable,
-	}
+	return ParentDependencyCheckResult{met: true}
 }
 
 // isNilParent detects typed nil pointers without using reflection for *InternalFlag.
@@ -148,7 +136,6 @@ func isNilParent(parent Flag) bool {
 
 // unmetParentDependency is returning the default value and a ResolutionDetails object with the error details.
 // The flag is not evaluated and the metadata is enriched to explain why the dependency is not met.
-// The flag is not cacheable because the dependency is not met.
 func (f *InternalFlag) unmetParentDependency(
 	evaluationCtx ffcontext.Context,
 	defaultSdkValue any,
