@@ -745,7 +745,7 @@ func Test_PersistFlagConfigurationOnDisk(t *testing.T) {
 	// survive the failing polls. This is the only assertion that needs a fixed duration,
 	// because we assert that something does NOT happen.
 	require.Never(t, func() bool {
-		flags, errCache := gffClient2.GetFlagsFromCache()
+		flags, errCache := gffClient2.GetFlagDefinitions()
 		return errCache != nil || len(flags) != 2
 	}, 2*pollingInterval, eventuallyTick,
 		"the flags loaded from the persistent file were lost on a failing poll")
@@ -758,7 +758,7 @@ func Test_PersistFlagConfigurationOnDisk(t *testing.T) {
 	// 7. Checking that the polling goes on after a retriever error, and that the flags of the
 	// 3rd file are now served (testdata/flag-config-3rd-file.yaml contains 7 flags).
 	require.Eventually(t, func() bool {
-		flags2, errCache := gffClient2.GetFlagsFromCache()
+		flags2, errCache := gffClient2.GetFlagDefinitions()
 		return errCache == nil && len(flags2) == 7
 	}, eventuallyTimeout, eventuallyTick,
 		"the retriever did not recover after the configuration file was restored")

@@ -12,6 +12,7 @@ import (
 	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/exporter/fileexporter"
 	"github.com/thomaspoignant/go-feature-flag/ffcontext"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
 )
 
@@ -305,20 +306,72 @@ func TestAllFlagsFromCache(t *testing.T) {
 				assert.NoError(t, err)
 				defer goff.Close()
 
-				flags, err := goff.GetFlagsFromCache()
+				flags, err := goff.GetFlagDefinitions()
 				tt.err(t, err)
-
-				if err != nil {
-					assert.Equal(t, tt.numberFlag, len(flags))
-				}
+				assert.Len(t, flags, tt.numberFlag)
 			} else {
 				// we close directly so we can test with module not init
 				goff, _ = ffclient.New(tt.config)
 				goff.Close()
 
-				_, err := goff.GetFlagsFromCache()
+				_, err := goff.GetFlagDefinitions()
 				assert.Error(t, err)
 			}
 		})
 	}
+}
+
+func TestFlagDefinitionsAndEvaluationAPIs(t *testing.T) {
+	goff, err := ffclient.New(ffclient.Config{
+		Retriever: &fileretriever.Retriever{
+			Path: "./testdata/flag-config-parent-flag.yaml",
+		},
+	})
+	require.NoError(t, err)
+	defer goff.Close()
+
+	definitions, err := goff.GetFlagDefinitions()
+	require.NoError(t, err)
+	assert.Len(t, definitions, 2)
+	assert.Contains(t, definitions, "parent")
+	assert.Contains(t, definitions, "child")
+
+	deprecatedDefinitions, err := goff.GetFlagsFromCache()
+	require.NoError(t, err)
+	assert.Equal(t, definitions, deprecatedDefinitions)
+
+	deprecatedWithContext, err := goff.GetFlagsFromCacheWithContext(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, definitions, deprecatedWithContext)
+
+	evaluationFlags, err := goff.GetAllFlagsForEvaluation()
+	require.NoError(t, err)
+	assert.Len(t, evaluationFlags, 2)
+	assert.Nil(t, evaluationFlags["parent"].Parents)
+	require.Contains(t, evaluationFlags["child"].Parents, "parent")
+	assert.Equal(t, evaluationFlags["parent"].Flag, evaluationFlags["child"].Parents["parent"])
+
+	filtered, err := goff.GetListOfFlagsForEvaluation([]string{"child"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]flag.FlagWithParents{"child": evaluationFlags["child"]}, filtered)
+
+	ctx := ffcontext.NewEvaluationContext("user-1")
+	child, err := goff.BoolVariationDetails("child", ctx, true)
+	require.NoError(t, err)
+	assert.True(t, child.Value)
+	assert.Equal(t, flag.VariationSDKDefault, child.VariationType)
+	assert.Equal(t, flag.ReasonDisabled, child.Reason)
+
+	states := goff.AllFlagsState(ctx)
+	childState := states.GetFlags()["child"]
+	assert.Nil(t, childState.Value)
+	assert.Equal(t, flag.ReasonDisabled, childState.Reason)
+	assert.Equal(t, flag.DependencyReasonVariationNotMet, childState.Metadata["unmetDependsOnReason"])
+
+	filteredStates := goff.GetFlagStates(ctx, []string{"child"})
+	require.Len(t, filteredStates.GetFlags(), 1)
+	filteredChild := filteredStates.GetFlags()["child"]
+	assert.Nil(t, filteredChild.Value)
+	assert.Equal(t, childState.Reason, filteredChild.Reason)
+	assert.Equal(t, childState.Metadata, filteredChild.Metadata)
 }

@@ -21,8 +21,10 @@ type FlagState struct {
 }
 
 func FromFlagEvaluation(key string, evaluationCtx ffcontext.Context,
-	flagCtx flag.Context, currentFlag flag.Flag) FlagState {
-	flagValue, resolutionDetails := currentFlag.Value(key, evaluationCtx, flagCtx)
+	flagCtx flag.Context, flagWithParents flag.FlagWithParents) FlagState {
+	currentFlag := flagWithParents.Flag
+	parents := flagWithParents.Parents
+	flagValue, resolutionDetails := currentFlag.ValueWithParents(key, evaluationCtx, flagCtx, parents)
 
 	// if the flag is disabled, we are ignoring it.
 	if resolutionDetails.Reason == flag.ReasonDisabled {
