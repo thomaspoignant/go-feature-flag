@@ -342,7 +342,7 @@ acquiring any lock on the configuration state.
 | `GOFF-IP-012` | Major    | A flag absent from the local configuration **MUST** yield `FLAG_NOT_FOUND` without invoking the engine.                                                          |
 | `GOFF-IP-013` | Critical | Evaluation **MUST** be panic- and exception-safe. An engine fault **MUST** degrade to a `GENERAL` error and the caller's default value; it **MUST NOT** propagate into the application. |
 | `GOFF-IP-014` | Major    | The engine input **MUST** carry `flagKey`, `flag`, `evalContext`, and `flagContext` containing `defaultSdkValue` and `evaluationContextEnrichment`.              |
-| `GOFF-IP-016` | Critical | The flag configuration object **MUST** be treated as **opaque**. It **MUST** be handed to the engine exactly as received, with no field dropped, reordered by a lossy representation, or reconstructed from a typed model. The only field a provider **MAY** read is `trackEvents`. |
+| `GOFF-IP-016` | Critical | The flag configuration object **MUST** be treated as **opaque**. It **MUST** be handed to the engine exactly as received, with no field dropped, reordered by a lossy representation, or reconstructed from a typed model. The only fields a provider **MAY** read are `trackEvents`, and `dependsOn` to collect the parents of the flag ([§9.4](#94-flag-dependencies)). |
 | `GOFF-IP-017` | Major    | Unknown fields anywhere in the flag configuration response **MUST** be tolerated and preserved. A provider **MUST NOT** fail, warn, or discard on encountering a field it does not recognise.                                                                                       |
 
 :::warning Why the flag object is opaque
@@ -356,6 +356,23 @@ moment the engine ships a feature the provider predates, without either side cha
 Passing the object through untouched is also considerably less code: a provider needs no flag
 model, no rollout types, no rule types, and no migration when the schema evolves.
 :::
+
+### 9.4 Flag dependencies
+
+A flag can require other flags, its parents, to serve a given variation through its `dependsOn`
+field. The engine receives one flag at a time, so the host has to supply the parents.
+
+This section applies to providers whose engine supports `dependsOn`. It is **N/A** for a provider
+pinned to an older engine, which ignores the field and serves the flag without checking its parents.
+
+| ID            | Sev      | Requirement                                                                                                                                                     |
+| ------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GOFF-IP-020` | Critical | When the `dependsOn` list of a flag is not empty, the engine input **MUST** carry a top-level `dependsOn` object that maps the name of each direct parent to its flag configuration. Without it the engine reports every parent as missing and the flag is always disabled. |
+| `GOFF-IP-021` | Major    | The flag and its parents **MUST** come from the same configuration snapshot. Mixing two refreshes can combine states that never existed together.                |
+| `GOFF-IP-022` | Major    | A parent that is absent from the configuration **MUST** be omitted or sent as `null`. The provider **MUST NOT** fail the evaluation itself: the engine disables the flag with the reason `parent not found`. |
+| `GOFF-IP-023` | Major    | Where `evaluationFlagList` is supported, the provider **MUST** also retrieve the direct parents of the listed flags. The relay proxy returns only the flags it is asked for. |
+
+Only direct parents are needed: the engine never follows the `dependsOn` of a parent.
 
 ---
 
@@ -416,6 +433,9 @@ instead of trapping when input exceeds a guard:
 | ID              | Sev      | Requirement                                                                                                                                                              |
 | --------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GOFF-WASM-013` | Major    | The host **MUST** implement trap handling (`GOFF-WASM-008`, `-012`) regardless of which binary it bundles. The guards reduce traps but do not eliminate them, and older binaries carrying none of them remain in the field. |
+
+Binaries that support `dependsOn` apply the same query guards to the parents of the flag. The error
+details then name the parent.
 
 A guard breach surfaces as `PARSE_ERROR`, which
 [§16](#16-remote-fallback--goff-fallback) turns into a remote evaluation. That is the intended
@@ -750,6 +770,8 @@ Two further vectors are canonical: an empty targeting key against a bucketing fl
 `errorCode: "TARGETING_KEY_MISSING"` with `variationType: "SdkDefault"`, and a malformed input
 yields `errorCode: "PARSE_ERROR"` with `value: null`. Both **MUST** trigger the behaviour of
 [§16](#16-remote-fallback--goff-fallback) where applicable.
+
+The [parent flag example](/specification/implementing-a-provider#evaluating-a-flag-with-parents) shows how to verify both a matching parent and a missing parent ([§9.4](#94-flag-dependencies)).
 
 ### B.4 Remote integration fixture
 

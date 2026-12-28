@@ -28,6 +28,11 @@ Check the [installation guide](./cli) to install the `go-feature-flag-cli`.
 
 You have to pass the location of your configuration file and the format of your current configuration file _(available formats are `yaml`, `json`, `toml`)_.
 
+:::info **Flags that depend on other flags**
+The linter reports the [invalid dependencies](../configure_flag/flag-dependencies.md#invalid-dependencies) of your flags.
+It checks one file at a time, so it does not report a parent that is missing from the file: it can be defined in another one.
+:::
+
 ## Use the linter in your CI (continuous integration)
 
 You can run `go-feature-flag-cli` directly in your CI:

@@ -92,6 +92,7 @@ See the full [adopters list](./ADOPTERS.md), or add your organization.
     - [Examples](#examples)
   - [Evaluation Context](#evaluation-context)
   - [Custom bucketing](#custom-bucketing)
+  - [Flag dependencies](#flag-dependencies)
   - [Variations](#variations)
     - [Example](#example)
   - [Rollout](#rollout)
@@ -122,6 +123,7 @@ Originally, **GO Feature Flag** was designed as a solution exclusively for the `
 - Storing your configuration flags file on various locations (`HTTP`, `S3`, `Kubernetes`, [_see full list_](https://gofeatureflag.org/docs/configure_flag/store_your_flags)).
 - Configuring your flags in various [format](https://gofeatureflag.org/docs/configure_flag/flag_format) (`JSON`, `TOML` and `YAML`).
 - Adding complex [rules](https://gofeatureflag.org/docs/configure_flag/target-with-flags) to target your users.
+- Making a flag [depend on other flags](#flag-dependencies).
 - Use a complex rollout strategy for your flags :
   - [Run A/B testing experimentation](https://gofeatureflag.org/docs/configure_flag/rollout-strategies/experimentation).
   - [Progressively rollout a feature](https://gofeatureflag.org/docs/configure_flag/rollout-strategies/progressive).
@@ -576,6 +578,22 @@ Feature flag targeting and rollouts are all determined by the user you pass to y
 In some cases, you might need to _bucket_ users based on a different key, e.g. a `teamId`, so that users within the same team get exposed to the same flag variation and get a consistent experience.
 
 This can be achieved by defining the `bucketingKey` field in the flag configuration. When present, the value corresponding to the `bucketingKey` will be extracted from the attributes, and that value used for hashing and determining the outcome in place of the `targetingKey`.
+
+## Flag dependencies
+
+A flag can depend on other flags with the `dependsOn` field. It is evaluated only if all its parents serve the expected variation for the same user, otherwise your application gets its default value.
+
+```yaml
+express-payment:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: new-checkout
+      variation: enabled
+```
 
 ## Variations
 Variations are the different values possible for a feature flag.  
