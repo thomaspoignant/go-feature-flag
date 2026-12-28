@@ -138,14 +138,15 @@ func (f *InternalFlag) checkParentDependency(
 
 		// we are calling Value and not ValueWithParents to guarantee only 1 parent level evaluation
 		_, parentDetails := parent.Value(dependsOn.Name, parentCtx, flagContext)
+		// Custom flags can report an error code without setting the ERROR reason.
+		if parentDetails.ErrorCode != "" || parentDetails.Reason == ReasonError {
+			val, details := f.unmetParentDependency(
+				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentErrored, dependsOn.Name)
+			return ParentDependencyCheckResult{met: false, value: val, details: details}
+		}
 		if parentDetails.Reason == ReasonDisabled {
 			val, details := f.unmetParentDependency(
 				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentDisabled, dependsOn.Name)
-			return ParentDependencyCheckResult{met: false, value: val, details: details}
-		}
-		if parentDetails.Reason == ReasonError {
-			val, details := f.unmetParentDependency(
-				evaluationCtx, flagContext.DefaultSdkValue, DependencyReasonParentErrored, dependsOn.Name)
 			return ParentDependencyCheckResult{met: false, value: val, details: details}
 		}
 

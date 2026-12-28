@@ -410,6 +410,16 @@ func TestInternalFlag_LooksUpParentsOnDemand(t *testing.T) {
 	assert.Equal(t, flag.DependencyReasonParentNotFound, details.Metadata["unmetDependsOnReason"])
 }
 
+type parentWithError struct {
+	flag.Flag
+	reason    flag.ResolutionReason
+	errorCode flag.ErrorCode
+}
+
+func (p parentWithError) Value(string, ffcontext.Context, flag.Context) (any, flag.ResolutionDetails) {
+	return true, flag.ResolutionDetails{Variant: "on", Reason: p.reason, ErrorCode: p.errorCode}
+}
+
 func TestInternalFlag_UnmetParentDependencies(t *testing.T) {
 	on := newDependencyTestFlag("on")
 	off := newDependencyTestFlag("off")
@@ -453,6 +463,27 @@ func TestInternalFlag_UnmetParentDependencies(t *testing.T) {
 			rollout:    broken,
 			access:     on,
 			wantParent: "rollout",
+			wantReason: flag.DependencyReasonParentErrored,
+		},
+		{
+			name:       "matching parent reports an error code without a reason",
+			rollout:    parentWithError{Flag: on, errorCode: flag.ErrorFlagConfiguration},
+			access:     on,
+			wantParent: "rollout",
+			wantReason: flag.DependencyReasonParentErrored,
+		},
+		{
+			name:       "error code takes precedence over a disabled reason",
+			rollout:    parentWithError{Flag: on, reason: flag.ReasonDisabled, errorCode: flag.ErrorCodeGeneral},
+			access:     on,
+			wantParent: "rollout",
+			wantReason: flag.DependencyReasonParentErrored,
+		},
+		{
+			name:       "matching parent reports an error reason without a code",
+			rollout:    on,
+			access:     parentWithError{Flag: on, reason: flag.ReasonError},
+			wantParent: "access",
 			wantReason: flag.DependencyReasonParentErrored,
 		},
 		{
