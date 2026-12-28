@@ -42,9 +42,16 @@ func (f *InternalFlag) dependencies() []FlagDependency {
 
 // validateDependencies checks the flag's dependency declarations.
 func (f *InternalFlag) validateDependencies() error {
-	for i, dependency := range f.dependencies() {
+	dependencies := f.dependencies()
+	for i, dependency := range dependencies {
 		if dependency.Name == "" || dependency.Variation == "" {
 			return fmt.Errorf("invalid dependsOn entry %d: flag and variation are required", i+1)
+		}
+		// A parent serves one variation at a time, so requiring two of them can never match.
+		if slices.ContainsFunc(dependencies[:i], func(previous FlagDependency) bool {
+			return previous.Name == dependency.Name
+		}) {
+			return fmt.Errorf("invalid dependsOn entry %d: flag %q is already listed", i+1, dependency.Name)
 		}
 	}
 	return f.validateScheduledDependencies()

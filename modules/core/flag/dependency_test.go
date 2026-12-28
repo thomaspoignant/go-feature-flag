@@ -122,6 +122,43 @@ func TestInternalFlag_IsValid_IncompleteDependency(t *testing.T) {
 	}
 }
 
+func TestInternalFlag_IsValid_DuplicateParent(t *testing.T) {
+	tests := []struct {
+		name         string
+		dependencies []flag.FlagDependency
+		wantErr      assert.ErrorAssertionFunc
+	}{
+		{
+			name:         "different parents requiring the same variation",
+			dependencies: []flag.FlagDependency{{Name: "a", Variation: "on"}, {Name: "b", Variation: "on"}},
+			wantErr:      assert.NoError,
+		},
+		{
+			name:         "same parent with different variations",
+			dependencies: []flag.FlagDependency{{Name: "a", Variation: "on"}, {Name: "a", Variation: "off"}},
+			wantErr: func(t assert.TestingT, err error, _ ...any) bool {
+				return assert.EqualError(t, err, `invalid dependsOn entry 2: flag "a" is already listed`)
+			},
+		},
+		{
+			name: "same parent repeated later with the same variation",
+			dependencies: []flag.FlagDependency{
+				{Name: "a", Variation: "on"}, {Name: "b", Variation: "on"}, {Name: "a", Variation: "on"},
+			},
+			wantErr: func(t assert.TestingT, err error, _ ...any) bool {
+				return assert.EqualError(t, err, `invalid dependsOn entry 3: flag "a" is already listed`)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			child := newDependencyTestFlag("on")
+			child.DependsOn = &tt.dependencies
+			tt.wantErr(t, child.IsValid())
+		})
+	}
+}
+
 func TestInternalFlag_RejectsDependsOnInScheduledStep(t *testing.T) {
 	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	ctx := ffcontext.NewEvaluationContextBuilder("user").
