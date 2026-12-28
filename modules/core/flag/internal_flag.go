@@ -92,6 +92,12 @@ func (f *InternalFlag) ValueWithParents(
 		evaluationCtx = enrichedCtx
 	}
 
+	// Direct callers such as WASM can evaluate a flag without validating it first.
+	if err := f.validateScheduledDependencies(); err != nil {
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorFlagConfiguration, err.Error(), f.GetMetadata())
+	}
+
 	// Check the flag dependencies, and return the value and details if the dependencies are not met.
 	checkParentDependencyResult := f.checkParentDependency(evaluationCtx, flagContext, parentFlags)
 	if !checkParentDependencyResult.met {

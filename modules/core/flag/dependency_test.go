@@ -121,6 +121,108 @@ func TestInternalFlag_IsValid_IncompleteDependency(t *testing.T) {
 	}
 }
 
+func TestInternalFlag_RejectsDependsOnInScheduledStep(t *testing.T) {
+	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	ctx := ffcontext.NewEvaluationContextBuilder("user").
+		AddCustom("gofeatureflag", ffcontext.GoffContextSpecifics{CurrentDateTime: &now}).Build()
+	deps := &[]flag.FlagDependency{{Name: "parent", Variation: "on"}}
+	past := flag.ScheduledStep{
+		Date:         testconvert.Time(now.Add(-time.Hour)),
+		InternalFlag: flag.InternalFlag{DependsOn: deps},
+	}
+	future := flag.ScheduledStep{
+		Date:         testconvert.Time(now.Add(time.Hour)),
+		InternalFlag: flag.InternalFlag{DependsOn: deps},
+	}
+	tests := []struct {
+		name     string
+		steps    []flag.ScheduledStep
+		rootDeps *[]flag.FlagDependency
+		wantErr  string
+	}{
+		{
+			name:    "past step",
+			steps:   []flag.ScheduledStep{past},
+			wantErr: "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name:    "future step",
+			steps:   []flag.ScheduledStep{future},
+			wantErr: "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name: "empty dependency list on an undated step",
+			steps: []flag.ScheduledStep{{
+				InternalFlag: flag.InternalFlag{DependsOn: &[]flag.FlagDependency{}},
+			}},
+			wantErr: "invalid scheduledRollout step 1: dependsOn must be defined at the flag level",
+		},
+		{
+			name:     "report the original step number even when a root parent is missing",
+			steps:    []flag.ScheduledStep{{Date: &now}, past},
+			rootDeps: deps,
+			wantErr:  "invalid scheduledRollout step 2: dependsOn must be defined at the flag level",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			child := newDependencyTestFlag("on")
+			child.DependsOn = tt.rootDeps
+			child.Scheduled = &tt.steps
+			assert.EqualError(t, child.IsValid(), tt.wantErr)
+
+			// Direct evaluators can receive flags that have never been validated.
+			value, details := child.Value("child", ctx, flag.Context{DefaultSdkValue: false})
+			assert.Equal(t, false, value)
+			assert.Equal(t, flag.ReasonError, details.Reason)
+			assert.Equal(t, flag.ErrorFlagConfiguration, details.ErrorCode)
+			assert.Equal(t, tt.wantErr, details.ErrorMessage)
+			assert.Equal(t, flag.VariationSDKDefault, details.Variant)
+			assert.False(t, details.Cacheable)
+		})
+	}
+}
+
+func TestInternalFlag_DependsOnWithScheduledRollouts(t *testing.T) {
+	start := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	parent := newDependencyTestFlag("off")
+	parent.Scheduled = &[]flag.ScheduledStep{{
+		Date: &start,
+		InternalFlag: flag.InternalFlag{
+			Variations:  &map[string]*any{"beta": testconvert.Interface(true)},
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("beta")},
+		},
+	}}
+	child := newDependencyTestFlag("on")
+	child.DependsOn = &[]flag.FlagDependency{{Name: "parent", Variation: "beta"}}
+	child.Scheduled = &[]flag.ScheduledStep{{
+		Date:         &end,
+		InternalFlag: flag.InternalFlag{DefaultRule: &flag.Rule{VariationResult: testconvert.String("off")}},
+	}}
+	parents := flag.Parents[*flag.InternalFlag]{"parent": parent}
+	require.NoError(t, child.IsValidWithParents(parents))
+
+	tests := []struct {
+		name        string
+		date        time.Time
+		wantVariant string
+	}{
+		{"before the parent introduces beta", start.Add(-time.Second), flag.VariationSDKDefault},
+		{"parent serves beta", start, "on"},
+		{"child changes its own default", end, "off"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ffcontext.NewEvaluationContextBuilder("user").
+				AddCustom("gofeatureflag", ffcontext.GoffContextSpecifics{CurrentDateTime: &tt.date}).Build()
+			_, details := child.ValueWithParents("child", ctx, flag.Context{}, parents)
+			assert.Empty(t, details.ErrorCode)
+			assert.Equal(t, tt.wantVariant, details.Variant)
+		})
+	}
+}
+
 type parentLookupFunc func(string) flag.Flag
 
 func (lookup parentLookupFunc) Lookup(name string) flag.Flag {

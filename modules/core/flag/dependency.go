@@ -37,11 +37,24 @@ func (f *InternalFlag) dependencies() []FlagDependency {
 	return *f.DependsOn
 }
 
-// validateDependencies rejects incomplete entries, they can never be met.
+// validateDependencies checks the flag's dependency declarations.
 func (f *InternalFlag) validateDependencies() error {
 	for i, dependency := range f.dependencies() {
 		if dependency.Name == "" || dependency.Variation == "" {
 			return fmt.Errorf("invalid dependsOn entry %d: flag and variation are required", i+1)
+		}
+	}
+	return f.validateScheduledDependencies()
+}
+
+// Scheduled steps embed InternalFlag, but only the flag itself can declare dependencies.
+func (f *InternalFlag) validateScheduledDependencies() error {
+	if f.Scheduled == nil {
+		return nil
+	}
+	for i := range *f.Scheduled {
+		if (*f.Scheduled)[i].DependsOn != nil {
+			return fmt.Errorf("invalid scheduledRollout step %d: dependsOn must be defined at the flag level", i+1)
 		}
 	}
 	return nil
