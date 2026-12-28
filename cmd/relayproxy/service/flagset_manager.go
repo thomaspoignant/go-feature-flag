@@ -123,22 +123,8 @@ func newFlagsetManagerWithDefaultConfig(
 	sseService stream.SSEService, wsService stream.WebsocketService,
 ) (FlagsetManager, error) {
 	defaultFlagSet := config.FlagSet{
-		Name: utils.DefaultFlagSetName,
-		CommonFlagSet: config.CommonFlagSet{
-			Retriever:                       c.Retriever,
-			Retrievers:                      c.Retrievers,
-			Notifiers:                       c.Notifiers,
-			Exporter:                        c.Exporter,
-			Exporters:                       c.Exporters,
-			FileFormat:                      c.FileFormat,
-			PollingInterval:                 c.PollingInterval,
-			StartWithRetrieverError:         c.StartWithRetrieverError,
-			EnablePollingJitter:             c.EnablePollingJitter,
-			DisableNotifier:                 c.DisableNotifier,
-			DisableNotifierOnInit:           c.DisableNotifierOnInit, //nolint:staticcheck // deprecated
-			EvaluationContextEnrichment:     c.EvaluationContextEnrichment,
-			PersistentFlagConfigurationFile: c.PersistentFlagConfigurationFile,
-		},
+		Name:          utils.DefaultFlagSetName,
+		CommonFlagSet: c.CommonFlagSet,
 	}
 	allNotifiers := appendStreamNotifiers(notifiers, sseService, wsService, utils.DefaultFlagSetName)
 	client, err := NewGoFeatureFlagClient(&defaultFlagSet, logger, allNotifiers)
