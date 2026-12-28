@@ -14,10 +14,10 @@ var _ ffcontext.Context = (*parentEvaluationContext)(nil)
 // FlagDependency is a struct that represents a dependency between two flags.
 type FlagDependency struct {
 	// Name of the flag that this flag depends on.
-	Name string `json:"flag" yaml:"flag" toml:"flag"`
+	Name string `json:"flag" yaml:"flag" toml:"flag" jsonschema:"minLength=1"`
 
 	// Variation of the flag that this flag depends on.
-	Variation string `json:"variation" yaml:"variation" toml:"variation"`
+	Variation string `json:"variation" yaml:"variation" toml:"variation" jsonschema:"minLength=1"`
 }
 
 // ParentDependencyCheckResult is the result of checking if the flag dependencies are met.
@@ -75,7 +75,8 @@ func (f *InternalFlag) definesVariation(name string) bool {
 }
 
 // IsValidWithParents checks the flag and its dependencies against the parent definitions.
-// It rejects dependencies deeper than one level and variations that the parent does not define.
+// It rejects parents with dependencies of their own. For *InternalFlag parents, the required
+// variation must be defined on the parent or one of its scheduled steps.
 // Missing parents are handled at evaluation time.
 func (f *InternalFlag) IsValidWithParents(parents ParentLookup) error {
 	if err := f.IsValid(); err != nil || parents == nil {
@@ -173,8 +174,7 @@ func isNilParent(parent Flag) bool {
 	}
 }
 
-// unmetParentDependency is returning the default value and a ResolutionDetails object with the error details.
-// The flag is not evaluated and the metadata is enriched to explain why the dependency is not met.
+// unmetParentDependency returns the SDK default and records the first unmet dependency in the metadata.
 func (f *InternalFlag) unmetParentDependency(
 	evaluationCtx ffcontext.Context,
 	defaultSdkValue any,

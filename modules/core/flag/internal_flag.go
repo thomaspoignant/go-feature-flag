@@ -68,9 +68,13 @@ type InternalFlag struct {
 	DependsOn *[]FlagDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" toml:"dependsOn,omitempty" jsonschema:"-"` // nolint: lll
 }
 
-// ValueWithParents is returning the Value associate to the flag with its parents.
-// The parents are evaluated in the order they are defined in the configuration file.
-// If a parent is not in the expected variation, the flag is not evaluated and the error is returned.
+// ValueWithParents checks direct parents in declaration order using the flag's evaluation time.
+// The first missing, disabled, errored or mismatched parent stops evaluation before the flag's
+// own rules run. The result uses the SDK default, [ReasonDisabled] and [VariationSDKDefault],
+// with no error code. The metadata identifies the parent in unmetDependsOnFlagName and
+// the cause in unmetDependsOnReason.
+//
+// A flag with dependencies is never cacheable, even when all parents match.
 func (f *InternalFlag) ValueWithParents(
 	flagName string,
 	evaluationCtx ffcontext.Context,
