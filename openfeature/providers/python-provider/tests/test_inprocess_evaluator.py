@@ -6,7 +6,7 @@ The EvaluateWasm instance is mocked so tests run without the real WASM binary.
 from __future__ import annotations
 
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -1361,6 +1361,91 @@ def test_evaluation_flag_list_defaults_to_all_flags():
 
     assert mock_api.retrieve_flag_configuration.call_args.kwargs["flags"] is None
     evaluator.shutdown()
+
+
+def test_wasm_receives_only_existing_direct_parents():
+    flags = {
+        "child": {"dependsOn": [{"flag": k} for k in ("a", "b", "missing")]},
+        "a": {"dependsOn": [{"flag": "ancestor"}]},
+        "b": _BOOL_FLAG_DICT,
+        "ancestor": _BOOL_FLAG_DICT,
+        "unrelated": _BOOL_FLAG_DICT,
+    }
+    api = Mock()
+    api.retrieve_flag_configuration.return_value = FlagConfigResponse(flags=flags)
+    evaluator, wasm = _make_evaluator_with_mock_wasm(mock_api=api)
+    wasm.evaluate.return_value = _wasm_ok_response(cacheable=True)
+    evaluator.initialize()
+    try:
+        result = evaluator.resolve_boolean_details("child", False)
+        payload = wasm.evaluate.call_args.args[0].model_dump()
+        assert payload["dependsOn"] == {"a": flags["a"], "b": flags["b"]}
+        assert payload["flag"] == flags["child"]
+        assert result.flag_metadata["gofeatureflag_cacheable"] is True
+
+        evaluator.resolve_boolean_details("b", False)
+        assert "dependsOn" not in wasm.evaluate.call_args.args[0].model_dump()
+        api.retrieve_flag_configuration.assert_called_once()
+    finally:
+        evaluator.shutdown()
+
+
+@pytest.mark.parametrize(
+    "failed_fetch",
+    [
+        RuntimeError("expanded fetch failed"),
+        FlagConfigResponse(flags={"child": {"dependsOn": [{"flag": "another"}]}}),
+    ],
+    ids=["request-failed", "dependency-changed-during-fetch"],
+)
+def test_filtered_parent_refresh_uses_one_snapshot_and_keeps_parent_private(
+    failed_fetch,
+):
+    child = {"dependsOn": [{"flag": "parent", "variation": "on"}]}
+    api = Mock()
+    api.retrieve_flag_configuration.side_effect = [
+        FlagConfigResponse(flags={"child": {**child, "version": "old"}}),
+        FlagConfigResponse(
+            etag="v1", flags={"child": child, "parent": {"version": "1"}}
+        ),
+        FlagConfigResponse(
+            etag="v2", flags={"child": child, "parent": {"version": "2"}}
+        ),
+        FlagConfigResponse(
+            etag="v3", flags={"child": {"dependsOn": [{"flag": "new"}]}}
+        ),
+        failed_fetch,
+        None,
+    ]
+    options = GoFeatureFlagOptions(
+        endpoint="http://localhost:1031", evaluation_flag_list=["child"]
+    )
+    evaluator, wasm = _make_evaluator_with_mock_wasm(options, api)
+    evaluator._on_configuration_changed = Mock()
+    wasm.evaluate.return_value = _wasm_ok_response()
+    evaluator.initialize()
+    try:
+        with pytest.raises(FlagNotFoundError):
+            evaluator.resolve_boolean_details("parent", False)
+        # Initial load, parent-only update, failed refresh, then 304.
+        for index, version in enumerate(("1", "2", "2", "2")):
+            if index:
+                evaluator._refresh_flag_configuration()
+            evaluator.resolve_boolean_details("child", False)
+            payload = wasm.evaluate.call_args.args[0]
+            assert payload.flag == child
+            assert payload.dependsOn == {"parent": {"version": version}}
+        evaluator._on_configuration_changed.assert_called_once_with(["child"])
+        assert api.retrieve_flag_configuration.call_args_list == [
+            call(flags=["child"], etag=None),
+            call(flags=["child", "parent"]),
+            call(flags=["child", "parent"], etag="v1"),
+            call(flags=["child", "parent"], etag="v2"),
+            call(flags=["child", "new"]),
+            call(flags=["child", "parent"], etag="v2"),
+        ]
+    finally:
+        evaluator.shutdown()
 
 
 def test_poll_delay_is_jittered_around_the_configured_interval():

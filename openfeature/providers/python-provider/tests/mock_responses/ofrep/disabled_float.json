@@ -1,6 +1,6 @@
 {
   "key": "disabled_float",
-  "value": 123.45,
+  "value": null,
   "reason": "DISABLED",
-  "variant": "defaultSdk"
+  "variant": "SdkDefault"
 }

@@ -6,6 +6,7 @@ their client here, so authentication, headers and timeout are identical on both
 paths by construction rather than duplicated and left to drift apart.
 """
 
+import json
 from typing import Callable, Optional
 
 from openfeature.contrib.provider.ofrep import OFREPProvider
@@ -14,6 +15,29 @@ from gofeatureflag_python_provider.options import GoFeatureFlagOptions
 
 # Used when no timeout is configured. Matches the flag-configuration client.
 DEFAULT_TIMEOUT_SECONDS = 10.0
+
+
+def _use_sdk_default_for_disabled(response, **kwargs):
+    """Let OFREP apply the caller's default when the proxy sends a disabled null.
+
+    The OFREP client defaults an absent value but type-checks an explicit null.
+    Keep the reason, variant and dependency metadata from the same response.
+    """
+    if response.status_code != 200 or b'"DISABLED"' not in response.content:
+        return response
+    try:
+        data = response.json()
+    except ValueError:
+        return response  # Let OFREP report the parse error.
+    if (
+        isinstance(data, dict)
+        and data.get("reason") == "DISABLED"
+        and "value" in data
+        and data["value"] is None
+    ):
+        del data["value"]
+        response._content = json.dumps(data).encode("utf-8")
+    return response
 
 
 def build_ofrep_provider(options: GoFeatureFlagOptions):
@@ -47,8 +71,10 @@ def build_ofrep_provider(options: GoFeatureFlagOptions):
         if options.timeout is not None
         else DEFAULT_TIMEOUT_SECONDS
     )
-    return OFREPProvider(
+    provider = OFREPProvider(
         base_url=str(options.endpoint).rstrip("/"),
         headers_factory=headers_factory,
         timeout=timeout_seconds,
     )
+    provider.session.hooks["response"].append(_use_sdk_default_for_disabled)
+    return provider

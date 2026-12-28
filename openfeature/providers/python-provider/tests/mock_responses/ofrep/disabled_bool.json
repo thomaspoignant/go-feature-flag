@@ -1,6 +1,6 @@
 {
   "key": "disabled_bool",
-  "value": false,
+  "value": null,
   "reason": "DISABLED",
-  "variant": "defaultSdk"
+  "variant": "SdkDefault"
 }

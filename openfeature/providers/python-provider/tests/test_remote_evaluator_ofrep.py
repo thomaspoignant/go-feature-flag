@@ -5,9 +5,13 @@ Tests for RemoteEvaluator OFREP bridge (delegation to openfeature-provider-ofrep
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import patch
 
+import pytest
+import requests
 from openfeature.evaluation_context import EvaluationContext
+from openfeature.exception import TypeMismatchError
 from openfeature.flag_evaluation import FlagResolutionDetails, Reason
 
 from gofeatureflag_python_provider.evaluator.remote_evaluator import RemoteEvaluator
@@ -16,6 +20,24 @@ from gofeatureflag_python_provider.options import GoFeatureFlagOptions
 
 def _make_options(endpoint: str = "http://localhost:1031", api_key: str | None = None):
     return GoFeatureFlagOptions(endpoint=endpoint, api_key=api_key)
+
+
+@pytest.mark.parametrize("reason,value", [("STATIC", None), ("DISABLED", "false")])
+@patch("requests.adapters.HTTPAdapter.send")
+def test_remote_only_defaults_a_disabled_null(mock_send, reason, value):
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps(
+        {
+            "reason": reason,
+            "value": value,
+            "variant": "off",
+            "metadata": {"description": "DISABLED"},
+        }
+    ).encode()
+    mock_send.return_value = response
+    with pytest.raises(TypeMismatchError):
+        RemoteEvaluator(_make_options()).resolve_boolean_details("flag", True)
 
 
 @patch("gofeatureflag_python_provider.services.ofrep.OFREPProvider")

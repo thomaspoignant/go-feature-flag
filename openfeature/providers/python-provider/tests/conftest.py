@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import socket
+import subprocess
 import tempfile
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 import pytest
 import requests
@@ -94,7 +97,7 @@ def _write_relay_proxy_config(directory: Path) -> None:
     (directory / "goff-proxy.yaml").write_text(yaml.safe_dump(config))
 
 
-def _wait_until_healthy(endpoint: str, container) -> None:
+def _wait_until_healthy(endpoint: str, logs: Callable[[], str]) -> None:
     """Block until the relay proxy answers /health, or give up with its logs.
 
     /health lives on the API port here because monitoringPort defaults to 0.
@@ -110,10 +113,9 @@ def _wait_until_healthy(endpoint: str, container) -> None:
             pass
         time.sleep(_HEALTH_POLL_INTERVAL_SECONDS)
 
-    logs = container.get_logs()[0].decode("utf-8", errors="replace")
     raise RuntimeError(
         f"relay proxy at {endpoint} was not healthy after "
-        f"{_HEALTH_TIMEOUT_SECONDS}s. Container logs:\n{logs}"
+        f"{_HEALTH_TIMEOUT_SECONDS}s. Relay logs:\n{logs()}"
     )
 
 
@@ -124,6 +126,8 @@ def relay_proxy() -> Iterator[str]:
     Session-scoped: booting one costs a few seconds, and every test using it only
     reads flags, so there is no state to isolate between them.
     """
+    if not docker_is_available():
+        pytest.skip("Docker is not available")
     from testcontainers.core.container import DockerContainer
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -142,5 +146,68 @@ def relay_proxy() -> Iterator[str]:
                 f"http://{container.get_container_host_ip()}:"
                 f"{container.get_exposed_port(RELAY_PROXY_PORT)}"
             )
-            _wait_until_healthy(endpoint, container)
+            _wait_until_healthy(
+                endpoint,
+                lambda: container.get_logs()[0].decode("utf-8", errors="replace"),
+            )
             yield endpoint
+
+
+@pytest.fixture
+def parent_relay_proxy(
+    tmp_path: Path, parent_variant: str
+) -> Iterator[tuple[str, str]]:
+    """Run the relay and WASI built from the same checkout against the parent fixture."""
+    root = _TESTS_DIR.resolve().parents[3]
+    binaries = Path(os.environ.get("GOFF_TEST_BIN_DIR", root / "out/bin")).resolve()
+    relay = binaries / "relayproxy"
+    wasi = binaries / "gofeatureflag-evaluation.wasi"
+    if "GOFF_TEST_BIN_DIR" not in os.environ and not (
+        relay.is_file() and wasi.is_file()
+    ):
+        pytest.skip("Run make build-relayproxy build-wasi to test the local binaries")
+
+    source = root / "testdata/flag-config-parent-flag.yaml"
+    if parent_variant != "disabled":
+        flags = yaml.safe_load(source.read_text())
+        if parent_variant == "missing":
+            del flags["parent"]
+        else:
+            flags["parent"]["defaultRule"]["variation"] = parent_variant
+        source = tmp_path / "flags.yaml"
+        source.write_text(yaml.safe_dump(flags))
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    config = tmp_path / "goff-proxy.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "server": {"mode": "http", "host": "127.0.0.1", "port": port},
+                "retriever": {
+                    "kind": "file",
+                    "path": str(source),
+                    "fileFormat": "yaml",
+                },
+                "startWithRetrieverError": False,
+            }
+        )
+    )
+    log = tmp_path / "relay.log"
+    with log.open("w") as output, subprocess.Popen(
+        [relay, "--config", config],
+        cwd=tmp_path,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            _wait_until_healthy(endpoint, log.read_text)
+            yield endpoint, str(wasi)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()

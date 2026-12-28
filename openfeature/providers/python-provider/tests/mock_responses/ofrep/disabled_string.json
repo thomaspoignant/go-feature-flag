@@ -1,6 +1,6 @@
 {
   "key": "disabled_string",
-  "value": "default",
+  "value": null,
   "reason": "DISABLED",
-  "variant": "defaultSdk"
+  "variant": "SdkDefault"
 }

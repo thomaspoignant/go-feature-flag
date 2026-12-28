@@ -1,4 +1,4 @@
-"""Real evaluations against a relay proxy running in a container.
+"""Real evaluations against a containerised or locally built relay proxy.
 
 Every other test in this suite mocks the transport: the in-process tests patch
 urllib3 and replay a recorded /v1/flag/configuration body, the remote tests build
@@ -14,7 +14,8 @@ evaluation modes. Expectations are deliberately identical to the ones in
 test_gofeatureflag_provider_inprocess.py, so a mock that drifts from reality
 fails here.
 
-Skipped when no Docker daemon is reachable.
+The parent flag tests use the local relay and WASI builds. The remaining tests
+use a Docker daemon when available.
 """
 
 from __future__ import annotations
@@ -30,11 +31,6 @@ from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode
 from openfeature.flag_evaluation import Reason
-from tests.conftest import docker_is_available
-
-pytestmark = pytest.mark.skipif(
-    not docker_is_available(), reason="Docker is not available"
-)
 
 _EVALUATION_TYPES = [EvaluationType.INPROCESS, EvaluationType.REMOTE]
 
@@ -55,8 +51,8 @@ _default_evaluation_ctx = EvaluationContext(
 
 
 @contextmanager
-def _client(endpoint: str, evaluation_type: EvaluationType) -> Generator:
-    """An OpenFeature client backed by the containerised relay proxy.
+def _client(endpoint: str, evaluation_type: EvaluationType, **options) -> Generator:
+    """An OpenFeature client backed by a real relay proxy.
 
     The OpenFeature api is a process-wide singleton, so the provider has to be
     torn down even when the test body fails, and each client needs its own domain
@@ -69,6 +65,7 @@ def _client(endpoint: str, evaluation_type: EvaluationType) -> Generator:
             # Not what these tests exercise, and its background flush thread would
             # only add noise and flake.
             disable_data_collection=True,
+            **options,
         )
     )
     api.set_provider_and_wait(provider)
@@ -160,22 +157,6 @@ def test_should_resolve_valid_object_flag_with_targeting_match(
 
 @pytest.mark.parametrize("evaluation_type", _EVALUATION_TYPES)
 def test_should_use_default_value_if_flag_is_disabled(relay_proxy, evaluation_type):
-    """A disabled flag yields the caller's default — but not by the same route.
-
-    The two modes genuinely disagree on how they get there, so this asserts what
-    each really does rather than something vague enough to cover both.
-
-    In-process reports it cleanly: reason DISABLED, variant SdkDefault, no error.
-    Remote cannot, because the relay proxy answers OFREP with a null value
-    ({"value": null, "reason": "DISABLED", "variant": "SdkDefault"}) and the OFREP
-    client type-checks that null against the requested bool before the DISABLED
-    reason is ever considered. The caller still gets its default, but by way of a
-    TYPE_MISMATCH error rather than a disabled verdict.
-
-    If that is ever reconciled, this test should fail and be updated — which is
-    the point of pinning it. See tests/mock_responses/ofrep/disabled_bool.json,
-    which records a `false` value where the proxy sends null and so hides this.
-    """
     with _client(relay_proxy, evaluation_type) as client:
         got = client.get_boolean_details(
             flag_key="disabled_bool",
@@ -183,17 +164,57 @@ def test_should_use_default_value_if_flag_is_disabled(relay_proxy, evaluation_ty
             evaluation_context=_default_evaluation_ctx,
         )
         assert got.flag_key == "disabled_bool"
-        # The caller's default, not the flag's own variations, either way.
         assert got.value is True
+        assert got.variant == "SdkDefault"
+        assert got.reason == Reason.DISABLED
+        assert got.error_code is None
 
-        if evaluation_type == EvaluationType.INPROCESS:
-            assert got.variant == "SdkDefault"
-            assert got.reason == Reason.DISABLED
-            assert got.error_code is None
+
+@pytest.mark.parametrize(
+    "parent_variant,unmet_reason",
+    [
+        ("disabled", "variation not met"),
+        ("enabled", None),
+        ("missing", "parent not found"),
+    ],
+)
+def test_parent_flags_agree(parent_relay_proxy, parent_variant, unmet_reason):
+    """Compare every SDK detail, including metadata, with both boolean defaults."""
+    endpoint, wasi = parent_relay_proxy
+    ctx = EvaluationContext(targeting_key="parent-test")
+    with _client(endpoint, EvaluationType.REMOTE) as client:
+        remote = {
+            default: client.get_boolean_details("child", default, ctx)
+            for default in (True, False)
+        }
+        parent = client.get_boolean_details("parent", True, ctx)
+
+    for default, result in remote.items():
+        assert result.error_code is None
+        assert result.value is (default if unmet_reason else True)
+        assert result.reason == (Reason.DISABLED if unmet_reason else Reason.STATIC)
+        assert result.variant == ("SdkDefault" if unmet_reason else "enabled")
+        if unmet_reason:
+            assert result.flag_metadata["unmetDependsOnFlagName"] == "parent"
+            assert result.flag_metadata["unmetDependsOnReason"] == unmet_reason
         else:
-            assert got.variant is None
-            assert got.reason == Reason.ERROR
-            assert got.error_code == ErrorCode.TYPE_MISMATCH
+            assert "unmetDependsOnReason" not in result.flag_metadata
+
+    for keys in (None, ["child"]):
+        with _client(
+            endpoint,
+            EvaluationType.INPROCESS,
+            wasm_file_path=wasi,
+            evaluation_flag_list=keys,
+            wasm_pool_size=1,
+        ) as client:
+            for default, expected in remote.items():
+                assert client.get_boolean_details("child", default, ctx) == expected
+            local_parent = client.get_boolean_details("parent", True, ctx)
+            if keys or parent_variant == "missing":
+                assert local_parent.error_code == ErrorCode.FLAG_NOT_FOUND
+            else:
+                assert local_parent == parent
 
 
 @pytest.mark.parametrize("evaluation_type", _EVALUATION_TYPES)

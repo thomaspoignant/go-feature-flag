@@ -1,8 +1,6 @@
 {
   "key": "disabled_object",
-  "value": {
-    "default": true
-  },
+  "value": null,
   "reason": "DISABLED",
-  "variant": "defaultSdk"
+  "variant": "SdkDefault"
 }

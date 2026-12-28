@@ -40,9 +40,6 @@ def _mock_session_response(status_code: int, json_body):
     # OFREP expects "variant"; mock files use "variationType"
     if "variationType" in data and "variant" not in data:
         data["variant"] = data["variationType"]
-    # When disabled, variant is typically None
-    if data.get("reason") == "DISABLED":
-        data["variant"] = None
     mock = Mock()
     mock.status_code = int(status_code) if isinstance(status_code, str) else status_code
     mock.json.return_value = data
@@ -326,18 +323,45 @@ def test_should_resolve_a_valid_boolean_flag_with_targeting_match_reason_without
 #     assert "True" == res.variant
 
 
-@patch("requests.Session.post")
-def test_should_use_boolean_default_value_if_the_flag_is_disabled(mock_post):
-    flag_key = "disabled_bool"
-    default_value = False
-    res = _generic_test(
-        mock_post, flag_key, default_value, _default_evaluation_ctx, "bool"
+@pytest.mark.parametrize(
+    "flag_key,method,default",
+    [
+        ("disabled_bool", "get_boolean_details", False),
+        ("disabled_bool", "get_boolean_details", True),
+        ("disabled_string", "get_string_details", "default"),
+        ("disabled_int", "get_integer_details", 1225),
+        ("disabled_float", "get_float_details", 1200.25),
+        ("disabled_object", "get_object_details", {"default": True}),
+    ],
+)
+@patch("requests.adapters.HTTPAdapter.send")
+def test_should_use_sdk_default_if_the_flag_is_disabled(
+    mock_send, flag_key, method, default
+):
+    # Mock below Session.post so the real OFREP response hook runs.
+    response = requests.Response()
+    response.status_code = 200
+    response._content = _read_mock_file(flag_key).encode()
+    mock_send.return_value = response
+    provider = GoFeatureFlagProvider(
+        options=GoFeatureFlagOptions(
+            endpoint="http://localhost:1031",
+            evaluation_type=EvaluationType.REMOTE,
+            disable_data_collection=True,
+        )
     )
-    assert flag_key == res.flag_key
-    assert res.value is False
-    assert res.error_code is None
-    assert Reason.DISABLED == res.reason
-    assert res.variant is None
+    api.set_provider_and_wait(provider)
+    try:
+        resolve = getattr(api.get_client(), method)
+        res = resolve(flag_key, default, _default_evaluation_ctx)
+        assert res.flag_key == flag_key
+        assert res.value == default
+        assert res.error_code is None
+        assert res.reason == Reason.DISABLED
+        assert res.variant == "SdkDefault"
+        mock_send.assert_called_once()
+    finally:
+        api.shutdown()
 
 
 @patch("requests.Session.post")
@@ -371,20 +395,6 @@ def test_should_resolve_a_valid_string_flag_with_targeting_match_reason(mock_pos
 
 
 @patch("requests.Session.post")
-def test_should_use_string_default_value_if_the_flag_is_disabled(mock_post):
-    flag_key = "disabled_string"
-    default_value = "default"
-    res = _generic_test(
-        mock_post, flag_key, default_value, _default_evaluation_ctx, "string"
-    )
-    assert flag_key == res.flag_key
-    assert res.value == "default"
-    assert res.error_code is None
-    assert res.reason == Reason.DISABLED
-    assert res.variant is None
-
-
-@patch("requests.Session.post")
 def test_should_return_an_error_if_we_expect_a_integer_and_got_another_type(
     mock_post,
 ):
@@ -412,20 +422,6 @@ def test_should_resolve_a_valid_integer_flag_with_targeting_match_reason(mock_po
     assert res.error_code is None
     assert res.reason == Reason.TARGETING_MATCH.value
     assert res.variant == "True"
-
-
-@patch("requests.Session.post")
-def test_should_use_integer_default_value_if_the_flag_is_disabled(mock_post):
-    flag_key = "disabled_int"
-    default_value = 1225
-    res = _generic_test(
-        mock_post, flag_key, default_value, _default_evaluation_ctx, "int"
-    )
-    assert flag_key == res.flag_key
-    # assert res.value == 1225
-    assert res.error_code is None
-    assert res.reason == Reason.DISABLED
-    assert res.variant is None
 
 
 @patch("requests.Session.post")
@@ -457,20 +453,6 @@ def test_should_return_an_error_if_we_expect_a_integer_and_double_type(mock_post
 
 
 @patch("requests.Session.post")
-def test_should_use_double_default_value_if_the_flag_is_disabled(mock_post):
-    flag_key = "disabled_float"
-    default_value = 1200.25
-    res = _generic_test(
-        mock_post, flag_key, default_value, _default_evaluation_ctx, "float"
-    )
-    assert flag_key == res.flag_key
-    assert default_value == 1200.25
-    assert res.error_code is None
-    assert Reason.DISABLED == res.reason
-    assert res.variant is None
-
-
-@patch("requests.Session.post")
 def test_should_resolve_a_valid_value_flag_with_targeting_match_reason(mock_post):
     flag_key = "object_key"
     default_value = None
@@ -488,21 +470,6 @@ def test_should_resolve_a_valid_value_flag_with_targeting_match_reason(mock_post
     assert res.error_code is None
     assert Reason.TARGETING_MATCH.value == res.reason
     assert "True" == res.variant
-
-
-@patch("requests.Session.post")
-def test_should_use_object_default_value_if_the_flag_is_disabled(mock_post):
-    flag_key = "disabled_object"
-    default_value = {"default": True}
-    res = _generic_test(
-        mock_post, flag_key, default_value, _default_evaluation_ctx, "object"
-    )
-    print(res)
-    assert flag_key == res.flag_key
-    assert {"default": True} == res.value
-    assert res.error_code is None
-    assert Reason.DISABLED == res.reason
-    assert res.variant is None
 
 
 @patch("requests.Session.post")

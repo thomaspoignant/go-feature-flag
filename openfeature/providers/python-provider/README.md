@@ -150,6 +150,11 @@ For local development, build both from the repository root with
 with the same evaluation context and SDK default. A user with `beta` set to `false`
 should receive that default in both modes.
 
+To compare both modes when a parent matches, differs or is missing, run
+`uv run pytest tests/test_integration_relayproxy.py -k parent_flags` from the
+Python provider directory. The tests use `testdata/flag-config-parent-flag.yaml`.
+Set `GOFF_TEST_BIN_DIR` if the binaries are outside `out/bin`.
+
 ## Logging
 
 Every module logs through the standard library under the **`gofeatureflag_python_provider`**
