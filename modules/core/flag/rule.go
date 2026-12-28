@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -362,18 +363,30 @@ func (r *Rule) MergeRules(updatedRule Rule) {
 	if updatedRule.ProgressiveRollout != nil {
 		c := r.GetProgressiveRollout()
 		if updatedRule.ProgressiveRollout.Initial != nil {
-			c.Initial.mergeStep(updatedRule.ProgressiveRollout.Initial)
+			var initial ProgressiveRolloutStep
+			if c.Initial != nil {
+				initial = *c.Initial
+			}
+			initial.mergeStep(updatedRule.ProgressiveRollout.Initial)
+			c.Initial = &initial
 		}
 
 		if updatedRule.ProgressiveRollout.End != nil {
-			c.End.mergeStep(updatedRule.ProgressiveRollout.End)
+			var end ProgressiveRolloutStep
+			if c.End != nil {
+				end = *c.End
+			}
+			end.mergeStep(updatedRule.ProgressiveRollout.End)
+			c.End = &end
 		}
 		r.ProgressiveRollout = &c
 	}
 
 	if updatedRule.Percentages != nil {
 		updatedPercentages := updatedRule.GetPercentages()
-		mergedPercentages := r.GetPercentages()
+		existingPercentages := r.GetPercentages()
+		mergedPercentages := make(map[string]float64, len(existingPercentages)+len(updatedPercentages))
+		maps.Copy(mergedPercentages, existingPercentages)
 		for key, percentage := range updatedPercentages {
 			// When you set a negative percentage we are not taking it in consideration.
 			if percentage < 0 {
@@ -455,8 +468,9 @@ func (r *Rule) GetProgressiveRollout() ProgressiveRollout {
 // If you want to edit a rule this rule should have a name already to be able to
 // target the updates to the right place.
 func MergeSetOfRules(initialRules, updates []Rule) *[]Rule {
-	collection := initialRules
-	modified := make(map[string]Rule, 0)
+	collection := make([]Rule, len(initialRules), len(initialRules)+len(updates))
+	copy(collection, initialRules)
+	modified := make(map[string]Rule, len(updates))
 	for _, update := range updates {
 		ruleName := update.Name
 		if ruleName != nil {
@@ -464,7 +478,7 @@ func MergeSetOfRules(initialRules, updates []Rule) *[]Rule {
 		}
 	}
 
-	mergedUpdates := make([]string, 0)
+	mergedUpdates := make([]string, 0, len(updates))
 	for index, rule := range collection {
 		if _, ok := modified[rule.GetName()]; ok {
 			rule.MergeRules(modified[rule.GetName()])

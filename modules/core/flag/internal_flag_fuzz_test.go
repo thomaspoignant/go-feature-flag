@@ -55,8 +55,8 @@ func FuzzInternalFlagValue(f *testing.F) {
 		// so any flag must evaluate without panicking.
 		_, details := internalFlag.Value("my-flag", evalCtx, Context{})
 
-		flagAtDate, err := internalFlag.applyScheduledRolloutSteps(date)
-		if err != nil || hasKnownFlagGap(flagAtDate) || flagAtDate.IsValid() != nil {
+		flagAtDate := internalFlag.applyScheduledRolloutSteps(date)
+		if hasKnownFlagGap(flagAtDate) || flagAtDate.IsValid() != nil {
 			return
 		}
 		assert.NotEqual(t, ErrorFlagConfiguration, details.ErrorCode, "%s", details.ErrorMessage)

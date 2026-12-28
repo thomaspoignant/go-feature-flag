@@ -199,6 +199,77 @@ func TestInternalFlag_Value_DoesNotModifySharedState(t *testing.T) {
 			wantReason:  flag.ReasonTargetingMatchSplit,
 		},
 		{
+			name: "scheduled steps updating default rule, variations, experimentation and base rule do not modify shared flag",
+			flag: &flag.InternalFlag{
+				Variations: &map[string]*any{
+					"legacy": testconvert.Interface("legacy"),
+					"new":    testconvert.Interface("new"),
+				},
+				Rules: &[]flag.Rule{{
+					Name:        testconvert.String("canary"),
+					Query:       testconvert.String(`canary eq true`),
+					Percentages: &map[string]float64{"new": 10, "legacy": 90},
+				}},
+				DefaultRule: &flag.Rule{
+					Percentages: &map[string]float64{"new": 0, "legacy": 100},
+				},
+				Experimentation: &flag.ExperimentationRollout{
+					Start: testconvert.Time(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)),
+					End:   testconvert.Time(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)),
+				},
+				Metadata: &map[string]any{"owner": "core"},
+				Scheduled: &[]flag.ScheduledStep{
+					{
+						Date: testconvert.Time(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)),
+						InternalFlag: flag.InternalFlag{
+							Variations: &map[string]*any{"new": testconvert.Interface("v2")},
+							Rules: &[]flag.Rule{{
+								Name:        testconvert.String("canary"),
+								Percentages: &map[string]float64{"new": 100, "legacy": -1},
+							}},
+							DefaultRule: &flag.Rule{
+								Percentages: &map[string]float64{"new": 100, "legacy": -1},
+							},
+							Experimentation: &flag.ExperimentationRollout{
+								End: testconvert.Time(time.Date(2101, 1, 1, 0, 0, 0, 0, time.UTC)),
+							},
+						},
+					},
+					{
+						Date: testconvert.Time(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+						InternalFlag: flag.InternalFlag{
+							Variations: &map[string]*any{"new": testconvert.Interface("v3")},
+						},
+					},
+				},
+			},
+			ctx:         datedCtx("user-1"),
+			flagContext: flag.Context{DefaultSdkValue: "default"},
+			wantValue:   "v3",
+			wantReason:  flag.ReasonDefault,
+		},
+		{
+			name: "future-only scheduled steps leave flag unchanged under concurrent evaluation",
+			flag: &flag.InternalFlag{
+				Variations: &map[string]*any{
+					"old": testconvert.Interface("old"),
+					"new": testconvert.Interface("new"),
+				},
+				DefaultRule: &flag.Rule{VariationResult: testconvert.String("old")},
+				Metadata:    &map[string]any{"version": 1},
+				Scheduled: &[]flag.ScheduledStep{{
+					Date: testconvert.Time(time.Date(2199, 1, 1, 0, 0, 0, 0, time.UTC)),
+					InternalFlag: flag.InternalFlag{
+						DefaultRule: &flag.Rule{VariationResult: testconvert.String("new")},
+					},
+				}},
+			},
+			ctx:         datedCtx("user-1"),
+			flagContext: flag.Context{DefaultSdkValue: "default"},
+			wantValue:   "old",
+			wantReason:  flag.ReasonStatic,
+		},
+		{
 			name:        "progressive rollout without end percentage keeps it unset",
 			flag:        progressiveEnd(nil),
 			ctx:         ffcontext.NewEvaluationContext("user-1"),
@@ -454,6 +525,70 @@ func TestInternalFlag_Value_EvaluationContextUsed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, details := f.Value("my-flag", tt.ctx, flag.Context{EvaluationContextEnrichment: tt.enrichment})
 			assert.Equal(t, tt.want, details.EvaluationContextUsed)
+		})
+	}
+}
+
+func TestInternalFlag_Value_ScheduledMetadataPreservesTypes(t *testing.T) {
+	// 9007199254740993 cannot be represented exactly as float64 (rounds to 9007199254740992 in JSON).
+	const largeID = int64(9007199254740993)
+	const count = 42
+
+	makeFlag := func(steps *[]flag.ScheduledStep) *flag.InternalFlag {
+		return &flag.InternalFlag{
+			Variations: &map[string]*any{
+				"old": testconvert.Interface("old"),
+				"new": testconvert.Interface("new"),
+			},
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("old")},
+			Metadata:    &map[string]any{"id": largeID, "count": count},
+			Scheduled:   steps,
+		}
+	}
+
+	stepDate := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	steps := []flag.ScheduledStep{{
+		Date: testconvert.Time(stepDate),
+		InternalFlag: flag.InternalFlag{
+			DefaultRule: &flag.Rule{VariationResult: testconvert.String("new")},
+		},
+	}}
+
+	tests := []struct {
+		name      string
+		flag      *flag.InternalFlag
+		date      string
+		wantValue string
+	}{
+		{
+			name:      "no scheduled rollout",
+			flag:      makeFlag(nil),
+			date:      "2026-01-01T00:00:00Z",
+			wantValue: "old",
+		},
+		{
+			name:      "scheduled step not due yet",
+			flag:      makeFlag(&steps),
+			date:      "2026-01-01T00:00:00Z",
+			wantValue: "old",
+		},
+		{
+			name:      "scheduled step due",
+			flag:      makeFlag(&steps),
+			date:      "2026-07-01T00:00:00Z",
+			wantValue: "new",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ffcontext.NewEvaluationContextBuilder("user-1").
+				AddCustom("gofeatureflag", map[string]any{"currentDateTime": tt.date}).
+				Build()
+			got, details := tt.flag.Value("my-flag", ctx, flag.Context{DefaultSdkValue: "default"})
+			assert.Equal(t, tt.wantValue, got)
+			assert.Equal(t, largeID, details.Metadata["id"])
+			assert.Equal(t, count, details.Metadata["count"])
 		})
 	}
 }

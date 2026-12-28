@@ -1,12 +1,10 @@
 package flag
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
@@ -84,16 +82,7 @@ func (f *InternalFlag) Value(
 	}
 
 	evaluationDate := DateFromContextOrDefault(evaluationCtx, time.Now())
-	flag, err := f.applyScheduledRolloutSteps(evaluationDate)
-	if err != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:               VariationSDKDefault,
-			Reason:                ReasonError,
-			ErrorCode:             ErrorCodeGeneral,
-			ErrorMessage:          err.Error(),
-			EvaluationContextUsed: evaluationCtx,
-		}
-	}
+	flag := f.applyScheduledRolloutSteps(evaluationDate)
 
 	key, keyError := flag.GetBucketingKeyValue(evaluationCtx)
 	if keyError != nil {
@@ -221,44 +210,23 @@ func (f *InternalFlag) selectVariation(
 	}, nil
 }
 
-// nolint: gocognit
 // applyScheduledRolloutSteps is checking if the flag has a scheduled rollout configured.
 // If yes we merge the changes to the current flag.
-func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) (*InternalFlag, error) {
-	if f.Scheduled == nil {
-		return f, nil
+func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) *InternalFlag {
+	if f.Scheduled == nil || len(*f.Scheduled) == 0 {
+		return f
 	}
 
-	// We are doing a deep copy the flag to avoid modifying the original flag.
-	// The deep copy is done to fix this issue https://github.com/thomaspoignant/go-feature-flag/issues/2256
-	data, err := json.Marshal(f)
-	if err != nil {
-		return &InternalFlag{}, err
-	}
-	var flagCopy *InternalFlag
-	if err := json.Unmarshal(data, &flagCopy); err != nil {
-		return &InternalFlag{}, err
-	}
-
-	// JSON decodes numbers in variations as float64, which can round large integers.
-	// Keep the private map and use the original typed values for it and each override.
-	maps.Copy(flagCopy.GetVariations(), f.GetVariations())
-
-	// A pointer to a nil slice is encoded as null and decodes to a nil pointer: no step to apply.
-	if flagCopy.Scheduled == nil {
-		return flagCopy, nil
-	}
-
-	// We only keep the steps that are already active (date in the past or now).
-	// The steps are read from the copy, not from f: merging a step keeps references to its
-	// percentages and progressive rollout, and a later step writes through them.
-	dueSteps := make([]ScheduledStep, 0, len(*flagCopy.Scheduled))
-	for i, step := range *flagCopy.Scheduled {
-		if step.Date != nil &&
-			(step.Date.Before(evaluationDate) || step.Date.Equal(evaluationDate)) {
-			step.Variations = (*f.Scheduled)[i].Variations
-			dueSteps = append(dueSteps, step)
+	scheduled := *f.Scheduled
+	var dueBuf [16]int
+	dueIndices := dueBuf[:0]
+	for i := range scheduled {
+		if scheduled[i].Date != nil && !scheduled[i].Date.After(evaluationDate) {
+			dueIndices = append(dueIndices, i)
 		}
+	}
+	if len(dueIndices) == 0 {
+		return f
 	}
 
 	// We apply the steps in chronological order (oldest first) so that, when
@@ -266,46 +234,93 @@ func (f *InternalFlag) applyScheduledRolloutSteps(evaluationDate time.Time) (*In
 	// regardless of the order they are declared in the configuration.
 	// The sort is stable so that steps sharing the exact same date keep their
 	// declaration order (the last one declared is applied last, and wins).
-	sort.SliceStable(dueSteps, func(i, j int) bool {
-		return dueSteps[i].Date.Before(*dueSteps[j].Date)
-	})
-
-	// We apply the scheduled rollout
-	for _, steps := range dueSteps {
-		flagCopy.Rules = MergeSetOfRules(flagCopy.GetRules(), steps.GetRules())
-		if steps.Disable != nil {
-			flagCopy.Disable = steps.Disable
-		}
-
-		if steps.TrackEvents != nil {
-			flagCopy.TrackEvents = steps.TrackEvents
-		}
-
-		if steps.DefaultRule != nil {
-			flagCopy.DefaultRule.MergeRules(*steps.DefaultRule)
-		}
-
-		if steps.Variations != nil {
-			maps.Copy(flagCopy.GetVariations(), steps.GetVariations())
-		}
-
-		if steps.Version != nil {
-			flagCopy.Version = steps.Version
-		}
-
-		if steps.Experimentation != nil {
-			if flagCopy.Experimentation == nil {
-				flagCopy.Experimentation = &ExperimentationRollout{}
-			}
-			if steps.Experimentation.Start != nil {
-				flagCopy.Experimentation.Start = steps.Experimentation.Start
-			}
-			if steps.Experimentation.End != nil {
-				flagCopy.Experimentation.End = steps.Experimentation.End
-			}
-		}
+	if len(dueIndices) > 1 {
+		slices.SortStableFunc(dueIndices, func(a, b int) int {
+			return scheduled[a].Date.Compare(*scheduled[b].Date)
+		})
 	}
-	return flagCopy, nil
+
+	// Copy only the fields that merging due steps writes to, so the shared flag and its
+	// scheduled steps are never modified during evaluation (see #2256) and metadata keeps
+	// its original Go types instead of going through JSON.
+	merger := scheduledRolloutMerger{flag: *f}
+	for _, idx := range dueIndices {
+		merger.applyStep(&scheduled[idx])
+	}
+	return &merger.flag
+}
+
+// scheduledRolloutMerger applies due scheduled steps into a shallow copy of an InternalFlag,
+// lazily cloning each mutable field on its first write so the shared flag is never modified.
+type scheduledRolloutMerger struct {
+	flag                  InternalFlag
+	defaultRuleCloned     bool
+	variationsCloned      bool
+	experimentationCloned bool
+}
+
+func (m *scheduledRolloutMerger) applyStep(step *ScheduledStep) {
+	if step.Rules != nil && len(*step.Rules) > 0 {
+		m.flag.Rules = MergeSetOfRules(m.flag.GetRules(), *step.Rules)
+	}
+	if step.Disable != nil {
+		m.flag.Disable = step.Disable
+	}
+	if step.TrackEvents != nil {
+		m.flag.TrackEvents = step.TrackEvents
+	}
+	if step.DefaultRule != nil {
+		m.mergeDefaultRule(*step.DefaultRule)
+	}
+	if step.Variations != nil {
+		m.mergeVariations(*step.Variations)
+	}
+	if step.Version != nil {
+		m.flag.Version = step.Version
+	}
+	if step.Experimentation != nil {
+		m.mergeExperimentation(step.Experimentation)
+	}
+}
+
+func (m *scheduledRolloutMerger) mergeDefaultRule(updated Rule) {
+	if !m.defaultRuleCloned {
+		var rule Rule
+		if m.flag.DefaultRule != nil {
+			rule = *m.flag.DefaultRule
+		}
+		m.flag.DefaultRule = &rule
+		m.defaultRuleCloned = true
+	}
+	m.flag.DefaultRule.MergeRules(updated)
+}
+
+func (m *scheduledRolloutMerger) mergeVariations(updated map[string]*any) {
+	if !m.variationsCloned {
+		existing := m.flag.GetVariations()
+		cloned := make(map[string]*any, len(existing)+len(updated))
+		maps.Copy(cloned, existing)
+		m.flag.Variations = &cloned
+		m.variationsCloned = true
+	}
+	maps.Copy(*m.flag.Variations, updated)
+}
+
+func (m *scheduledRolloutMerger) mergeExperimentation(updated *ExperimentationRollout) {
+	if !m.experimentationCloned {
+		var exp ExperimentationRollout
+		if m.flag.Experimentation != nil {
+			exp = *m.flag.Experimentation
+		}
+		m.flag.Experimentation = &exp
+		m.experimentationCloned = true
+	}
+	if updated.Start != nil {
+		m.flag.Experimentation.Start = updated.Start
+	}
+	if updated.End != nil {
+		m.flag.Experimentation.End = updated.End
+	}
 }
 
 // isExperimentationOver checks if we are in an experimentation or not
