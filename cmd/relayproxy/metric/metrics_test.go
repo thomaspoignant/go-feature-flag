@@ -200,6 +200,19 @@ func TestMetrics_IncFlagConfigurationCall(t *testing.T) {
 	assert.Equal(t, 3.0, testutil.ToFloat64(metricSrv.flagConfigurationCounter))
 }
 
+func TestMetrics_IncFlagChangeCall(t *testing.T) {
+	metricSrv, err := NewMetrics()
+	assert.NoError(t, err)
+
+	metricSrv.IncFlagChangeCall()
+	metricSrv.IncFlagChangeCall()
+	metricSrv.IncFlagChangeCall()
+
+	assert.Equal(t, 3.0, testutil.ToFloat64(metricSrv.flagChangeRequestCounter))
+	// the changes of the flags are counted by another metric
+	assert.Equal(t, 0.0, testutil.ToFloat64(metricSrv.flagChange))
+}
+
 func TestMetrics_IncGetManifestCall(t *testing.T) {
 	metricSrv, err := NewMetrics()
 	assert.NoError(t, err)

@@ -143,6 +143,13 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 		Subsystem: GOFFSubSystem,
 	})
 
+	// counts the number of calls to the flag change endpoint (flag_changes_total counts the changes of the flags)
+	flagChangeRequestCounter := prom.NewCounter(prom.CounterOpts{
+		Name:      "flag_change_requests_total",
+		Help:      "Counter events for number of flag change api requests.",
+		Subsystem: GOFFSubSystem,
+	})
+
 	// counts the number of calls to the manifest endpoint
 	getManifestCounter := prom.NewCounter(prom.CounterOpts{
 		Name:      "get_manifest_total",
@@ -165,6 +172,7 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 		forceRefreshCounter,
 		validateFlagsCounterVec,
 		flagConfigurationCounter,
+		flagChangeRequestCounter,
 		getManifestCounter,
 		versioncollector.NewCollector(GOFFSubSystem),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -194,6 +202,7 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 		forceRefreshCounter:      forceRefreshCounter,
 		validateFlagsCounterVec:  *validateFlagsCounterVec,
 		flagConfigurationCounter: flagConfigurationCounter,
+		flagChangeRequestCounter: flagChangeRequestCounter,
 		getManifestCounter:       getManifestCounter,
 		Registry:                 customRegistry,
 	}, nil
@@ -214,6 +223,7 @@ type Metrics struct {
 	forceRefreshCounter      prom.Counter
 	validateFlagsCounterVec  prom.CounterVec
 	flagConfigurationCounter prom.Counter
+	flagChangeRequestCounter prom.Counter
 	flagUpdateCounterVec     prom.CounterVec
 	flagDeleteCounterVec     prom.CounterVec
 	flagCreateCounterVec     prom.CounterVec
@@ -304,6 +314,13 @@ func (m *Metrics) IncFlagChange() {
 func (m *Metrics) IncFlagConfigurationCall() {
 	if m.flagConfigurationCounter != nil {
 		m.flagConfigurationCounter.Inc()
+	}
+}
+
+// IncFlagChangeCall is incrementing the counters when the flag change endpoint is called.
+func (m *Metrics) IncFlagChangeCall() {
+	if m.flagChangeRequestCounter != nil {
+		m.flagChangeRequestCounter.Inc()
 	}
 }
 
