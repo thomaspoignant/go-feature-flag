@@ -30,27 +30,45 @@ type Retriever struct {
 	BaseURL        string
 	Timeout        time.Duration
 	httpClient     internal.HTTPClient
-	logger         *fflog.FFLogger
 
-	// mu guards the rate limit fields: a forced refresh can run at the same time as the polling.
+	// mu guards the fields below: a forced refresh can run at the same time as the polling.
 	mu               sync.Mutex
+	logger           *fflog.FFLogger
+	status           retriever.Status
 	rateLimitedUntil time.Time
 	nearRateLimit    bool
 }
 
-// Init keeps the logger used to warn when the rate limit is close.
+// Init keeps the logger used to warn when the rate limit is close, and sets the status as ready.
 func (r *Retriever) Init(_ context.Context, logger *fflog.FFLogger) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.logger = logger
+	r.status = retriever.RetrieverReady
 	return nil
 }
 
-// Status is always ready: this retriever has nothing to connect to before calling Retrieve.
+// Status is the function returning the internal state of the retriever.
 func (r *Retriever) Status() retriever.Status {
-	return retriever.RetrieverReady
+	if r == nil {
+		return retriever.RetrieverNotReady
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status == "" {
+		return retriever.RetrieverNotReady
+	}
+	return r.status
 }
 
-// Shutdown has nothing to release.
+// Shutdown sets the status as not ready and forgets the rate limit, so that the retriever starts clean if it is
+// initialized again.
 func (r *Retriever) Shutdown(_ context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = retriever.RetrieverNotReady
+	r.rateLimitedUntil = time.Time{}
+	r.nearRateLimit = false
 	return nil
 }
 

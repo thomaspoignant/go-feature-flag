@@ -71,6 +71,42 @@ func TestRetriever_StopsCallingBitbucketWhenRateLimited(t *testing.T) {
 	})
 }
 
+func TestRetriever_CanBeUsedAgainAfterShutdown(t *testing.T) {
+	tests := []struct {
+		name            string
+		firstStatusCode int
+		wantFirstErr    assert.ErrorAssertionFunc
+	}{
+		{name: "after a successful call", firstStatusCode: http.StatusOK, wantFirstErr: assert.NoError},
+		{name: "during a rate limit pause", firstStatusCode: http.StatusTooManyRequests, wantFirstErr: assert.Error},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &bytes.Buffer{}
+			logger := &fflog.FFLogger{LeveledLogger: slog.New(slog.NewTextHandler(logs, nil))}
+			api := &bitbucketAPI{statusCode: tt.firstStatusCode, nearLimit: "true"}
+			r := newRetriever(api)
+			assert.Equal(t, retriever.RetrieverNotReady, r.Status())
+
+			require.NoError(t, r.Init(t.Context(), logger))
+			assert.Equal(t, retriever.RetrieverReady, r.Status())
+			_, err := r.Retrieve(t.Context())
+			tt.wantFirstErr(t, err)
+
+			require.NoError(t, r.Shutdown(t.Context()))
+			assert.Equal(t, retriever.RetrieverNotReady, r.Status())
+
+			api.statusCode = http.StatusOK
+			require.NoError(t, r.Init(t.Context(), logger))
+			assert.Equal(t, retriever.RetrieverReady, r.Status())
+			_, err = r.Retrieve(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, 2, api.calls)
+			assert.Equal(t, 2, strings.Count(logs.String(), "level=WARN"), "the warning starts again after a restart")
+		})
+	}
+}
+
 func TestRetriever_KeepsCallingBitbucketAfterOtherErrors(t *testing.T) {
 	api := &bitbucketAPI{statusCode: http.StatusInternalServerError}
 	r := newRetriever(api)
