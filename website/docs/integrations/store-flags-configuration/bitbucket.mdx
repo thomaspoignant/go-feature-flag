@@ -14,6 +14,9 @@ export const info = integrations.retrievers.find((r) => r.name === retrieverName
 
 :::tip
 Bitbucket has rate limits, be sure to correctly set your `PollingInterval` to avoid reaching the limit.
+
+**If the rate limit is reached, the retriever will log an error and will stop calling Bitbucket for 5 minutes.**
+It also logs a warning when Bitbucket reports that less than 20% of your requests remain.
 :::
 
 ## Configure the relay proxy
