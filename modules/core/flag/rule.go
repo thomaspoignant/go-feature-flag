@@ -253,17 +253,23 @@ func (r *Rule) EvaluatePercentageRollout(key, flagName string) (string, error) {
 	return variationName, nil
 }
 
-// IsDynamic is a function that allows to know if the rule has a dynamic result or not.
+// IsDynamic reports whether the rule can return different variations across users or over time.
 func (r *Rule) IsDynamic() bool {
-	hasPercentage100 := false
-	for _, percentage := range r.GetPercentages() {
-		if percentage == 100 {
-			hasPercentage100 = true
-			break
+	if r.ProgressiveRollout != nil {
+		return true
+	}
+
+	// Percentages are relative weights, so a weight of 100 can still be part of a split.
+	positiveWeights := 0
+	for _, weight := range r.GetPercentages() {
+		if weight > 0 {
+			positiveWeights++
+			if positiveWeights == 2 {
+				return true
+			}
 		}
 	}
-	return r.ProgressiveRollout != nil ||
-		(r.Percentages != nil && len(r.GetPercentages()) > 0 && !hasPercentage100)
+	return false
 }
 
 func (r *Rule) getVariationFromProgressiveRollout(
