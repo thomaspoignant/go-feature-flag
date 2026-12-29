@@ -6,10 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -566,6 +566,9 @@ func Test_websocket_write_timeout_from_service(t *testing.T) {
 // fragments add up to more than the read limit ends the connection with a "message too big" close.
 func Test_websocket_client_message_size_limit(t *testing.T) {
 	const fragmentSize = 1024
+	// Windows error codes of a read on a connection closed by the other side, the same two as in
+	// net/http. The syscall package only defines them on Windows.
+	const wsaConnAborted, wsaConnReset = syscall.Errno(10053), syscall.Errno(10054)
 	tests := []struct {
 		name      string
 		fragments int
@@ -634,8 +637,7 @@ func Test_websocket_client_message_size_limit(t *testing.T) {
 			}
 			select {
 			case err := <-readErr:
-				var socketErr *os.SyscallError
-				if tt.mayReset && errors.As(err, &socketErr) {
+				if tt.mayReset && (errors.Is(err, wsaConnReset) || errors.Is(err, wsaConnAborted)) {
 					return
 				}
 				assert.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig),
