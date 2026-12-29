@@ -121,14 +121,14 @@ func TestPIFlagChange_WithConfigChange(t *testing.T) {
 			errWF = os.WriteFile(file.Name(), content, 0644)
 			assert.NoError(t, errWF)
 
-			time.Sleep(1500 * time.Millisecond)
-
-			rec2 := httptest.NewRecorder()
-			c2 := e.NewContext(req, rec2)
-			c2.SetPath("/v1/flag/change")
-			handlerErr2 := ctrl.Handler(c2)
-			assert.NoError(t, handlerErr2)
-			assert.NotEqual(t, rec.Body.String(), rec2.Body.String(), "the response should change with the flags")
+			// Wait for the change instead of a fixed time: if a poll is slow or fails, the flags are
+			// only refreshed by the next one.
+			assert.Eventually(t, func() bool {
+				rec2 := httptest.NewRecorder()
+				c2 := e.NewContext(req, rec2)
+				c2.SetPath("/v1/flag/change")
+				return ctrl.Handler(c2) == nil && rec2.Body.String() != rec.Body.String()
+			}, 10*time.Second, 20*time.Millisecond, "the response should change with the flags")
 		})
 	}
 }
