@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -568,11 +570,15 @@ func Test_websocket_client_message_size_limit(t *testing.T) {
 		name      string
 		fragments int
 		wantClose bool
+		// mayReset also accepts a connection reset as the end of the connection.
+		mayReset bool
 	}{
 		{name: "small message is ignored", fragments: 1, wantClose: false},
 		{name: "message at the limit (4 KiB) is accepted", fragments: 4, wantClose: false},
 		{name: "message just over the limit closes the connection", fragments: 5, wantClose: true},
-		{name: "fragmented message over the limit closes the connection", fragments: 64, wantClose: true},
+		// The server closes without reading the rest of this message, which resets the connection.
+		// On Windows the reset can discard the close message before the client reads it.
+		{name: "fragmented message over the limit closes the connection", fragments: 64, wantClose: true, mayReset: runtime.GOOS == "windows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -628,6 +634,10 @@ func Test_websocket_client_message_size_limit(t *testing.T) {
 			}
 			select {
 			case err := <-readErr:
+				var socketErr *os.SyscallError
+				if tt.mayReset && errors.As(err, &socketErr) {
+					return
+				}
 				assert.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig),
 					"expected a message too big close error, got: %v", err)
 			case <-time.After(5 * time.Second):
