@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -63,6 +64,11 @@ type CommonFlagSet struct {
 
 	// Exporters is the exact same things than Exporter but allows to give more than 1 exporter at the time.
 	Exporters *[]ExporterConf `mapstructure:"exporters" koanf:"exporters"`
+
+	// ExporterCleanQueueInterval (optional) is the duration between each cleaning of the queue by the thread in charge
+	// of removing the old events.
+	// Default: 1 minute
+	ExporterCleanQueueInterval time.Duration `mapstructure:"exporterCleanQueueInterval" koanf:"exportercleanqueueinterval"`
 
 	// FileFormat (optional) is the format of the file to retrieve (available YAML, TOML and JSON)
 	// Default: YAML

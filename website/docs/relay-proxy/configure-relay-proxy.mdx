@@ -274,6 +274,18 @@ exporters:
     kafka:
       topic: "go-feature-flag-events"
 ```
+
+### `exporterCleanQueueInterval`
+
+This is the time interval between two cleanings of the events kept in memory for the exporters. A cleaning removes the events that all the exporters have already processed.
+
+- option name: `exporterCleanQueueInterval`
+- type: **duration** (e.g. `30s`, `5m`)
+- default: **`1m`** when omitted or set to `0`
+- mandatory: <NotMandatory />
+
+Nonzero values must be at least `1s`. Include a unit: numbers without a unit are read as nanoseconds, so `60000` is rejected.
+
 ### `notifiers`
 
 Notifiers is the configuration on where to notify a flag changes.
@@ -825,6 +837,12 @@ Configuration for retrieving flag configurations. Supports the same options as t
 Configuration for exporting evaluation data. Supports the same options as the main configuration.
 
 - [_see `exporters`_](#exporters)
+
+#### `flagSet.exporterCleanQueueInterval`
+
+The time interval between two cleanings of the events kept in memory for the exporters of this flag set.
+
+- [_see `exporterCleanQueueInterval`_](#exportercleanqueueinterval)
 
 #### `flagSet.notifiers`
 
