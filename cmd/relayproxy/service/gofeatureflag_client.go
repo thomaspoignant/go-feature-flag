@@ -121,6 +121,14 @@ func newClientConfig(
 		EvaluationContextEnrichment:     cFlagSet.EvaluationContextEnrichment,
 		PersistentFlagConfigurationFile: cFlagSet.PersistentFlagConfigurationFile,
 		Name:                            &cFlagSet.Name,
+
+		// Options the relay proxy does not use. They are listed because the linter (exhaustruct) requires all the
+		// options here, so that a new one cannot be forgotten.
+		Logger:       nil,                     //nolint:staticcheck // deprecated, replaced by LeveledLogger
+		Retriever:    nil,                     // everything is in Retrievers
+		DataExporter: ffclient.DataExporter{}, // everything is in DataExporters
+		Environment:  "",                      // ignored, replaced by EvaluationContextEnrichment
+		Offline:      false,                   // no such option in the relay proxy
 	}, nil
 }
 
