@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -770,6 +771,46 @@ func Test_PersistFlagConfigurationOnDisk(t *testing.T) {
 		return ok && len(flags3) == 7 && !bytes.Equal(contentP2, c)
 	}, eventuallyTimeout, eventuallyTick,
 		"the new flag configuration was never persisted on disk")
+}
+
+func Test_PersistentFlagConfigurationFile_FileFormat(t *testing.T) {
+	tests := []struct {
+		name       string
+		fileFormat string
+		flagFile   string
+	}{
+		{name: "yaml", fileFormat: "yaml", flagFile: "testdata/flag-config.yaml"},
+		{name: "json", fileFormat: "json", flagFile: "testdata/flag-config.json"},
+		{name: "toml", fileFormat: "toml", flagFile: "testdata/flag-config.toml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			persistFile := filepath.Join(t.TempDir(), "persisted-flags.yaml")
+
+			gffClient, err := ffclient.New(ffclient.Config{
+				PollingInterval:                 -1,
+				Retriever:                       &fileretriever.Retriever{Path: tt.flagFile},
+				FileFormat:                      tt.fileFormat,
+				PersistentFlagConfigurationFile: persistFile,
+			})
+			require.NoError(t, err)
+			// Close waits for the persistent file to be written.
+			gffClient.Close()
+
+			gffClient, err = ffclient.New(ffclient.Config{
+				PollingInterval:                 -1,
+				Retriever:                       &fileretriever.Retriever{Path: filepath.Join(t.TempDir(), "missing")},
+				FileFormat:                      tt.fileFormat,
+				PersistentFlagConfigurationFile: persistFile,
+			})
+			require.NoError(t, err)
+			defer gffClient.Close()
+
+			got, err := gffClient.BoolVariation("test-flag", ffcontext.NewEvaluationContext("random-key"), false)
+			require.NoError(t, err)
+			assert.True(t, got)
+		})
+	}
 }
 
 func TestUseCustomBucketingKey(t *testing.T) {

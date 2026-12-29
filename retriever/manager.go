@@ -261,7 +261,8 @@ func (m *Manager) retrievePersistentLocalDisk(ctx context.Context) error {
 		if _, err := os.Stat(m.config.PersistentFlagConfigurationFile); err == nil {
 			// we found the configuration file on the disk
 			r := &fileretriever.Retriever{Path: m.config.PersistentFlagConfigurationFile}
-			newFlags, err := retrieve(ctx, []Retriever{r}, m.config.FileFormat)
+			// The cache manager always writes this file in YAML, whatever the format of the flag files is.
+			newFlags, err := retrieve(ctx, []Retriever{r}, "yaml")
 			if err != nil {
 				return err
 			}
