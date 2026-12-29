@@ -55,7 +55,7 @@ func Test_ConstructMetadata(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := constructMetadata(tt.flagMetadata, tt.ruleName)
+			got := constructMetadataRule(tt.flagMetadata, tt.ruleName)
 			assert.Equal(t, tt.want, got)
 		})
 	}

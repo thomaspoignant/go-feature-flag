@@ -67,7 +67,8 @@ func (r *Rule) RequiresBucketing() bool {
 // If yes, it returns the variation you should use for this rule.
 func (r *Rule) Evaluate(key string, ctx ffcontext.Context, flagName string, isDefault bool,
 ) (string, error) {
-	v, err := r.evaluate(key, &queryContext{ctx: ctx}, flagName, isDefault)
+	queryCtx := &queryContext{ctx: ctx, evaluationDate: DateFromContextOrDefault(ctx, time.Now())}
+	v, err := r.evaluate(key, queryCtx, flagName, isDefault)
 	if errors.Is(err, errRuleNotApply) {
 		return "", &internalerror.RuleNotApplyError{Context: ctx}
 	}
@@ -88,7 +89,6 @@ func (r *Rule) evaluate(key string, queryCtx *queryContext, flagName string, isD
 		return "", fmt.Errorf("evaluate Rule: no key for bucketing-required rule")
 	}
 
-	evaluationDate := DateFromContextOrDefault(ctx, time.Now())
 	// check that we have an evaluation context
 	if ctx == nil {
 		return "", fmt.Errorf("evaluate Rule: no evaluation context")
@@ -106,7 +106,7 @@ func (r *Rule) evaluate(key string, queryCtx *queryContext, flagName string, isD
 		if key == "" {
 			return "", fmt.Errorf("progressive rollout requires a bucketing key")
 		}
-		return r.EvaluateProgressiveRollout(key, flagName, evaluationDate)
+		return r.EvaluateProgressiveRollout(key, flagName, queryCtx.evaluationDate)
 	}
 	if r.Percentages != nil && len(r.GetPercentages()) > 0 {
 		if key == "" {
@@ -127,6 +127,7 @@ func (r *Rule) evaluate(key string, queryCtx *queryContext, flagName string, isD
 // is shared the same way.
 type queryContext struct {
 	ctx                  ffcontext.Context
+	evaluationDate       time.Time
 	parsedEvalCtxAsMap   map[string]any
 	parsedEvalCtxAsBytes []byte
 	parsedEvalCtxAsData  any
