@@ -2422,6 +2422,57 @@ func TestInternalFlag_Value(t *testing.T) {
 	}
 }
 
+func TestInternalFlag_WeightedRolloutReasons(t *testing.T) {
+	tests := []struct {
+		name          string
+		weights       map[string]float64
+		wantDefault   flag.ResolutionReason
+		wantTargeting flag.ResolutionReason
+	}{
+		{
+			name:          "two weights of 100",
+			weights:       map[string]float64{"on": 100, "off": 100},
+			wantDefault:   flag.ReasonSplit,
+			wantTargeting: flag.ReasonTargetingMatchSplit,
+		},
+		{
+			name:          "100 alongside another positive weight",
+			weights:       map[string]float64{"on": 100, "off": 25},
+			wantDefault:   flag.ReasonSplit,
+			wantTargeting: flag.ReasonTargetingMatchSplit,
+		},
+		{
+			name:          "only one positive weight below 100",
+			weights:       map[string]float64{"on": 25, "off": 0},
+			wantDefault:   flag.ReasonStatic,
+			wantTargeting: flag.ReasonTargetingMatch,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := ffcontext.NewEvaluationContext("user-key")
+			f := flag.InternalFlag{
+				Variations: &map[string]*any{
+					"on":  testconvert.Interface(true),
+					"off": testconvert.Interface(false),
+				},
+				DefaultRule: &flag.Rule{Percentages: &tt.weights},
+			}
+			_, details := f.Value("parent", ctx, flag.Context{})
+			assert.Equal(t, tt.wantDefault, details.Reason)
+
+			f.Rules = &[]flag.Rule{{
+				Query:       testconvert.String(`key eq "user-key"`),
+				Percentages: &tt.weights,
+			}}
+			f.DefaultRule = &flag.Rule{VariationResult: testconvert.String("off")}
+			_, details = f.Value("parent", ctx, flag.Context{})
+			assert.Equal(t, tt.wantTargeting, details.Reason)
+		})
+	}
+}
+
 func TestInternalFlag_ValueWithBucketingKey(t *testing.T) {
 	type args struct {
 		flagName    string
