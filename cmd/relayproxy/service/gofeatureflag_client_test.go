@@ -598,6 +598,30 @@ func TestNewGoFeatureFlagClient_ProxyConfNil(t *testing.T) {
 	)
 }
 
+func Test_newClientConfig_ExporterCleanQueueInterval(t *testing.T) {
+	tests := []struct {
+		name     string
+		interval time.Duration
+	}{
+		{name: "not set", interval: 0},
+		{name: "set", interval: 5 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newClientConfig(&config.FlagSet{
+				CommonFlagSet: config.CommonFlagSet{
+					Retriever: &retrieverconf.RetrieverConf{
+						Kind: "file", Path: "../testdata/config/valid-file.yaml",
+					},
+					ExporterCleanQueueInterval: tt.interval,
+				},
+			}, zap.NewNop(), nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.interval, got.ExporterCleanQueueInterval)
+		})
+	}
+}
+
 func TestNewGoFeatureFlagClient_InvalidNotifierConfig(t *testing.T) {
 	tests := []struct {
 		name    string

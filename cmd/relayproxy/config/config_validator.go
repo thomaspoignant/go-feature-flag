@@ -93,6 +93,9 @@ func (c *Config) validateDefaultMode() error {
 	if err := validateExporters(c.Exporter, c.Exporters); err != nil {
 		return err
 	}
+	if err := validateExporterCleanQueueInterval(c.ExporterCleanQueueInterval); err != nil {
+		return err
+	}
 	if err := validateNotifiers(c.Notifiers); err != nil {
 		return err
 	}
@@ -173,6 +176,9 @@ func (c *Config) validateFlagSetCommonConfig(flagset *FlagSet) error {
 	if err := validateExporters(flagset.Exporter, flagset.Exporters); err != nil {
 		return err
 	}
+	if err := validateExporterCleanQueueInterval(flagset.ExporterCleanQueueInterval); err != nil {
+		return err
+	}
 
 	// Validate notifiers
 	if err := validateNotifiers(flagset.Notifiers); err != nil {
@@ -198,6 +204,15 @@ func validateRetrievers(retriever *retrieverconf.RetrieverConf, retrievers *[]re
 				return fmt.Errorf("retriever at index %d validation failed: %w", i, err)
 			}
 		}
+	}
+	return nil
+}
+
+// validateExporterCleanQueueInterval validates the exporterCleanQueueInterval option
+func validateExporterCleanQueueInterval(interval time.Duration) error {
+	// A number without unit is read as nanoseconds, and a negative interval panics when the exporter starts.
+	if interval != 0 && interval < time.Second {
+		return fmt.Errorf("exporterCleanQueueInterval must be at least 1s (e.g. \"1m\"), got %s", interval)
 	}
 	return nil
 }
