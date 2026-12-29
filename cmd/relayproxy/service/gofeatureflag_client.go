@@ -43,6 +43,23 @@ func NewGoFeatureFlagClient(
 	logger *zap.Logger,
 	notifiers []notifier.Notifier,
 ) (*ffclient.GoFeatureFlag, error) {
+	clientConfig, err := newClientConfig(cFlagSet, logger, notifiers)
+	if err != nil {
+		return nil, err
+	}
+	client, err := ffclient.New(*clientConfig)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// newClientConfig converts the configuration of a flagset into the configuration of its GO Feature Flag client.
+func newClientConfig(
+	cFlagSet *config.FlagSet,
+	logger *zap.Logger,
+	notifiers []notifier.Notifier,
+) (*ffclient.Config, error) {
 	var err error
 	if cFlagSet == nil {
 		return nil, fmt.Errorf("proxy config is empty")
@@ -86,7 +103,7 @@ func NewGoFeatureFlagClient(
 		disableNotifier, disableNotifierOnInit = notifier.DisableNever, false
 	}
 
-	f := ffclient.Config{
+	return &ffclient.Config{
 		PollingInterval: time.Duration(
 			cFlagSet.PollingInterval,
 		) * time.Millisecond,
@@ -96,6 +113,7 @@ func NewGoFeatureFlagClient(
 		Notifiers:                       notif,
 		FileFormat:                      cFlagSet.FileFormat,
 		DataExporters:                   exporters,
+		ExporterCleanQueueInterval:      cFlagSet.ExporterCleanQueueInterval,
 		StartWithRetrieverError:         cFlagSet.StartWithRetrieverError,
 		EnablePollingJitter:             cFlagSet.EnablePollingJitter,
 		DisableNotifier:                 disableNotifier,
@@ -103,12 +121,7 @@ func NewGoFeatureFlagClient(
 		EvaluationContextEnrichment:     cFlagSet.EvaluationContextEnrichment,
 		PersistentFlagConfigurationFile: cFlagSet.PersistentFlagConfigurationFile,
 		Name:                            &cFlagSet.Name,
-	}
-	client, err := ffclient.New(f)
-	if err != nil {
-		return nil, err
-	}
-	return client, nil
+	}, nil
 }
 
 // initFlagSetNotifiers builds the notifiers configured in the flagset.
