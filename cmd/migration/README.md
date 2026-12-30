@@ -11,7 +11,7 @@ Every user keeps the variation they had the day before.
 | Unleash      | yes    | yes   | streaming and polling  | browser          |
 | ConfigCat    | yes    | yes   | polling                | JavaScript       |
 | GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
-| Statsig      | yes    | yes   | polling                | browser          |
+| Statsig      | yes    | yes   | polling, see Limits    | see Limits       |
 | Flagsmith    | yes    | yes   | local, remote, realtime | JavaScript      |
 | Flipt        | yes    | yes   | polling and streaming  | JavaScript       |
 
@@ -167,9 +167,9 @@ OpenFeature providers do not know these fields.
   values, and the conditions added since (dates, starts or ends with, arrays). These flags are left out, so the
   application uses its default value; the import prints a warning with the reason for each of them. The hashed values
   are common in ConfigCat: write them in clear in the flag file (`isOneOf` instead of `isOneOfHashed`) to serve them.
-- Statsig: the SDKs built on its new core (`/v2`) do not always agree with its Go SDK, which this service follows: for
-  example `before` on a missing attribute. With this service they answer like with a document written from their source
-  code, but this was never compared with a real `/v2` document of Statsig. The import warns about the known cases.
+- Statsig: not ready for applications in production. The document sent to the SDKs changes some answers of the older Python
+  SDK (rules for everybody) and of the SDKs built on the new core (disabled gates, gates whose default is true, default
+  environment). Only the Go SDK is proven.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 
