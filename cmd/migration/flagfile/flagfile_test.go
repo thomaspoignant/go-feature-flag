@@ -1,6 +1,7 @@
 package flagfile_test
 
 import (
+	"encoding/json"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -104,5 +105,39 @@ func TestAnyText(t *testing.T) {
 	require.Len(t, got.Flags, len(want.Flags))
 	for key := range want.Flags {
 		require.Equal(t, want.Flags[key], got.Flags[key], "%q", key)
+	}
+}
+
+// TestAnyNumber checks that whole numbers are read back from the YAML, without losing a digit when they fit
+// in 64 bits, and as decimals beyond.
+func TestAnyNumber(t *testing.T) {
+	tests := []struct{ number, want string }{
+		{"0", "0"},
+		{"-1", "-1"},
+		{"1.50", "1.5"},
+		{"1e2", "100"},
+		{"9007199254740993", "9007199254740993"},
+		{"9223372036854775807", "9223372036854775807"},
+		{"9223372036854775808", "9223372036854775808"},
+		{"10000000000000000000", "10000000000000000000"},
+		{"18446744073709551615", "18446744073709551615"},
+		{"18446744073709551616", "18446744073709552000"},
+		{"-9223372036854775808", "-9223372036854775808"},
+		{"-9223372036854775809", "-9223372036854776000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.number, func(t *testing.T) {
+			file := &flagfile.File{FormatVersion: 1, Flags: map[string]*flagfile.Flag{"f": {
+				Variations:  map[string]any{"v": json.Number(tt.number)},
+				DefaultRule: &flagfile.Rule{Variation: flagfile.Ptr("v")},
+			}}}
+			data, err := file.Marshal("yaml")
+			require.NoError(t, err)
+			back, err := flagfile.Parse(data)
+			require.NoError(t, err)
+			got, err := json.Marshal(back.Flags["f"].Variations["v"])
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(got))
+		})
 	}
 }

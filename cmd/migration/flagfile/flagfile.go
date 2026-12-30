@@ -139,7 +139,8 @@ type SegmentRule struct {
 // Ptr returns a pointer to v.
 func Ptr[T any](v T) *T { return &v }
 
-// Parse reads a YAML or JSON file. Every number becomes a float64, as in encoding/json.
+// Parse reads a YAML or JSON file. Every number becomes a float64, as in encoding/json, except in the variations: see
+// DecodeValue.
 func Parse(data []byte) (*File, error) {
 	var f File
 	trimmed := bytes.TrimLeft(data, " \t\r\n")

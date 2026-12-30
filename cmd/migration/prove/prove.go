@@ -271,7 +271,7 @@ func (w *worker) compare(
 	fr := w.report.Flags[f]
 	fr.Compared++
 	w.report.Answers++
-	if reflect.DeepEqual(want, got) {
+	if reflect.DeepEqual(want, got) || reflect.DeepEqual(rounded(want), rounded(got)) {
 		w.report.Identical++
 		return true
 	}
@@ -282,6 +282,12 @@ func (w *worker) compare(
 		})
 	}
 	return false
+}
+
+// rounded reads the numbers as the Go SDKs do. The digits that they lose are checked by the tests of reference/all.
+func rounded(o Outcome) Outcome {
+	o.Value = flagfile.Rounded(o.Value)
+	return o
 }
 
 func explain(path string, want, got Outcome, a engine.Answer) string {

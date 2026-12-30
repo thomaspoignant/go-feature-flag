@@ -42,7 +42,9 @@ func toYAML(dec *json.Decoder) (*yaml.Node, error) {
 		return textNode(t), nil
 	case json.Number:
 		tag := "!!int"
-		if _, err := strconv.ParseInt(t.String(), 10, 64); err != nil { // decimal, or too big for an integer
+		_, err := strconv.ParseInt(t.String(), 10, 64)
+		_, errUnsigned := strconv.ParseUint(t.String(), 10, 64)
+		if err != nil && errUnsigned != nil { // decimal, or too big for an integer
 			tag = "!!float"
 		}
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: t.String()}, nil
