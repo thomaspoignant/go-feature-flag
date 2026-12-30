@@ -4,8 +4,8 @@ import {
   FaStar,
   FaLaptopCode,
   FaBalanceScale,
-  FaCloud,
 } from 'react-icons/fa';
+import {SiMiro} from 'react-icons/si';
 import {
   generateMenuColumn,
   // generateFeaturedCard,
@@ -56,13 +56,26 @@ export function generateResourcesDropdownHTML() {
     title: 'Case studies',
     cards: [
       {
+        title: 'Miro',
+        description: 'How Miro Ships Features Safely with GO Feature Flag.',
+        href: '/blog/miro-go-feature-flag',
+        icon: SiMiro,
+      },
+      {
         title: 'DataGalaxy',
         description:
           'How OpenFeature and GO Feature Flag Rebuilt Trust Between Teams.',
         href: '/blog/datagalaxy-go-feature-flag-case-study',
-        icon: FaCloud,
+        // Mask the icon color with the symbol at the left of the wordmark.
+        iconSvg: `<svg width="28" height="28" viewBox="0 0 124 120" aria-hidden="true">
+          <rect width="124" height="120" fill="currentColor" mask="url(/img/using-it/datagalaxy.png)" />
+        </svg>`,
       },
     ],
+    footerLink: {
+      label: 'Read all case studies',
+      href: '/blog?category=case-study',
+    },
   });
 
   // const featuredHtml = generateFeaturedCard({
