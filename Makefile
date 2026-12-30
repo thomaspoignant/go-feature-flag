@@ -82,6 +82,17 @@ build-modules:  ## Run build command to build all modules in the workspace
 	@echo "Building all modules in the workspace..."
 	@$(foreach module, $(ALL_GO_MOD_DIRS), (echo "→ Building $(module)"; CGO_ENABLED=0 GO111MODULE=on $(GOWORK_ENV) $(GOCMD) build $(MODFLAG) ./...);)
 
+# cmd/migration is not part of the workspace: it depends on the packages of the other vendors, which must never reach
+# the dependencies of the other modules.
+build-migration: create-out-dir ## Build the migration service in out/bin/
+	cd cmd/migration && CGO_ENABLED=0 GOWORK=off $(GOCMD) build -o ../../out/bin/migration .
+
+test-migration: ## Run the tests of the migration service
+	cd cmd/migration && GOWORK=off $(GOCMD) test -race ./...
+
+lint-migration: ## Run the linter on the migration service
+	cd cmd/migration && GOWORK=off golangci-lint run --config ../../.golangci.yml ./...
+
 build-doc: ## Build the documentation
 	cd website; \
 	npm i && npm run build

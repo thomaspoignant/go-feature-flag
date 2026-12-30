@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,7 +18,8 @@ import (
 func TestSameAnswers(t *testing.T) {
 	environments, users := size("MIGRATION_ENVIRONMENTS", 60), size("MIGRATION_USERS", 300)
 	var answers int64
-	var total int
+	var total, partial, flags, rules int
+	unreached := map[string]int{} // by kind: a rule or variation that no user reached is not proven
 	for i := range environments {
 		raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(uint64(i), 7)), 12)
 		report, err := prove.Run(launchdarkly.Vendor{}, reference.Reference{}, prove.Options{
@@ -33,10 +35,27 @@ func TestSameAnswers(t *testing.T) {
 			t.Fatalf("environment %d: %d differences\nflag %s (%s): %s\nwant %+v\ngot  %+v\nuser %s\ndefinition %s", i,
 				report.Answers-report.Identical, d.Flag, d.Path, d.Why, d.Expected, d.Got, user, def)
 		}
+		file, _, err := launchdarkly.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		for _, f := range file.Flags {
+			if !f.Disable {
+				rules += len(f.Targeting)
+			}
+		}
+		for _, f := range report.Flags {
+			flags++
+			if len(f.NeverServed) > 0 {
+				partial++
+			}
+			for _, what := range f.NeverServed {
+				unreached[strings.Fields(what)[0]]++
+			}
+		}
 		answers += report.Answers
 		total += users
 	}
 	t.Logf("%d environments, %d users, %d identical answers", environments, total, answers)
+	t.Logf("%d flags, %d targeting rules, %d flags with something no user reached: %v", flags, rules, partial, unreached)
 }
 
 func size(name string, fallback int) int {

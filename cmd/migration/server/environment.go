@@ -51,7 +51,10 @@ type forwarded struct {
 // Watcher is implemented by vendors that can follow an upstream server better than by downloading everything at
 // each interval. Watch calls onChange with each native document, and returns when ctx is done.
 type Watcher interface {
-	Watch(ctx context.Context, opts vendors.FetchOptions, every time.Duration, onChange func(raw []byte), onError func(error))
+	Watch(
+		ctx context.Context, opts vendors.FetchOptions, every time.Duration,
+		onChange func(raw []byte), onError func(error),
+	)
 }
 
 var _ vendors.Served = (*environment)(nil)
@@ -279,7 +282,12 @@ func (e *environment) forward(ctx context.Context) {
 func (e *environment) post(ctx context.Context, f forwarded) error {
 	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
 	defer cancel()
-	url := strings.TrimSuffix(e.cfg.Upstream.URL, "/") + f.path
+	base := strings.TrimSuffix(e.cfg.Upstream.URL, "/")
+	if strings.HasPrefix(f.path, "/api/") {
+		// The URL given to Unleash SDKs already ends with /api.
+		base = strings.TrimSuffix(base, "/api")
+	}
+	url := base + f.path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(f.body))
 	if err != nil {
 		return err

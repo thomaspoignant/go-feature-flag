@@ -68,8 +68,7 @@ func (c *Config) prepare() error {
 	if len(c.Environments) == 0 {
 		return errors.New("no environment")
 	}
-	type owner struct{ vendor, key string }
-	owners := map[owner]string{}
+	owners := map[[2]string]string{} // by vendor and key
 	for i := range c.Environments {
 		e := &c.Environments[i]
 		if e.Name == "" || e.Vendor == "" {
@@ -87,7 +86,7 @@ func (c *Config) prepare() error {
 				if keys[j] == "" {
 					return fmt.Errorf("environment %q: a key is empty, check the environment variables", e.Name)
 				}
-				o := owner{e.Vendor, keys[j]}
+				o := [2]string{e.Vendor, keys[j]}
 				if other, ok := owners[o]; ok {
 					return fmt.Errorf("environments %q and %q use the same key", other, e.Name)
 				}

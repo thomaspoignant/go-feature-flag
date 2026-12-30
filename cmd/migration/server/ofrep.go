@@ -54,17 +54,17 @@ func (s *Server) findServer(r *http.Request) *environment {
 
 // ofrepRequest reads the request; it has already answered when ok is false.
 func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag string) (
-	env *environment, snap *vendors.Snapshot, ctx map[string]any, ok bool,
+	snap *vendors.Snapshot, ctx map[string]any, ok bool,
 ) {
-	env = s.findServer(r)
+	env := s.findServer(r)
 	if env == nil {
 		writeJSON(w, http.StatusUnauthorized, ofrepAnswer{Key: flag, ErrorCode: "GENERAL", ErrorDetails: "unknown key"})
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	if snap = env.Current(); snap == nil {
 		writeJSON(w, http.StatusServiceUnavailable,
 			ofrepAnswer{Key: flag, ErrorCode: "PROVIDER_NOT_READY", ErrorDetails: "flags are not loaded yet"})
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	var body struct {
 		Context map[string]any `json:"context"`
@@ -75,7 +75,7 @@ func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag strin
 			code = http.StatusRequestEntityTooLarge
 		}
 		writeJSON(w, code, ofrepAnswer{Key: flag, ErrorCode: "PARSE_ERROR", ErrorDetails: "the body is not valid"})
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 	ctx = body.Context
 	if ctx == nil {
@@ -84,12 +84,12 @@ func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag strin
 	if c, converts := env.vendor.(ContextConverter); converts {
 		ctx = c.FromOpenFeature(ctx)
 	}
-	return env, snap, ctx, true
+	return snap, ctx, true
 }
 
 func (s *Server) ofrepOne(w http.ResponseWriter, r *http.Request) {
 	flag := r.PathValue("key")
-	_, snap, ctx, ok := s.ofrepRequest(w, r, flag)
+	snap, ctx, ok := s.ofrepRequest(w, r, flag)
 	if !ok {
 		return
 	}
@@ -98,7 +98,7 @@ func (s *Server) ofrepOne(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ofrepAll(w http.ResponseWriter, r *http.Request) {
-	_, snap, ctx, ok := s.ofrepRequest(w, r, "")
+	snap, ctx, ok := s.ofrepRequest(w, r, "")
 	if !ok {
 		return
 	}

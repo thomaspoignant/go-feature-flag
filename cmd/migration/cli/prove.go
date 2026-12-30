@@ -33,9 +33,9 @@ func newProve() *cobra.Command {
 		Short: "List the users who would see something else",
 		Long: `Replay users through the vendor's own evaluator and through the flag file, and list every difference.
 
-Each user is evaluated twice: by our engine, and by the vendor's evaluator reading the document that we send to its SDKs.
-Generated users are aimed at the conditions of the flags. The rules that no user reached are listed: they are not proven.
-The command fails when an answer differs.`,
+Each user is evaluated twice: by our engine, and by the vendor's evaluator reading the document that we send to its
+SDKs. Generated users are aimed at the conditions of the flags. The rules that no user reached are listed: they are not
+proven. The command fails when an answer differs.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,

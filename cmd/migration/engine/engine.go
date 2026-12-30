@@ -84,7 +84,6 @@ type Engine struct {
 }
 
 type flag struct {
-	key         string
 	def         *flagfile.Flag
 	rules       []rule
 	defaultRule *rule
@@ -129,7 +128,7 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 		if def == nil {
 			return nil, fmt.Errorf("flag %q is empty", key)
 		}
-		f := &flag{key: key, def: def, rules: make([]rule, 0, len(def.Targeting))}
+		f := &flag{def: def, rules: make([]rule, 0, len(def.Targeting))}
 		for i := range def.Targeting {
 			r, err := en.compileRule(&def.Targeting[i], Scope{File: file, Flag: key})
 			if err != nil {
@@ -370,7 +369,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 }
 
 func (e *Eval) serve(f *flag, r *rule, a Answer) (Answer, bool, error) {
-	name := ""
+	var name string
 	switch {
 	case r.def.Flag != "" && e.HasFlag(r.def.Flag):
 		inner, err := e.Flag(r.def.Flag)

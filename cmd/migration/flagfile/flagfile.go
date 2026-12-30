@@ -1,7 +1,7 @@
 // Package flagfile defines the extended GO Feature Flag file written by the importers.
 //
-// It follows the vocabulary of the GO Feature Flag file (variations, targeting, defaultRule, disable, metadata) and adds
-// what is needed to give the same answer as the vendor the flags come from: ordered buckets, the bucketing method,
+// It follows the vocabulary of the GO Feature Flag file (variations, targeting, defaultRule, disable, metadata) and
+// adds what is needed to give the same answer as the vendor the flags come from: ordered buckets, the bucketing method,
 // typed conditions, off variation, multi-level requirements and segments. Only cmd/migration evaluates those
 // additions; modules/core and the public schema do not know about them.
 package flagfile
@@ -64,9 +64,9 @@ type Requirement struct {
 
 // Rule gives a variation, or a split between several, to the users matching If. A nil If matches everybody.
 type Rule struct {
-	Name      string         `json:"name,omitempty" yaml:"name,omitempty"`
-	Kind      string         `json:"kind,omitempty" yaml:"kind,omitempty"`
-	If        *Condition     `json:"if,omitempty" yaml:"if,omitempty"`
+	Name string     `json:"name,omitempty" yaml:"name,omitempty"`
+	Kind string     `json:"kind,omitempty" yaml:"kind,omitempty"`
+	If   *Condition `json:"if,omitempty" yaml:"if,omitempty"`
 	// Flag serves the answer of another flag. Variation and Split are only used when that flag does not exist.
 	Flag      string         `json:"flag,omitempty" yaml:"flag,omitempty"`
 	Variation *string        `json:"variation,omitempty" yaml:"variation,omitempty"`
