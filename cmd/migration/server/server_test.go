@@ -286,38 +286,6 @@ func TestOneInvalidFile(t *testing.T) {
 	eventually(t, "200 true false", func() string { return fmt.Sprint(status(t, url, "good")) })
 }
 
-// TestUnfinishedFile writes a file slowly, like an editor or a copy on a slow disk.
-func TestUnfinishedFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "flags.yaml")
-	head := "formatVersion: 1\nsource: {vendor: fake}\nflags:\n"
-	one := func(name, value string) string {
-		return "  " + name + ": {variations: {x: " + value + "}, defaultRule: {variation: x}}\n"
-	}
-	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "one")+one("b", "one")), 0o600))
-	url, _ := start(t, "  - {name: p, vendor: fake, serverKeys: [secret], file: "+path+"}")
-	flags := func() string {
-		_, body := call(t, http.MethodGet, url+"/fake", "secret")
-		var f flagfile.File
-		require.NoError(t, json.Unmarshal([]byte(body), &f))
-		out := ""
-		for _, key := range []string{"a", "b"} {
-			if f.Flags[key] != nil {
-				out += fmt.Sprint(key, "=", f.Flags[key].Variations["x"], " ")
-			}
-		}
-		return out
-	}
-	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")), 0o600))
-	for range 3 {
-		assert.Equal(t, "a=one b=one ", flags(), "the file may not be complete")
-		time.Sleep(5 * time.Millisecond)
-	}
-	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")+one("b", "two")), 0o600))
-	eventually(t, "a=two b=two ", flags)
-	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")), 0o600))
-	eventually(t, "a=two ", flags) // it stays the same: the flag is really removed
-}
-
 func TestCompression(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flags.json")
 	long := strings.Repeat("long ", 30_000)

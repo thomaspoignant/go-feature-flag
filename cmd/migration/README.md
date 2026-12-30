@@ -76,6 +76,10 @@ and applications use their own default value.
 A change that removes flags or segments waits until the file has stayed the same for five polls, in case it is still being
 written. Every other change is used at the next poll. Writing another file and renaming it is always safer.
 
+Start this service before the applications. Most SDKs recover by themselves when it was down, but two of them do not: the
+GrowthBook JavaScript SDK in streaming mode needs a call to `refreshFeatures()`, and the Flipt JavaScript SDK must be
+created again.
+
 Prefer JSON to YAML for a flag file of several megabytes: the service reads it several times faster and with less memory.
 
 ## A free Edge in front of your Unleash server
@@ -156,6 +160,9 @@ OpenFeature providers do not know these fields.
   refused, others are accepted with a warning.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
+- Flipt, keys: an application that sends `x-flipt-environment` needs a key written `<environment>/<namespace>/<token>` in
+  `serverKeys` or `clientKeys`, and the environments served that share a token, one per
+  namespace, need `<namespace>/<token>`.
 - Flipt: its server and the engine inside its SDKs do not always agree. In a file given to `prove --users`, add
   `"engine": "client"` next to `entityId` and `context`, because the comparison uses the engine of the SDKs. An
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and

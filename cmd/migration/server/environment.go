@@ -197,6 +197,7 @@ func (e *environment) loadFile() error {
 	}
 	sum := sha256.Sum256(data)
 	if e.Current() != nil && sum == e.source {
+		e.seenSmaller = 0
 		e.stat = info
 		e.refused.Store(false)
 		return nil
@@ -224,13 +225,18 @@ func (e *environment) loadFile() error {
 func (e *environment) unfinished(file *flagfile.File, sum [sha256.Size]byte) bool {
 	current := e.Current()
 	if current == nil || !loses(current.Engine.File, file) {
+		e.seenSmaller = 0
 		return false
 	}
 	if sum != e.smaller {
 		e.smaller, e.seenSmaller = sum, 0
 	}
 	e.seenSmaller++
-	return e.seenSmaller < settlePolls
+	if e.seenSmaller < settlePolls {
+		return true
+	}
+	e.seenSmaller = 0
+	return false
 }
 
 func loses(before, after *flagfile.File) bool {
