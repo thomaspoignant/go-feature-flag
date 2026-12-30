@@ -4,6 +4,52 @@ description: Utility functions available in the Go module.
 ---
 # Utility functions
 
+## Read flag definitions from the cache
+
+Use `GetFlagDefinitions` to read the flag configurations currently stored in the cache.
+This is the API for config inspection, listing, and export. The package-level function uses
+the default client. Clients created with `ffclient.New` expose the same method.
+```go
+flags, err := ffclient.GetFlagDefinitions()
+if err != nil {
+    return err
+}
+fmt.Println(len(flags))
+```
+
+`GetFlagsFromCache` and `GetFlagsFromCacheWithContext` still return the same definitions and
+are deprecated.
+
+## Read flags for evaluation
+
+Use `GetAllFlagsForEvaluation` to read each flag and its [direct parents](../configure_flag/flag-dependencies.md)
+from the same cache snapshot. The `Parents` map implements `flag.ParentLookup`, so you can pass it
+directly to `ValueWithParents`.
+
+This example sets the SDK default for [`express-payment`](../configure_flag/flag-dependencies.md#define-a-dependency)
+to `false`. If `new-checkout` does not serve the `enabled` variation, `ValueWithParents` returns that default.
+
+```go
+flags, err := client.GetAllFlagsForEvaluation()
+if err != nil {
+    return err
+}
+
+const flagKey = "express-payment"
+child, ok := flags[flagKey]
+if !ok {
+    return fmt.Errorf("flag %q not found", flagKey)
+}
+
+flagCtx := flag.Context{DefaultSdkValue: false}
+value, details := child.Flag.ValueWithParents(flagKey, evaluationCtx, flagCtx, child.Parents)
+fmt.Println(value, details.Reason)
+```
+
+If you already have a `map[string]*flag.InternalFlag`, use
+`flag.Parents[*flag.InternalFlag](parents)` to provide the lookup without copying the map.
+For a `map[string]flag.Flag`, use `flag.Parents[flag.Flag](parents)`.
+
 ## Read a flag's configured metadata
 
 Use `GetFlagMetadata` to look up one flag in the local cache without evaluating its rules.

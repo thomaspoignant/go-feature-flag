@@ -289,7 +289,7 @@ It means that for a specific `targetingKey` the user will always see the same fl
         </p>
         <p>
           <i>
-            See <a href="./rollout-strategies/scheduled/">Scheduled rollout</a> to have
+            See <a href="./rollout-strategies/scheduled">Scheduled rollout</a> to have
             more info on how to use it.
           </i>
         </p>
@@ -309,8 +309,27 @@ It means that for a specific `targetingKey` the user will always see the same fl
         </p>
         <p>
           <i>
-            See <a href="./rollout-strategies/experimentation/">Experimentation rollout</a>{" "}
+            See <a href="./rollout-strategies/experimentation">Experimentation rollout</a>{" "}
             to have more info on how to use it.
+          </i>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <code>dependsOn</code>
+        <br />
+        <sup><sup>optional</sup></sup>
+      </td>
+      <td>
+        <p>
+          List of parent flags, with the variation each of them must serve. If
+          one of them serves something else, your flag is considered disabled.
+        </p>
+        <p>
+          <i>
+            See <a href="./flag-dependencies">Flag dependencies</a> to have
+            more info on how to use it.
           </i>
         </p>
       </td>
@@ -326,6 +345,7 @@ You can have advanced configurations for your flag for them to have specific beh
 - [Target with Flags](./target-with-flags)
 - [Specific rollout strategies](./rollout-strategies/)
 - [Have a specific bucketing key](./custom-bucketing)
+- [Make a flag depend on other flags](./flag-dependencies.md)
 
 ---
 

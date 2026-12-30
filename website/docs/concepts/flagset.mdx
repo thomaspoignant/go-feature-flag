@@ -19,7 +19,7 @@ This enables better organization and isolation of flags based on teams, environm
 
 - 🔧 **Independent configurations**: Each flag set can have its own retrievers, exporters, and notifiers
 - 🔑 **API key-based access**: Accessing to a flag set requires an API key, you can have multiple API keys for a flag set, we are using the API key to route the request to the appropriate flag set.
-- 🏰 **Complete isolation**: There is no inheritance between flag sets - each is completely independent.
+- 🏰 **Complete isolation**: There is no inheritance between flag sets - each is completely independent. A flag can only [depend on flags](../configure_flag/flag-dependencies.md) of the same flag set.
 
 ## Naming flag sets
 

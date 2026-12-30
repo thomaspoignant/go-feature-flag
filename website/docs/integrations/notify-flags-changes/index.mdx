@@ -72,6 +72,7 @@ If you have a specific use case that is not covered by the built-in notifiers, y
 To create a custom notifier you must have a struct that implements the notifier.Notifier interface.
 
 In param you will receive a `notifier.DiffCache` struct that will tell you what has changed in your flag configuration.
+Its `Dependents` field contains the flags that did not change but [depend on](../../configure_flag/flag-dependencies.md) a flag that did.
 
 ```go title="notifier.go"
 import (

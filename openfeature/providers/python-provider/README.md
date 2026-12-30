@@ -125,7 +125,7 @@ else:
 | `max_pending_events` | `int` | `10000` | Buffered events that trigger an immediate flush. The buffer holds up to twice this many, above which the oldest are dropped |
 | `wasm_file_path` | `str` | `None` | Path to a custom WASM/WASI evaluation binary _(in-process mode, uses bundled binary by default)_ |
 | `wasm_pool_size` | `int` | CPU core count | Pool size for concurrent WASM evaluation instances _(in-process mode)_ |
-| `evaluation_flag_list` | `list[str]` | `None` | Restrict the fetched flag configuration to these keys. Unset or empty means all flags _(in-process mode)_ |
+| `evaluation_flag_list` | `list[str]` | `None` | Only these flags can be evaluated directly. The provider also fetches their direct parents. Unset or empty means all flags _(in-process mode)_ |
 | `custom_headers` | `dict[str, str]` | `None` | Extra headers on every relay proxy request, for deployments behind a gateway with its own authentication. Applied before the provider's own headers, so a configured `api_key` wins over a custom `Authorization` |
 | `log_level` | `str\|int` | `"WARNING"` | Logging level (`"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"`). Applied only if your application has not configured the `gofeatureflag_python_provider` logger itself — see [Logging](#logging) |
 | `urllib3_pool_manager` | `urllib3.PoolManager` | `None` | Custom HTTP client for flag configuration and data collection. Remote evaluation uses the OFREP client, which builds its own |
@@ -135,6 +135,20 @@ Usage analytics are collected only while the provider is running — between `in
 recorded: no flush runs to deliver them, and a buffer left to fill would post to the collector
 after `shutdown()` reported it was done. Each such period logs one warning, and the number of
 events dropped is reported if the provider is started again.
+
+## Parent flags
+
+When a `dependsOn` requirement is unmet, the SDK returns the caller's default with
+reason `DISABLED` and variant `SdkDefault`. The flag metadata identifies the parent
+in `unmetDependsOnFlagName` and the cause in `unmetDependsOnReason`.
+
+Both the relay proxy and the in-process WASI engine must support parent flags.
+For local development, build both from the repository root with
+`make build-relayproxy build-wasi` and point `wasm_file_path` at
+`out/bin/gofeatureflag-evaluation.wasi`. To compare both modes, try the
+[flag dependency example](../../../website/docs/configure_flag/flag-dependencies.md#define-a-dependency)
+with the same evaluation context and SDK default. A user with `beta` set to `false`
+should receive that default in both modes.
 
 ## Logging
 
