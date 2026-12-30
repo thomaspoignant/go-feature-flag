@@ -231,9 +231,14 @@ func (m *Manager) handleFirstRetrieverError(ctx context.Context, err error) erro
 	switch {
 	case m.config.PersistentFlagConfigurationFile != "":
 		errPersist := m.retrievePersistentLocalDisk(ctx)
-		if errPersist != nil && !m.config.StartWithRetrieverError {
-			return fmt.Errorf("impossible to use the persistent flag configuration file: %v "+
-				"[original error: %v]", errPersist, err)
+		if errPersist != nil {
+			if !m.config.StartWithRetrieverError {
+				return fmt.Errorf("impossible to use the persistent flag configuration file: %v "+
+					"[original error: %v]", errPersist, err)
+			}
+			// We accept to start with a retriever error, we will serve only default value
+			m.logger.Error("Impossible to use the persistent flag configuration file, starting without flags",
+				slog.Any("error", errPersist.Error()), slog.Any("retrieverError", err.Error()))
 		}
 	case !m.config.StartWithRetrieverError:
 		return fmt.Errorf(
@@ -261,7 +266,8 @@ func (m *Manager) retrievePersistentLocalDisk(ctx context.Context) error {
 		if _, err := os.Stat(m.config.PersistentFlagConfigurationFile); err == nil {
 			// we found the configuration file on the disk
 			r := &fileretriever.Retriever{Path: m.config.PersistentFlagConfigurationFile}
-			newFlags, err := retrieve(ctx, []Retriever{r}, m.config.FileFormat)
+			// The cache manager always writes this file in YAML, whatever the format of the flag files is.
+			newFlags, err := retrieve(ctx, []Retriever{r}, "yaml")
 			if err != nil {
 				return err
 			}

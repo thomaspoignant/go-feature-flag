@@ -175,6 +175,8 @@ If set, GO Feature Flag will store the flags configuration in this file to be ab
 By default, the flag configuration is not persisted and stays on the retriever system. By setting a file here, you ensure that GO Feature Flag will always start with a configuration but which can be out-dated.
 :::
 
+This file is always written and read in YAML, whatever the value of [`fileFormat`](#fileformat) is.
+
 - option name: `persistentFlagConfigurationFile`
 - type: **string**
 - default: **none**
