@@ -85,12 +85,14 @@ GO Feature Flag does three things when your application asks for a child flag:
 
 The child keeps its own targeting rules, percentages and schedule. The dependency is one more condition, checked first.
 
-When a child is off because of a parent, the result of the evaluation tells you which parent, and why:
+The `metadata` field in the evaluation result tells you which parent blocked the child and why.
 
 ```json
 {
-  "unmetDependsOnFlagName": "new-checkout",
-  "unmetDependsOnReason": "variation not met"
+  "metadata": {
+    "unmetDependsOnFlagName": "new-checkout",
+    "unmetDependsOnReason": "variation not met"
+  }
 }
 ```
 
