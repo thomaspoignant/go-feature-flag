@@ -29,6 +29,14 @@ type Evaluator interface {
 	Close()
 }
 
+// Skipper is implemented by an Evaluator that knows that some answers cannot be compared: random draws, or a case where
+// the evaluator is alone against the other SDKs of the vendor. Those answers are counted apart, never as identical.
+type Skipper interface {
+	// Skip says why the answer of a flag is not compared for a user, or returns an empty text. With sdk, the answers
+	// of the SDK for both documents are still compared.
+	Skip(flag string, user map[string]any) (why string, sdk bool)
+}
+
 // Reference gives access to the vendor's own evaluator. It must not use the engine nor the importer.
 type Reference interface {
 	Vendor() string
@@ -89,6 +97,8 @@ type FlagReport struct {
 	Different int64 `json:"different"`
 	// NeverServed lists the rules and variations that no user reached: they are not proven.
 	NeverServed []string `json:"neverServed,omitempty"`
+	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
+	NotCompared map[string]int64 `json:"notCompared,omitempty"`
 }
 
 // Report is the result of Run.
@@ -99,6 +109,7 @@ type Report struct {
 	UsersIdentical int64                  `json:"usersIdentical"`
 	Answers        int64                  `json:"answers"`
 	Identical      int64                  `json:"identical"`
+	NotCompared    int64                  `json:"notCompared,omitempty"`
 	Flags          map[string]*FlagReport `json:"flags"`
 	Differences    []Difference           `json:"differences,omitempty"`
 	Warnings       []vendors.Warning      `json:"warnings,omitempty"`
@@ -203,19 +214,44 @@ func (w *worker) user(
 	en *engine.Engine, file *flagfile.File, ref Reference, flags []string, user map[string]any, maxDiff int,
 ) {
 	same := true
+	skipper, _ := w.want.(Skipper)
 	for _, f := range flags {
 		want := w.want.Evaluate(f, user)
 		answer := en.Evaluate(f, user)
-		got := ref.Normalize(file, f, answer)
 		w.reach(f, answer)
-		ok := w.compare(f, "engine", user, want, got, answer, maxDiff)
-		ok = w.compare(f, "sdk", user, want, w.rendered.Evaluate(f, user), answer, maxDiff) && ok
+		why, sdk := "", false
+		if skipper != nil {
+			why, sdk = skipper.Skip(f, user)
+		}
+		ok := true
+		if why == "" {
+			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
+		} else {
+			w.skip(f, why, sdk)
+		}
+		if why == "" || sdk {
+			ok = w.compare(f, "sdk", user, want, w.rendered.Evaluate(f, user), answer, maxDiff) && ok
+		}
 		same = same && ok
 	}
 	w.report.Users++
 	if same {
 		w.report.UsersIdentical++
 	}
+}
+
+// skip counts one answer not compared, or two when neither path is compared.
+func (w *worker) skip(f, why string, sdk bool) {
+	n := int64(2)
+	if sdk {
+		n = 1
+	}
+	w.report.NotCompared += n
+	fr := w.report.Flags[f]
+	if fr.NotCompared == nil {
+		fr.NotCompared = map[string]int64{}
+	}
+	fr.NotCompared[why] += n
 }
 
 func (w *worker) reach(f string, a engine.Answer) {
@@ -288,6 +324,7 @@ func merge(
 		r.UsersIdentical += w.report.UsersIdentical
 		r.Answers += w.report.Answers
 		r.Identical += w.report.Identical
+		r.NotCompared += w.report.NotCompared
 		r.Differences = append(r.Differences, w.report.Differences...)
 		for f, fr := range w.report.Flags {
 			if r.Flags[f] == nil {
@@ -295,6 +332,12 @@ func merge(
 			}
 			r.Flags[f].Compared += fr.Compared
 			r.Flags[f].Different += fr.Different
+			for why, n := range fr.NotCompared {
+				if r.Flags[f].NotCompared == nil {
+					r.Flags[f].NotCompared = map[string]int64{}
+				}
+				r.Flags[f].NotCompared[why] += n
+			}
 			for k := range w.reached[f] {
 				reached[f][k] = true
 			}

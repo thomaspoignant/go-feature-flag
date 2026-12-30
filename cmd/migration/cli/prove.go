@@ -126,9 +126,12 @@ func printReport(w io.Writer, r *prove.Report) {
 	p("Compared with %s", r.Reference)
 	p("  users      %d, %d with every flag identical (%s)", r.Users, r.UsersIdentical, percent(r.UsersIdentical, r.Users))
 	p("  answers    %d, %d identical (%s)", r.Answers, r.Identical, percent(r.Identical, r.Answers))
+	if r.NotCompared > 0 {
+		p("  skipped    %d answers could not be compared, they are not proven (see below)", r.NotCompared)
+	}
 	exact, unproven := 0, 0
 	for _, f := range r.Flags {
-		if f.Different == 0 {
+		if f.Different == 0 && len(f.NotCompared) == 0 {
 			exact++
 		}
 		if len(f.NeverServed) > 0 {
@@ -136,6 +139,15 @@ func printReport(w io.Writer, r *prove.Report) {
 		}
 	}
 	p("  flags      %d, %d fully identical", len(r.Flags), exact)
+	if r.NotCompared > 0 {
+		p("\nThese answers could not be compared, so they are not proven:")
+		for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
+			skipped := r.Flags[key].NotCompared
+			for _, why := range slices.Sorted(maps.Keys(skipped)) {
+				p("  %s: %d answers, %s", key, skipped[why], why)
+			}
+		}
+	}
 	if unproven > 0 {
 		p("\nNo user reached these parts, so they are not proven:")
 		for _, key := range slices.Sorted(maps.Keys(r.Flags)) {

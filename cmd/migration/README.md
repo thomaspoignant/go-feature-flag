@@ -8,6 +8,7 @@ Every user keeps the variation they had the day before.
 | Vendor       | Import | Proof | Server SDKs            | Client-side SDKs |
 |--------------|--------|-------|------------------------|------------------|
 | LaunchDarkly | yes    | yes   | streaming and polling  | not yet          |
+| Unleash      | yes    | yes   | streaming and polling  | browser          |
 
 ## 1. Import
 
@@ -56,6 +57,28 @@ config.ServiceEndpoints = ldcomponents.RelayProxyEndpoints("http://localhost:103
 An edited flag file reaches connected applications within about a second. An invalid one is refused, and the previous flags stay
 in use. `GET /migration/health` answers 503 until every environment is loaded.
 
+## A free Edge in front of your Unleash server
+
+The service can also stay in sync with the vendor's own server instead of reading a flag file. For Unleash it then does
+the work of Unleash Edge: your SDKs connect to it, it checks their tokens, answers browsers itself, groups the usage
+numbers and sends them to your server.
+
+```yaml
+environments:
+  - name: production
+    vendor: unleash
+    serverKeys: ["${UNLEASH_BACKEND_TOKEN}"]
+    clientKeys: ["${UNLEASH_FRONTEND_TOKEN}"]
+    upstream:
+      url: https://unleash.example.com/api
+      token: ${UNLEASH_BACKEND_TOKEN}
+      backup: production.backup.json # the last known flags, to restart while the server is down
+```
+
+The SDKs use `http://localhost:1032/api`, or `http://localhost:1032/api/frontend` for browsers. While Unleash is down,
+the flags are still served, and the usage numbers wait in memory (up to 64 MB). They are lost if this service stops in
+the meantime.
+
 ## Compare in production with OpenFeature
 
 An application that uses OpenFeature can run its current provider and this service side by side before it switches. The
@@ -81,7 +104,7 @@ In another language, the comparison strategy of the multi-provider works with OF
 the fallback. Check how it behaves when a provider fails: in Go, it serves the default value of the application, so an
 outage of this service would reach your users. A flag that only one provider knows may not be reported either.
 
-OFREP accepts LaunchDarkly environments today. A flag that serves the default value of the application is answered
+For Unleash, the value is the payload of the variant, or whether the flag is on when it has none. A flag that serves the default value of the application is answered
 `FLAG_NOT_FOUND`, since the service does not know this value.
 
 ## The flag file
@@ -95,6 +118,8 @@ OpenFeature providers do not know these fields.
 
 - LaunchDarkly: usage events are accepted and dropped. The members of big segments are not in the imported document;
   the import prints a warning for each of them.
+- Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
+  not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 
 ## Development
 

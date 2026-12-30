@@ -28,6 +28,9 @@ type File struct {
 	Extra         map[string]any      `json:"extra,omitempty" yaml:"extra,omitempty"`
 	Segments      map[string]*Segment `json:"segments,omitempty" yaml:"segments,omitempty"`
 	Flags         map[string]*Flag    `json:"flags" yaml:"flags"`
+
+	// ModifiedAt is when the file was last written. It is set by the service, and never saved.
+	ModifiedAt time.Time `json:"-" yaml:"-"`
 }
 
 // Source says where the flags come from. Vendor selects the dialect used to evaluate the file.
@@ -181,10 +184,20 @@ func (f *File) Marshal(format string) ([]byte, error) {
 	if format == "json" {
 		return json.MarshalIndent(f, "", "  ")
 	}
+	data, err := json.Marshal(f)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	tree, err := toYAML(dec)
+	if err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(f); err != nil {
+	if err := enc.Encode(tree); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), enc.Close()

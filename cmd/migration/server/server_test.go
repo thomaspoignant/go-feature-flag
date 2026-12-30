@@ -156,6 +156,7 @@ func TestFile(t *testing.T) {
 
 func TestUpstream(t *testing.T) {
 	var served, usage atomic.Value
+	var posts atomic.Int32
 	served.Store(flag("one"))
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token" {
@@ -163,6 +164,10 @@ func TestUpstream(t *testing.T) {
 			return
 		}
 		if r.Method == http.MethodPost {
+			if posts.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway) // sent again later
+				return
+			}
 			usage.Store(r.URL.Path)
 			return
 		}

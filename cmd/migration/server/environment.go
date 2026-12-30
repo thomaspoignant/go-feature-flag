@@ -21,8 +21,11 @@ import (
 )
 
 const (
-	forwardQueue   = 1024
+	forwardQueue = 1024
+	// forwardMemory bounds the usage data kept while the upstream is down.
+	forwardMemory  = 64 << 20
 	forwardTimeout = 10 * time.Second
+	forwardMaxWait = 30 * time.Second
 )
 
 type environment struct {
@@ -39,6 +42,7 @@ type environment struct {
 	stat   os.FileInfo
 
 	forwards chan forwarded
+	waiting  atomic.Int64 // bytes in forwards
 	dropped  atomic.Int64
 }
 
@@ -85,12 +89,17 @@ func (e *environment) Forward(path string, header http.Header, body []byte) {
 	if !e.HasUpstream() {
 		return
 	}
-	select {
-	case e.forwards <- forwarded{path: path, header: header.Clone(), body: body}:
-	default:
-		if n := e.dropped.Add(1); n%100 == 1 {
-			e.log.Warn("upstream too slow, usage data dropped", "dropped", n)
+	size := int64(len(body))
+	if e.waiting.Add(size) <= forwardMemory {
+		select {
+		case e.forwards <- forwarded{path: path, header: header.Clone(), body: body}:
+			return
+		default:
 		}
+	}
+	e.waiting.Add(-size)
+	if n := e.dropped.Add(1); n%100 == 1 {
+		e.log.Warn("upstream too slow, usage data dropped", "dropped", n)
 	}
 }
 
@@ -177,6 +186,7 @@ func (e *environment) loadFile() error {
 	if err != nil {
 		return err
 	}
+	file.ModifiedAt = info.ModTime()
 	if err := e.load(file); err != nil {
 		return err
 	}
@@ -272,14 +282,32 @@ func (e *environment) forward(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case f := <-e.forwards:
-			if err := e.post(ctx, f); err != nil && ctx.Err() == nil {
-				e.log.Warn("usage data not sent to the upstream", "path", f.path, "error", err)
-			}
+			e.send(ctx, f)
+			e.waiting.Add(-int64(len(f.body)))
 		}
 	}
 }
 
-func (e *environment) post(ctx context.Context, f forwarded) error {
+// send tries again, less and less often, while the upstream is down or overloaded.
+func (e *environment) send(ctx context.Context, f forwarded) {
+	for wait := time.Second; ; wait = min(2*wait, forwardMaxWait) {
+		again, err := e.post(ctx, f)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		e.log.Warn("usage data not sent to the upstream", "path", f.path, "error", err, "retry", again)
+		if !again {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (e *environment) post(ctx context.Context, f forwarded) (again bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
 	defer cancel()
 	base := strings.TrimSuffix(e.cfg.Upstream.URL, "/")
@@ -290,18 +318,19 @@ func (e *environment) post(ctx context.Context, f forwarded) error {
 	url := base + f.path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(f.body))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header = f.header
 	req.Header.Set("Authorization", e.cfg.Upstream.Token)
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("status %d", resp.StatusCode)
+		again = resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests
+		return again, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	return nil
+	return false, nil
 }

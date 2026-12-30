@@ -35,6 +35,8 @@ type row struct {
 	Same     bool          `json:"same"`
 	Reason   string        `json:"reason"`
 	RuleName string        `json:"ruleName"`
+	// Skipped says why the answers cannot be compared.
+	Skipped string `json:"skipped,omitempty"`
 }
 
 func main() {
@@ -129,6 +131,9 @@ func evaluate(v vendors.Vendor, ref prove.Reference, q request) (any, error) {
 		a := en.Evaluate(k, q.User)
 		r := row{Flag: k, Ours: ref.Normalize(file, k, a), Theirs: theirs.Evaluate(k, q.User)}
 		r.Reason, r.RuleName = a.Reason, a.RuleName
+		if s, ok := theirs.(prove.Skipper); ok {
+			r.Skipped, _ = s.Skip(k, q.User)
+		}
 		r.Same = reflect.DeepEqual(r.Ours, r.Theirs)
 		rows = append(rows, r)
 	}

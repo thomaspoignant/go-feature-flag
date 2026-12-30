@@ -21,6 +21,12 @@ type ContextConverter interface {
 	FromOpenFeature(ctx map[string]any) map[string]any
 }
 
+// AnswerConverter is implemented by vendors whose answers are not only a value.
+type AnswerConverter interface {
+	// ToOpenFeature gives the value and the variant that the OpenFeature provider of the vendor gives.
+	ToOpenFeature(a engine.Answer) (value any, variant string)
+}
+
 type ofrepAnswer struct {
 	Key          string         `json:"key"`
 	Value        any            `json:"value,omitempty"`
@@ -54,17 +60,17 @@ func (s *Server) findServer(r *http.Request) *environment {
 
 // ofrepRequest reads the request; it has already answered when ok is false.
 func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag string) (
-	snap *vendors.Snapshot, ctx map[string]any, ok bool,
+	env *environment, snap *vendors.Snapshot, ctx map[string]any, ok bool,
 ) {
-	env := s.findServer(r)
+	env = s.findServer(r)
 	if env == nil {
 		writeJSON(w, http.StatusUnauthorized, ofrepAnswer{Key: flag, ErrorCode: "GENERAL", ErrorDetails: "unknown key"})
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	if snap = env.Current(); snap == nil {
 		writeJSON(w, http.StatusServiceUnavailable,
 			ofrepAnswer{Key: flag, ErrorCode: "PROVIDER_NOT_READY", ErrorDetails: "flags are not loaded yet"})
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	var body struct {
 		Context map[string]any `json:"context"`
@@ -75,7 +81,7 @@ func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag strin
 			code = http.StatusRequestEntityTooLarge
 		}
 		writeJSON(w, code, ofrepAnswer{Key: flag, ErrorCode: "PARSE_ERROR", ErrorDetails: "the body is not valid"})
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	ctx = body.Context
 	if ctx == nil {
@@ -84,34 +90,34 @@ func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag strin
 	if c, converts := env.vendor.(ContextConverter); converts {
 		ctx = c.FromOpenFeature(ctx)
 	}
-	return snap, ctx, true
+	return env, snap, ctx, true
 }
 
 func (s *Server) ofrepOne(w http.ResponseWriter, r *http.Request) {
 	flag := r.PathValue("key")
-	snap, ctx, ok := s.ofrepRequest(w, r, flag)
+	env, snap, ctx, ok := s.ofrepRequest(w, r, flag)
 	if !ok {
 		return
 	}
-	answer, code := toOFREP(flag, snap.Engine.Evaluate(flag, ctx))
+	answer, code := toOFREP(env.vendor, flag, snap.Engine.Evaluate(flag, ctx))
 	writeJSON(w, code, answer)
 }
 
 func (s *Server) ofrepAll(w http.ResponseWriter, r *http.Request) {
-	snap, ctx, ok := s.ofrepRequest(w, r, "")
+	env, snap, ctx, ok := s.ofrepRequest(w, r, "")
 	if !ok {
 		return
 	}
 	flags := snap.Engine.File.Flags
 	list := make([]ofrepAnswer, 0, len(flags))
 	for _, key := range slices.Sorted(maps.Keys(flags)) {
-		answer, _ := toOFREP(key, snap.Engine.Evaluate(key, ctx))
+		answer, _ := toOFREP(env.vendor, key, snap.Engine.Evaluate(key, ctx))
 		list = append(list, answer)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"flags": list})
 }
 
-func toOFREP(key string, a engine.Answer) (ofrepAnswer, int) {
+func toOFREP(v vendors.Vendor, key string, a engine.Answer) (ofrepAnswer, int) {
 	out := ofrepAnswer{Key: key}
 	switch {
 	case a.Reason == engine.ReasonNotFound:
@@ -126,6 +132,9 @@ func toOFREP(key string, a engine.Answer) (ofrepAnswer, int) {
 		return out, http.StatusNotFound
 	}
 	out.Value, out.Variant = a.Value, a.Variation
+	if c, converts := v.(AnswerConverter); converts {
+		out.Value, out.Variant = c.ToOpenFeature(a)
+	}
 	switch a.Reason {
 	case engine.ReasonOff, engine.ReasonRequirement:
 		out.Reason = "DISABLED"

@@ -1,0 +1,48 @@
+// Package unleash lets the official Unleash SDKs use this service, alone or as a cache in front of an Unleash server.
+//
+// A flag of the flag file is written this way:
+//   - each activation strategy is a targeting rule, whose kind is the name of the strategy. Its condition holds the
+//     segments, the constraints and what the strategy itself checks (rollout, list of users, addresses...);
+//   - the variations are "disabled", "enabled" (without a variant) and one per variant;
+//   - the variants of a strategy are the split of its rule. The variants of the flag itself (deprecated by Unleash)
+//     are repeated in each rule without variants of its own, with "from: flag" in the extra fields of the split.
+//
+// The official SDKs do not agree on everything. The Go SDK is followed, except where it is alone against both the
+// Node.js SDK and Yggdrasil (the core shared by the Ruby, Python, Java, .NET and PHP SDKs, and by Unleash Edge):
+//
+//   - an inverted NUM_*, DATE_* or SEMVER_* constraint when the user has no valid value: the Go SDK answers false,
+//     the others true. We answer true;
+//   - an empty entry in a list ("a,,b", or a trailing comma) does not match a user without value; it does in Go;
+//   - REGEX, SEMVER_GTE, SEMVER_LTE and IN_CIDR are unknown to the Go SDK 5.1.0, which skips the strategy;
+//   - a dependency on some variants of a parent also checks the variants set on the flag itself; Go only checks the
+//     ones of the strategies;
+//   - a flexibleRollout strategy without groupId uses the name of the flag (Go: nothing), one without stickiness
+//     uses "default" (Go panics), and strategy variants without groupId work (Go: the flag is off);
+//   - spaces around the names in the list of hosts are ignored.
+//
+// Differences that remain with SDKs other than Go, on documents that the Unleash interface does not produce:
+//
+//   - an unknown segment turns the flag off when its strategy is reached. In Node.js only the strategy is skipped, and
+//     in Yggdrasil the flag is always off;
+//   - an unknown operator or an invalid constraint value skips the strategy; in Yggdrasil the flag is always off;
+//   - a date constraint on another field than currentTime uses the current time when the user has no value;
+//   - numbers are compared with 64 bits of precision, float64 elsewhere: it matters above 2^53;
+//   - without userId and sessionId, variants stick to remoteAddress as in Go and Node.js; Yggdrasil draws at random;
+//   - the variants of a strategy use their own stickiness; Yggdrasil uses the one of the strategy, which is the same in
+//     every document made by Unleash;
+//   - the Node.js SDK hashes texts with characters outside of ASCII (a userId with an accent) in a way of its own, so
+//     such a user can already be in another bucket there than in every other SDK;
+//   - a dependency on some variants, when the parent is on without any variant, is met in Go and Yggdrasil, not in
+//     Node.js;
+//   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js;
+//   - percentages that are not integers are accepted, as in Go and Node.js; Yggdrasil turns the strategy off.
+//
+// The frontend API follows the one of the Unleash server 7: the currentTime sent by a browser is ignored, a missing
+// remoteAddress is the one of the connection, and a missing sessionId is drawn at each request.
+//
+// The "tag" filter of /api/client/features is ignored, as the documents do not have the tags: the SDK gets more flags.
+// The answers of /api/client/delta and /api/client/streaming always hold all the flags.
+//
+// All of this only concerns the answers given by this service, to browser and mobile SDKs. Server SDKs evaluate the
+// flags themselves, and receive the same strategies as from Unleash.
+package unleash

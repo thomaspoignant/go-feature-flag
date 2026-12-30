@@ -1,0 +1,24 @@
+{"version":2,"features":[
+{"name":"new-checkout","type":"release","enabled":true,"project":"default","stale":false,"impressionData":false,"variants":[],
+ "dependencies":[{"feature":"payments-v2","enabled":true}],
+ "strategies":[
+  {"name":"userWithId","constraints":[],"parameters":{"userIds":"alice,bob"},"variants":[]},
+  {"name":"flexibleRollout","segments":[1],"constraints":[{"contextName":"appVersion","operator":"SEMVER_GT","value":"2.4.0","values":[],"inverted":false,"caseInsensitive":false}],
+   "parameters":{"groupId":"new-checkout","rollout":"35","stickiness":"default"},"variants":[]}]},
+{"name":"payments-v2","type":"operational","enabled":true,"project":"default","stale":false,"impressionData":false,"variants":[],
+ "strategies":[{"name":"flexibleRollout","constraints":[],"parameters":{"groupId":"payments-v2","rollout":"80","stickiness":"userId"},"variants":[]}]},
+{"name":"button-color","type":"experiment","enabled":true,"project":"default","stale":false,"impressionData":true,"variants":[],
+ "strategies":[
+  {"name":"flexibleRollout","constraints":[{"contextName":"email","operator":"STR_ENDS_WITH","values":["@example.com"],"inverted":false,"caseInsensitive":true}],
+   "parameters":{"groupId":"button-color-staff","rollout":"100","stickiness":"default"},
+   "variants":[{"name":"red","weight":1000,"weightType":"variable","stickiness":"default","payload":{"type":"string","value":"#d00"}}]},
+  {"name":"flexibleRollout","constraints":[],"parameters":{"groupId":"button-color","rollout":"60","stickiness":"default"},
+   "variants":[{"name":"blue","weight":500,"weightType":"variable","stickiness":"default","payload":{"type":"string","value":"#00d"}},
+    {"name":"green","weight":500,"weightType":"variable","stickiness":"default","payload":{"type":"string","value":"#0a0"}}]}]},
+{"name":"black-friday","type":"release","enabled":true,"project":"default","stale":false,"impressionData":false,"variants":[],
+ "strategies":[{"name":"flexibleRollout","constraints":[{"contextName":"signup","operator":"DATE_BEFORE","value":"2026-01-01T00:00:00.000Z","values":[],"inverted":false,"caseInsensitive":false}],
+  "parameters":{"groupId":"black-friday","rollout":"100","stickiness":"default"},"variants":[]}]},
+{"name":"legacy-search","type":"kill-switch","enabled":false,"project":"default","stale":true,"impressionData":false,"variants":[],
+ "strategies":[{"name":"default","constraints":[],"parameters":{},"variants":[]}]}],
+"query":{"environment":"production","inlineSegmentConstraints":false},
+"segments":[{"id":1,"name":"europe","constraints":[{"contextName":"country","operator":"IN","values":["FR","DE","ES"],"inverted":false,"caseInsensitive":false}]}]}
