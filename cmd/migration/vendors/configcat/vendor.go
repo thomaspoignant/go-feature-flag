@@ -124,13 +124,14 @@ func download(ctx context.Context, client *http.Client, base string, custom bool
 			return nil, fmt.Errorf("invalid document: %w", err)
 		}
 		p := c.Preferences
-		if p.URL == "" || p.URL == base || p.Redirect == nil || *p.Redirect != force && (custom || *p.Redirect != should) {
+		if p.url() == "" || p.url() == base || p.Redirect == nil ||
+			*p.Redirect != force && (custom || *p.Redirect != should) {
 			return raw, nil
 		}
-		if !strings.HasPrefix(p.URL, "https://") {
-			return nil, fmt.Errorf("redirected to %q, which is not secure", p.URL)
+		if !strings.HasPrefix(p.url(), "https://") {
+			return nil, fmt.Errorf("redirected to %q, which is not secure", p.url())
 		}
-		base = strings.TrimSuffix(p.URL, "/")
+		base = strings.TrimSuffix(p.url(), "/")
 	}
 	return nil, errors.New("too many redirections")
 }

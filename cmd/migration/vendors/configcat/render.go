@@ -12,13 +12,13 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
-// Render implements vendors.Vendor. The document has no "p.u" nor "p.r": SDKs must not be redirected to ConfigCat.
+// Render implements vendors.Vendor.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	c, err := render(file)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(c)
+	return writeDocument(file, c)
 }
 
 func render(file *flagfile.File) (*nativeConfig, error) {
@@ -26,11 +26,7 @@ func render(file *flagfile.File) (*nativeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &nativeConfig{Settings: map[string]*nativeSetting{}}
-	// Without salt, some SDKs refuse the hashed conditions instead of using an empty one.
-	if salt, ok := file.Extra[extraSalt].(string); ok {
-		c.Preferences = &nativePreferences{Salt: &salt}
-	}
+	c := &nativeConfig{Settings: map[string]*nativeSetting{}, Preferences: preferences(file)}
 	keys := segmentKeys(file)
 	for _, key := range keys {
 		s, err := renderSegment(file.Segments[key])

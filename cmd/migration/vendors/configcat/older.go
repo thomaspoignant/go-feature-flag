@@ -76,11 +76,18 @@ func older(c *nativeConfig) (flags map[string]*olderSetting, left map[string]err
 }
 
 // olderDocument writes the document that has this name.
-func olderDocument(flags map[string]*olderSetting, version string) ([]byte, error) {
+func olderDocument(p *nativePreferences, flags map[string]*olderSetting, version string) ([]byte, error) {
 	if version == configV4 {
 		return json.Marshal(flags)
 	}
-	return json.Marshal(map[string]any{"f": flags})
+	doc := struct {
+		Preferences *nativePreferences       `json:"p,omitempty"`
+		Flags       map[string]*olderSetting `json:"f"`
+	}{Flags: flags}
+	if p != nil { // there is no salt in this format
+		doc.Preferences = &nativePreferences{URL: p.URL, Redirect: p.Redirect}
+	}
+	return json.Marshal(doc)
 }
 
 func olderFlag(n *nativeSetting, segments []*nativeSegment) (*olderSetting, error) {

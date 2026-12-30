@@ -19,9 +19,16 @@ type nativeConfig struct {
 }
 
 type nativePreferences struct {
-	URL      string  `json:"u,omitempty"`
+	URL      *string `json:"u,omitempty"`
 	Redirect *uint8  `json:"r,omitempty"`
 	Salt     *string `json:"s,omitempty"`
+}
+
+func (p *nativePreferences) url() string {
+	if p.URL == nil {
+		return ""
+	}
+	return *p.URL
 }
 
 type nativeSetting struct {
@@ -248,7 +255,7 @@ func parseNative(raw []byte) (*nativeConfig, error) {
 	if c.Settings == nil && c.Segments == nil && c.Preferences == nil {
 		return nil, errors.New(`none of "f", "s" and "p" is present`)
 	}
-	if c.Settings == nil && c.Preferences != nil && c.Preferences.Redirect != nil && c.Preferences.URL != "" {
+	if c.Settings == nil && c.Preferences != nil && c.Preferences.Redirect != nil && c.Preferences.url() != "" {
 		return nil, errors.New("this document is only a redirection to another server")
 	}
 	return &c, nil

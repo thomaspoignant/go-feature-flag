@@ -98,7 +98,7 @@ func TestOlder(t *testing.T) {
 }
 
 func TestOlderDocument(t *testing.T) {
-	c, err := parseNative([]byte(`{"p":{"s":"x"},"f":{
+	c, err := parseNative([]byte(`{"p":{"u":"","r":0,"s":"x"},"f":{
 		"percent":{"t":2,"a":"Identifier","v":{"i":1},"i":"a","p":[{"p":30,"v":{"i":2},"i":"b"},{"p":70,"v":{"i":3},"i":"c"}]},
 		"everybody":{"t":1,"v":{"s":"x"},"r":[{"s":{"v":{"s":"y"},"i":"d"}},{"c":[{}]}],"p":[{"p":1,"v":{}}]},
 		"large":{"t":2,"v":{"i":9007199254740993}}
@@ -106,14 +106,14 @@ func TestOlderDocument(t *testing.T) {
 	require.NoError(t, err)
 	flags, left := older(c)
 	assert.ErrorContains(t, left["large"], "digits")
-	v4, err := olderDocument(flags, configV4)
+	v4, err := olderDocument(c.Preferences, flags, configV4)
 	require.NoError(t, err)
 	want := `{"percent":{"t":2,"v":1,"i":"a","r":[],"p":[{"o":0,"p":30,"v":2,"i":"b"},{"o":1,"p":70,"v":3,"i":"c"}]},` +
 		`"everybody":{"t":1,"v":"y","i":"d","r":[],"p":[]}}`
 	assert.JSONEq(t, want, string(v4))
-	v5, err := olderDocument(flags, configV5)
+	v5, err := olderDocument(c.Preferences, flags, configV5)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"f":`+want+`}`, string(v5))
+	assert.JSONEq(t, `{"p":{"u":"","r":0},"f":`+want+`}`, string(v5))
 }
 
 // TestOlderDisabled checks that the kill switch reaches the older SDKs, even for a flag that they could not evaluate.

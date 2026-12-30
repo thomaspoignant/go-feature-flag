@@ -47,8 +47,8 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 		Segments:      map[string]*flagfile.Segment{},
 		Flags:         map[string]*flagfile.Flag{},
 	}, native: c}
-	if c.Preferences != nil && c.Preferences.Salt != nil {
-		im.file.Extra = map[string]any{extraSalt: *c.Preferences.Salt}
+	if im.file.Extra, err = envelope(raw, c); err != nil {
+		return nil, nil, fmt.Errorf("invalid ConfigCat document: %w", err)
 	}
 	for i, s := range c.Segments {
 		if err := im.segment(i, s); err != nil {

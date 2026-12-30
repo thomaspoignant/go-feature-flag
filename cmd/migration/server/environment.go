@@ -95,6 +95,9 @@ func (e *environment) SecureKeys() []string {
 	return e.cfg.ServerKeys
 }
 
+// DecryptionKey implements vendors.Encrypted.
+func (e *environment) DecryptionKey() string { return e.cfg.DecryptionKey }
+
 func (e *environment) Changed() <-chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()

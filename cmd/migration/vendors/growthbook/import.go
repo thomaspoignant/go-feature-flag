@@ -60,32 +60,8 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 	if err := im.keepSegments(w, p); err != nil {
 		return nil, nil, err
 	}
-	for name, section := range map[string]json.RawMessage{
-		extraExperiments: p.Experiments, extraInterleaving: p.Interleaving,
-	} {
-		switch v := decode(section).(type) {
-		case nil:
-			continue
-		case []any:
-			if len(v) == 0 {
-				continue
-			}
-		case map[string]any:
-			if len(v) == 0 {
-				continue
-			}
-		}
-		im.file.Extra[name] = decode(section)
-		if text, keep := textToKeep(section, false); keep {
-			original, _ := im.file.Extra[extraOriginal].(map[string]any)
-			if original == nil {
-				original = map[string]any{}
-				im.file.Extra[extraOriginal] = original
-			}
-			original[name] = text
-		}
-		im.warn(vendors.Warning{Message: fmt.Sprintf("%q are not feature flags: they are sent to the SDKs unchanged, and "+
-			"are not evaluated by this service", name)})
+	if err := im.envelope(raw); err != nil {
+		return nil, nil, fmt.Errorf("invalid GrowthBook payload: %w", err)
 	}
 	for key, f := range p.Features {
 		if f == nil {

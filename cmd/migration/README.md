@@ -168,6 +168,11 @@ OpenFeature providers do not know these fields.
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
   `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
   their token must be in `serverKeys`. The evaluation API was compared with Flipt 1.38.0 only.
+- GrowthBook: the document has the same fields as the original one; only `dateUpdated` changes, with the time of the flag
+  file. When GrowthBook encrypts the features, set `decryptionKey: ${NAME}` in the environment to encrypt them again.
+  Without it they are sent in clear, which the SDKs accept; the import prints a warning.
+- ConfigCat: the document has the same fields as the original one, but `p.u` is empty and `p.r` is 0, so that no SDK goes
+  back to ConfigCat.
 - ConfigCat, older SDKs: those that read `config_v5.json` (Go 6 to 8, Node 6 to 10, Python 6 to 8) or `config_v4.json`
   (Go 4 and 5, Node 4 and 5) get the same flags, except the ones that their format cannot express: several conditions in a
   rule, a condition on another flag, percentages inside a rule or on another attribute than the identifier, hashed

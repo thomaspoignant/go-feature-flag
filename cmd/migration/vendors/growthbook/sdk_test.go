@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -30,7 +31,7 @@ const (
 )
 
 // service imports raw and serves it. It returns the URL and the path of the flag file.
-func service(t *testing.T, raw []byte) (string, string) {
+func service(t *testing.T, raw []byte, options ...string) (string, string) {
 	t.Helper()
 	vendors.Register(growthbook.Vendor{})
 	file, _, err := growthbook.Vendor{}.Import(raw)
@@ -45,7 +46,7 @@ environments:
     vendor: growthbook
     serverKeys: [`+serverKey+`]
     clientKeys: [`+clientKey+`]
-    file: `+path), 0o600))
+    file: `+path+"\n    "+strings.Join(options, "\n    ")), 0o600))
 	cfg, err := server.LoadConfig(config)
 	require.NoError(t, err)
 	s, err := server.New(cfg, slog.New(slog.DiscardHandler))
@@ -163,6 +164,94 @@ func TestRoutes(t *testing.T) {
 	assert.Contains(t, event, "event: features")
 }
 
+// TestDocument reads the document like an application without SDK, from the API and from the stream.
+func TestDocument(t *testing.T) {
+	const secret = "MDEyMzQ1Njc4OWFiY2RlZg==" // 0123456789abcdef
+	const date = "2026-01-02T03:04:05.678Z"
+	section := growthbook.EncryptForTest(t, secret, `{"a":{"defaultValue":1}}`)
+	for name, original := range map[string]string{
+		"clear":     `{"status":200,"features":{"a":{"defaultValue":1}},"experiments":[],"dateUpdated":"` + date + `"}`,
+		"encrypted": `{"status":200,"features":{},"dateUpdated":"` + date + `","encryptedFeatures":"` + section + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(original))
+			}))
+			defer upstream.Close()
+			imported, err := growthbook.Vendor{}.Fetch(t.Context(), vendors.FetchOptions{
+				URL: upstream.URL, Keys: []string{"sdk-1:" + secret},
+			})
+			require.NoError(t, err)
+			url, path := service(t, imported[0].Raw, "decryptionKey: "+secret)
+			c, err := sdk.NewClient(t.Context(), sdk.WithClientKey(clientKey), sdk.WithDecryptionKey(secret), sdk.WithApiHost(url),
+				sdk.WithSseDataSource(), sdk.WithLogger(slog.New(slog.DiscardHandler)))
+			require.NoError(t, err)
+			defer func() { _ = c.Close() }()
+			require.NoError(t, c.EnsureLoaded(t.Context()))
+			require.InDelta(t, 1, c.EvalFeature(t.Context(), "a").Value, 0)
+
+			stream, err := http.Get(url + "/sub/" + clientKey) //nolint:noctx // closed below
+			require.NoError(t, err)
+			defer func() { _ = stream.Body.Close() }()
+			lines := bufio.NewScanner(stream.Body)
+			event := func() string {
+				for lines.Scan() {
+					if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+						return data
+					}
+				}
+				return ""
+			}
+			check := func(sent, after string) string {
+				var want, got map[string]any
+				require.NoError(t, json.Unmarshal([]byte(original), &want))
+				require.NoError(t, json.Unmarshal([]byte(sent), &got))
+				last, _ := got["dateUpdated"].(string)
+				_, err := time.Parse("2006-01-02T15:04:05.000Z", last)
+				require.NoError(t, err)
+				assert.Greater(t, last, after)
+				delete(want, "dateUpdated")
+				delete(got, "dateUpdated")
+				if want["encryptedFeatures"] != nil {
+					assert.NotEmpty(t, got["encryptedFeatures"])
+					delete(want, "encryptedFeatures")
+					delete(got, "encryptedFeatures")
+				}
+				if after == date { // not edited yet
+					assert.Equal(t, want, got)
+				}
+				return last
+			}
+			first := check(event(), date)
+			resp, err := http.Get(url + "/api/features/" + clientKey) //nolint:noctx // the test server
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			assert.Equal(t, "enabled", resp.Header.Get("X-Sse-Support"))
+			assert.NotEmpty(t, resp.Header.Get("ETag"))
+			assert.True(t, strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json"))
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, first, check(string(body), date))
+
+			file, err := flagfile.Load(path)
+			require.NoError(t, err)
+			f := file.Flags["a"]
+			f.Variations[*f.DefaultRule.Variation] = 2.0
+			require.NoError(t, file.Save(path))
+			check(event(), first)
+			assert.Eventually(t, func() bool {
+				return c.EvalFeature(context.Background(), "a").Value == 2.0
+			}, 10*time.Second, 20*time.Millisecond)
+		})
+	}
+
+	url, _ := service(t, []byte(`{"features":{},"encryptedFeatures":""}`), "decryptionKey: wrong")
+	resp, err := http.Get(url + "/api/features/" + clientKey) //nolint:noctx // the test server
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode, "nothing is sent in clear by mistake")
+}
+
 func TestFetch(t *testing.T) {
 	const doc = `{"features":{}}`
 	const secret = "MDEyMzQ1Njc4OWFiY2RlZg==" // 0123456789abcdef
@@ -195,7 +284,7 @@ func TestFetch(t *testing.T) {
 			require.Len(t, envs, 2)
 			assert.Equal(t, vendors.Environment{Name: "Production", Raw: []byte(doc)}, envs[0])
 			assert.Equal(t, "Test", envs[1].Name)
-			assert.JSONEq(t, `{"features":{"a":{"defaultValue":1}}}`, string(envs[1].Raw))
+			assert.JSONEq(t, `{"features":{"a":{"defaultValue":1}},"encryptedFeatures":""}`, string(envs[1].Raw))
 		})
 	}
 	envs, err := v.Fetch(t.Context(), vendors.FetchOptions{URL: srv.URL, Keys: []string{"sdk-2:" + secret}})

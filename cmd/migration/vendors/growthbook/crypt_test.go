@@ -1,28 +1,21 @@
 package growthbook
 
 import (
-	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/base64"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// encrypt writes a section like GrowthBook does.
-func encrypt(t *testing.T, key, text string) string {
+// encryptText writes a section like GrowthBook does.
+func encryptText(t *testing.T, key, text string) string {
 	t.Helper()
-	secret, err := base64.StdEncoding.DecodeString(key)
+	raw, err := encrypt([]byte(text), key)
 	require.NoError(t, err)
-	block, err := aes.NewCipher(secret)
-	require.NoError(t, err)
-	iv := []byte("an iv of 16 char")
-	n := aes.BlockSize - len(text)%aes.BlockSize
-	data := append([]byte(text), bytes.Repeat([]byte{byte(n)}, n)...)
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, data)
-	return base64.StdEncoding.EncodeToString(iv) + "." + base64.StdEncoding.EncodeToString(data)
+	var out string
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
 }
 
 // EncryptForTest is for the tests outside the package.
-var EncryptForTest = encrypt //nolint:gochecknoglobals
+var EncryptForTest = encryptText //nolint:gochecknoglobals

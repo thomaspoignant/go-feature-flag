@@ -1,7 +1,6 @@
 package growthbook
 
 import (
-	"encoding/json"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -100,13 +99,7 @@ func TestRenderRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	got, err := Vendor{}.Render(file)
 	require.NoError(t, err)
-	var want map[string]any
-	require.NoError(t, json.Unmarshal([]byte(sample), &want))
-	delete(want, "status")
-	delete(want, "dateUpdated")
-	data, err := json.Marshal(want)
-	require.NoError(t, err)
-	assert.JSONEq(t, string(data), string(got))
+	assert.JSONEq(t, sample, string(got))
 }
 
 // The gates are rules of the flag file, and go back in one rule: the SDKs then evaluate each prerequisite once.
@@ -371,10 +364,10 @@ func TestMalformed(t *testing.T) {
 
 func TestDecrypt(t *testing.T) {
 	const key = "MDEyMzQ1Njc4OWFiY2RlZg==" // 0123456789abcdef
-	encrypted := encrypt(t, key, `{"a":{"defaultValue":1}}`)
+	encrypted := encryptText(t, key, `{"a":{"defaultValue":1}}`)
 	raw, err := decryptPayload([]byte(`{"features":{},"encryptedFeatures":"`+encrypted+`","encryptedSavedGroups":""}`), key)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"features":{"a":{"defaultValue":1}},"encryptedSavedGroups":""}`, string(raw))
+	assert.JSONEq(t, `{"features":{"a":{"defaultValue":1}},"encryptedFeatures":"","encryptedSavedGroups":""}`, string(raw))
 	for _, tt := range []struct{ name, data, key string }{
 		{"key", encrypted, "%"}, {"short key", encrypted, "AAAA"}, {"other key", encrypted, "AAAAAAAAAAAAAAAAAAAAAA=="},
 		{"no iv", "AAAA", key}, {"empty", ".", key}, {"cut", encrypted[:len(encrypted)-4], key},

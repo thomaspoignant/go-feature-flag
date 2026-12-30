@@ -12,24 +12,22 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
-// Render implements vendors.Vendor. There is no "dateUpdated": the JS SDK would ignore a change with the same date, and
-// the Go SDK a change with an older one. The sections are present even when empty, or the SDKs would keep the previous
-// ones.
-func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+// Render implements vendors.Vendor.
+func (Vendor) Render(file *flagfile.File) ([]byte, error) { return document(file, nil) }
+
+// RenderNext implements vendors.NextRenderer: the date of the document must always grow.
+func (Vendor) RenderNext(file *flagfile.File, previous []byte) ([]byte, error) {
+	return document(file, previous)
+}
+
+// renderSections gives the flags, and what they use.
+func renderSections(file *flagfile.File) (map[string]map[string]any, error) {
 	file, err := dialect{}.Resolve(file)
 	if err != nil {
 		return nil, err
 	}
 	w := newWriter(file)
-	p := map[string]any{}
 	features, groups, bandits := map[string]any{}, map[string]any{}, map[string]any{}
-	p["features"], p["savedGroups"], p["contextualBandits"] = features, groups, bandits
-	for _, name := range []string{extraExperiments, extraInterleaving} {
-		if v, ok := file.Extra[name]; ok {
-			texts, _ := file.Extra[extraOriginal].(map[string]any)
-			p[name] = restore(v, texts[name], false)
-		}
-	}
 	for id, s := range file.Segments {
 		out, name := groups, id
 		if s.Extra[extraType] == groupBandit {
@@ -53,7 +51,7 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 		}
 		features[key] = v
 	}
-	return json.Marshal(p)
+	return map[string]map[string]any{fieldFeatures: features, fieldGroups: groups, fieldBandits: bandits}, nil
 }
 
 func (w writer) restoreSegment(s *flagfile.Segment, written any) (any, error) {

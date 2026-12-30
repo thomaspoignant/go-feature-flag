@@ -37,10 +37,12 @@ type Warning struct {
 
 // FetchOptions are the credentials given to the import command.
 type FetchOptions struct {
-	URL      string
-	Token    string
-	Keys     []string // one SDK key per environment, as name=key or key
-	Project  string
+	URL     string
+	Token   string
+	Keys    []string // one SDK key per environment, as name=key or key
+	Project string
+	// Version of the vendor's server, when the answers of its API depend on it and the server does not say it.
+	Version  string
 	Snapshot []byte // when set, use this instead of the network
 	Client   *http.Client
 }
@@ -103,6 +105,12 @@ type Served interface {
 	Forward(path string, header http.Header, body []byte)
 	// HasUpstream tells if the environment is a cache in front of the vendor's own server.
 	HasUpstream() bool
+}
+
+// Encrypted is implemented by the environments that can encrypt what they send, for the vendors having it. The key is
+// empty when it is not configured.
+type Encrypted interface {
+	DecryptionKey() string
 }
 
 // KeyKind says what a key gives access to.

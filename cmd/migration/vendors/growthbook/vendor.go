@@ -38,6 +38,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,28 +201,34 @@ var encryptedSections = map[string]string{ //nolint:gochecknoglobals
 	"encryptedContextualBandits": "contextualBandits", "encryptedInterleavings": "interleavings",
 }
 
-// decryptPayload replaces the encrypted sections by plain ones.
+// decryptPayload writes the encrypted sections in clear, and empties the encrypted ones: they are "", or null when the
+// document had no plain section with the same content.
 func decryptPayload(raw []byte, key string) ([]byte, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	list, err := vendors.Fields(raw)
+	if err != nil {
 		return nil, fmt.Errorf("invalid document: %w", err)
 	}
-	for from, to := range encryptedSections {
-		var text string
-		if json.Unmarshal(doc[from], &text) != nil || text == "" {
+	for i, s := range slices.Clone(list) {
+		name := encryptedSections[s.Name]
+		encrypted, _ := decode(s.Text).(string)
+		if name == "" || encrypted == "" {
 			continue
 		}
-		plain, err := decrypt(text, key)
+		plain, err := decrypt(encrypted, key)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", from, err)
+			return nil, fmt.Errorf("%s: %w", s.Name, err)
 		}
 		if !json.Valid(plain) {
-			return nil, fmt.Errorf("%s: wrong decryption key", from)
+			return nil, fmt.Errorf("%s: wrong decryption key", s.Name)
 		}
-		delete(doc, from)
-		doc[to] = plain
+		if j := slices.IndexFunc(list, func(o vendors.Field) bool { return o.Name == name }); j >= 0 {
+			list[i].Text, list[j].Text = json.RawMessage(`""`), plain
+			continue
+		}
+		list[i].Text = json.RawMessage("null")
+		list = append(list, vendors.Field{Name: name, Text: plain})
 	}
-	return json.Marshal(doc)
+	return vendors.WriteFields(list)
 }
 
 // decrypt reads "iv.data", both in base 64, encrypted with AES in CBC mode.

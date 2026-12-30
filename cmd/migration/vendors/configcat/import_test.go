@@ -31,7 +31,9 @@ func TestImport(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0].Message, "config_v5.json")
-	assert.Equal(t, map[string]any{"salt": "c2FsdA=="}, file.Extra)
+	assert.Equal(t, map[string]any{
+		"salt": "c2FsdA==", "envelope": []any{"p", "s", "f"}, "preferences": []any{"u", "r"},
+	}, file.Extra)
 	assert.Equal(t, &flagfile.Segment{Name: "Beta", Rules: []flagfile.SegmentRule{{If: &flagfile.Condition{All: []flagfile.Condition{
 		{Op: "endsWithAnyOf", Attribute: "Email", Values: []any{"@corp.com"}},
 	}}}}}, file.Segments["segment-0"])
@@ -108,7 +110,7 @@ func TestRenderRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	var want map[string]any
 	require.NoError(t, json.Unmarshal([]byte(sample), &want))
-	want["p"] = map[string]any{"s": "c2FsdA=="} // SDKs must not be sent back to ConfigCat
+	want["p"] = map[string]any{"u": "", "r": 0, "s": "c2FsdA=="} // SDKs must not be sent back to ConfigCat
 	data, err := json.Marshal(want)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(data), string(got))

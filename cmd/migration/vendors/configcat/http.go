@@ -48,7 +48,7 @@ func (d *documents) get(key, version string, s *vendors.Snapshot) (document, err
 		return document{}, err
 	}
 	flags, left := older(c)
-	payload, err := olderDocument(flags, version)
+	payload, err := olderDocument(c.Preferences, flags, version)
 	if err != nil {
 		return document{}, err
 	}

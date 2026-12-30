@@ -31,6 +31,8 @@ type EnvironmentConfig struct {
 	// SecureMode refuses the client-side SDKs that do not send the hash of their context, for the vendors having it. The
 	// application makes the hash with a server key.
 	SecureMode bool `yaml:"secureMode"`
+	// DecryptionKey encrypts the flags again for the SDKs that decrypt them, when the vendor sent them encrypted.
+	DecryptionKey string `yaml:"decryptionKey"`
 	// File is a flag file written by the import command.
 	File string `yaml:"file"`
 	// Upstream is the vendor's own server: the service is then a cache in front of it.
@@ -95,6 +97,11 @@ func (c *Config) prepare() error {
 				}
 				owners[o] = e.Name
 			}
+		}
+		if key := os.ExpandEnv(e.DecryptionKey); key != "" || e.DecryptionKey == "" {
+			e.DecryptionKey = key
+		} else { // the flags would be sent in clear
+			return fmt.Errorf("environment %q: decryptionKey is empty, check that %s is set", e.Name, e.DecryptionKey)
 		}
 		e.File = c.path(e.File)
 		if e.Upstream != nil {
