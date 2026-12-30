@@ -165,5 +165,5 @@ used by `prove` only.
 
 ```bash
 go test ./...
-MIGRATION_ENVIRONMENTS=400 MIGRATION_USERS=2500 go test ./reference/launchdarkly -run TestSameAnswers -v
+MIGRATION_SEED=1000 MIGRATION_ENVIRONMENTS=400 MIGRATION_USERS=2500 go test ./reference/launchdarkly -run TestSameAnswers -v
 ```

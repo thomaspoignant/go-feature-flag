@@ -14,13 +14,16 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
 )
 
-// TestSameAnswers compares random flags and users. MIGRATION_ENVIRONMENTS and MIGRATION_USERS make it bigger.
+// TestSameAnswers compares random flags and users. MIGRATION_ENVIRONMENTS and MIGRATION_USERS make it bigger, and
+// MIGRATION_SEED continues from another run.
 func TestSameAnswers(t *testing.T) {
 	environments, users := size("MIGRATION_ENVIRONMENTS", 60), size("MIGRATION_USERS", 300)
+	first := size("MIGRATION_SEED", 0)
 	var answers int64
 	var total, partial, flags, rules int
 	unreached := map[string]int{} // by kind: a rule or variation that no user reached is not proven
-	for i := range environments {
+	for n := range environments {
+		i := first + n
 		raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(uint64(i), 7)), 12)
 		report, err := prove.Run(launchdarkly.Vendor{}, reference.Reference{}, prove.Options{
 			Raw: raw, Random: users, Seed: uint64(i), MaxDifferences: 2,
@@ -58,7 +61,7 @@ func TestSameAnswers(t *testing.T) {
 		answers += report.Answers
 		total += users
 	}
-	t.Logf("%d environments, %d users, %d identical answers", environments, total, answers)
+	t.Logf("%d environments from seed %d, %d users, %d identical answers", environments, first, total, answers)
 	t.Logf("%d flags, %d targeting rules, %d flags with something no user reached: %v", flags, rules, partial, unreached)
 }
 
