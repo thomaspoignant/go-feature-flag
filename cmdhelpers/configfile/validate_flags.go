@@ -34,7 +34,7 @@ func (e FlagError) Unwrap() error { return e.Err }
 func ValidateFlags(flags map[string]dto.DTO) []FlagError {
 	var errs []FlagError
 	for _, key := range slices.Sorted(maps.Keys(flags)) {
-		if err := validateFlag(flags[key]); err != nil {
+		if err := validateFlag(flags[key], flags); err != nil {
 			errs = append(errs, FlagError{Flag: key, Err: err})
 		}
 	}
@@ -44,12 +44,12 @@ func ValidateFlags(flags map[string]dto.DTO) []FlagError {
 // validateFlag converts and validates a single flag.
 // The recover guards against panics in the IsValid method of modules/core (for example on partially
 // filled rollout definitions): such a flag is reported as invalid instead of crashing the caller.
-func validateFlag(flagDto dto.DTO) (err error) {
+func validateFlag(flagDto dto.DTO, parents dto.ParentsDto) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = errInternalValidation
 		}
 	}()
 	flag := flagDto.Convert()
-	return flag.IsValid()
+	return flag.IsValidWithParents(parents)
 }

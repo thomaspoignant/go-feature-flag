@@ -656,6 +656,7 @@ func (u unsupportedEvent) FormatInJSON() ([]byte, error) {
 	return nil, nil
 }
 
+//nolint:unused // the fields are compared by assert.Equal
 type ensureTableCall struct {
 	dataset string
 	table   string

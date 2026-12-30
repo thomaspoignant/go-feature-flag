@@ -18,6 +18,7 @@ func TestFromFlagEvaluation(t *testing.T) {
 		evaluationCtx ffcontext.Context
 		flagCtx       flag.Context
 		currentFlag   flag.Flag
+		parents       map[string]flag.Flag
 		expected      flagstate.FlagState
 	}{
 		{
@@ -29,13 +30,34 @@ func TestFromFlagEvaluation(t *testing.T) {
 				Disable: testconvert.Bool(true),
 			},
 			expected: flagstate.FlagState{
-				Timestamp:    time.Now().Unix(),
 				TrackEvents:  true,
 				Failed:       false,
 				ErrorCode:    "",
 				ErrorDetails: "",
 				Reason:       flag.ReasonDisabled,
 				Metadata:     nil,
+			},
+		},
+		{
+			name:          "Flag enabled by the expected parent variation",
+			key:           "child",
+			evaluationCtx: ffcontext.NewEvaluationContext("user-key"),
+			currentFlag: &flag.InternalFlag{
+				DependsOn:   &[]flag.FlagDependency{{Name: "parent", Variation: "on"}},
+				Variations:  &map[string]*any{"on": testconvert.Interface(true)},
+				DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+			},
+			parents: map[string]flag.Flag{
+				"parent": &flag.InternalFlag{
+					Variations:  &map[string]*any{"on": testconvert.Interface(true)},
+					DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+				},
+			},
+			expected: flagstate.FlagState{
+				Value:         true,
+				VariationType: "on",
+				TrackEvents:   true,
+				Reason:        flag.ReasonStatic,
 			},
 		},
 		{
@@ -57,7 +79,6 @@ func TestFromFlagEvaluation(t *testing.T) {
 				},
 			},
 			expected: flagstate.FlagState{
-				Timestamp:    time.Now().Unix(),
 				TrackEvents:  true,
 				Failed:       true,
 				ErrorCode:    flag.ErrorCodeTargetingKeyMissing,
@@ -84,7 +105,6 @@ func TestFromFlagEvaluation(t *testing.T) {
 			expected: flagstate.FlagState{
 				Value:         1,
 				VariationType: "var1",
-				Timestamp:     time.Now().Unix(),
 				TrackEvents:   true,
 				Failed:        false,
 				Reason:        flag.ReasonStatic,
@@ -112,7 +132,6 @@ func TestFromFlagEvaluation(t *testing.T) {
 			},
 			expected: flagstate.FlagState{
 				VariationType: "SdkDefault",
-				Timestamp:     time.Now().Unix(),
 				TrackEvents:   true,
 				Failed:        true,
 				Reason:        flag.ReasonError,
@@ -124,12 +143,16 @@ func TestFromFlagEvaluation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now().Unix()
 			got := flagstate.FromFlagEvaluation(
 				tt.key,
 				tt.evaluationCtx,
 				tt.flagCtx,
-				tt.currentFlag,
+				flag.FlagWithParents{Flag: tt.currentFlag, Parents: tt.parents},
 			)
+			assert.GreaterOrEqual(t, got.Timestamp, start)
+			assert.LessOrEqual(t, got.Timestamp, time.Now().Unix())
+			tt.expected.Timestamp = got.Timestamp
 			assert.Equal(t, tt.expected, got)
 		})
 	}

@@ -156,6 +156,28 @@ func (d *describer) flag(b, a *flag.InternalFlag) {
 	}
 	oldMetadata, newMetadata := withoutUpdatedBy(b.GetMetadata()), withoutUpdatedBy(a.GetMetadata())
 	mapChanges(d, "Metadata", oldMetadata, newMetadata, ReadableValue, stepNote)
+	d.dependencies(derefSlice(b.DependsOn), derefSlice(a.DependsOn), stepNote)
+}
+
+func (d *describer) dependencies(before, after []flag.FlagDependency, note string) {
+	if slices.Equal(before, after) {
+		return
+	}
+	format := func(deps []flag.FlagDependency) string {
+		parts := make([]string, len(deps))
+		for i, dep := range deps {
+			parts[i] = d.code(dep.Name) + " = " + d.code(dep.Variation)
+		}
+		return strings.Join(parts, ", ")
+	}
+	switch {
+	case len(before) == 0:
+		d.addf("Parent requirements set to %s%s", format(after), note)
+	case len(after) == 0:
+		d.addf("Parent requirements removed (were %s)%s", format(before), note)
+	default:
+		d.addf("Parent requirements changed from %s to %s%s", format(before), format(after), note)
+	}
 }
 
 // toggle describes an optional boolean. Setting or removing it without changing its

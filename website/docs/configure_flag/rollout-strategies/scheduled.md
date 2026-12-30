@@ -20,13 +20,20 @@ This field is an array of **steps**, each step is a map with a `date` field and 
 ## Format
 
 :::info
-You can change any fields that are available on your flag.
+You can change most of the fields of your flag, see [the fields a step cannot change](#fields-a-step-cannot-change).
 Since your configuration has not been changed manually, it does not trigger any notifier.
 :::
 
 | Field       | Description                                                                                                                                                                                                                                                                                                                 |
 |-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **`steps`** | The only mandatory field in a **step** is the `date`.<br/>**If no date is provided the step will be skipped.**<br/><br/>The other attributes of your `step` are what you want to update your flag, so every field available in the flag format can be updated.<br/>The new value in a field will override the existing one. |
+| **`steps`** | The only mandatory field in a **step** is the `date`.<br/>**If no date is provided the step will be skipped.**<br/><br/>The other attributes of your `step` are what you want to update your flag, so most of the fields available in the flag format can be updated _([see the exceptions](#fields-a-step-cannot-change))_.<br/>The new value in a field will override the existing one. |
+
+### Fields a step cannot change
+
+Define [`dependsOn`](../flag-dependencies.md) at the root of the flag. A step that contains `dependsOn` makes the flag invalid and prevents it from loading.
+To enable a child flag on a specific date, [schedule the change on the parent](../flag-dependencies.md#scheduled-steps-cannot-change-the-dependencies).
+
+Steps ignore `bucketingKey`, `metadata` and nested `scheduledRollout` fields. Define those fields at the root of the flag.
 
 ## Example
 In this example, the flag will be update multiple times:

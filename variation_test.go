@@ -54,6 +54,25 @@ func (c *cacheMock) GetFlag(_ string) (flag.Flag, error) {
 }
 func (c *cacheMock) AllFlags() (map[string]flag.Flag, error) { return nil, nil }
 
+func (c *cacheMock) GetFlagWithParents(_ string) (flag.FlagWithParents, error) {
+	return flag.FlagWithParents{Flag: c.flag}, c.err
+}
+
+func (c *cacheMock) AllFlagsWithParents() (map[string]flag.FlagWithParents, error) {
+	return nil, nil
+}
+
+func (c *cacheMock) ListOfFlagsWithParents(keys []string) (map[string]flag.FlagWithParents, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	flags := make(map[string]flag.FlagWithParents, len(keys))
+	for _, key := range keys {
+		flags[key] = flag.FlagWithParents{Flag: c.flag}
+	}
+	return flags, nil
+}
+
 // assertExpectedLog waits for the async logger to flush and asserts that a log
 // message containing expectedLog was emitted. It is a no-op when expectedLog is
 // empty.

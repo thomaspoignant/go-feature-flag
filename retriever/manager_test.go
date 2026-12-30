@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/internal/notification"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
 	"github.com/thomaspoignant/go-feature-flag/testutils/mock"
@@ -268,6 +269,71 @@ variation = "A"
 			_ = manager.Shutdown(ctx)
 		})
 	}
+}
+
+func TestManagerFlagLookupsAcrossRetrievers(t *testing.T) {
+	child := &formatHintingRetriever{content: []byte(`
+child:
+  variations: {new: true}
+  defaultRule: {variation: new}
+  dependsOn: [{flag: parent, variation: enabled}]
+`)}
+	parent := &formatHintingRetriever{content: []byte(`
+parent:
+  variations: {enabled: true}
+  defaultRule: {variation: enabled}
+`)}
+	logger := &fflog.FFLogger{}
+	manager := retriever.NewManager(
+		retriever.ManagerConfig{FileFormat: "yaml"},
+		[]retriever.Retriever{child, parent},
+		cache.New(notification.NewService(nil), "", logger),
+		logger,
+	)
+	require.NoError(t, manager.Init(t.Context()))
+	defer func() { assert.NoError(t, manager.Shutdown(t.Context())) }()
+
+	definitions, err := manager.GetFlagDefinitions()
+	require.NoError(t, err)
+	require.Contains(t, definitions, "child")
+	require.Contains(t, definitions, "parent")
+
+	legacy, err := manager.GetFlagsFromCache(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, definitions, legacy)
+
+	wantChild := flag.FlagWithParents{
+		Flag:    definitions["child"],
+		Parents: flag.Parents[flag.Flag]{"parent": definitions["parent"]},
+	}
+	single, err := manager.GetFlagWithParents("child")
+	require.NoError(t, err)
+	assert.Equal(t, wantChild, single)
+
+	all, err := manager.GetAllFlagsForEvaluation()
+	require.NoError(t, err)
+	assert.Equal(t, flag.FlagWithParents{Flag: definitions["parent"]}, all["parent"])
+	assert.Equal(t, wantChild, all["child"])
+
+	filtered, err := manager.GetListOfFlagsForEvaluation([]string{"child"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]flag.FlagWithParents{"child": wantChild}, filtered)
+}
+
+func TestManagerFlagLookupsWithoutCache(t *testing.T) {
+	var manager retriever.Manager
+
+	definitions, err := manager.GetFlagDefinitions()
+	assert.Error(t, err)
+	assert.Nil(t, definitions)
+
+	all, err := manager.GetAllFlagsForEvaluation()
+	assert.Error(t, err)
+	assert.Nil(t, all)
+
+	filtered, err := manager.GetListOfFlagsForEvaluation([]string{"child"})
+	assert.Error(t, err)
+	assert.Nil(t, filtered)
 }
 
 // countingRetriever counts how many times Retrieve was called. It is read from the test

@@ -55,6 +55,12 @@ Call sequence for one evaluation:
    return a pre-serialized `GENERAL` error instead).
 5. `free(ptr)`.
 
+For flags with dependencies, `flag.dependsOn` lists the required parent names and
+variations. Supply the direct parent definitions in the top-level `dependsOn`
+object, keyed by flag name. The evaluator reads those definitions directly from
+the decoded map. A missing or `null` parent disables the child with
+`parent not found`. See the [example input](../../website/src/pages/specification/implementing-a-provider.md#evaluating-a-flag-with-parents).
+
 ### Rules hosts MUST follow
 
 - **Read the output before any further call into the module.** The output
@@ -107,6 +113,9 @@ Call sequence for one evaluation:
   (resolved iteratively).
 - Any Go panic during evaluation is recovered and returned as a `GENERAL`
   error result.
+
+The query guards also cover the direct parents listed in `flag.dependsOn`. The
+error details then name the parent flag.
 
 Guards are applied to the query *after* the module's own `\n` trimming, i.e.
 to the exact string the evaluator parses, so a query cannot slip past a limit

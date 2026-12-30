@@ -165,7 +165,8 @@ Store and forward each value under `flags` **exactly as received** (`GOFF-IP-016
 deserialise it into typed classes. The engine owns that schema and will extend it; a typed
 model silently drops the additions and produces wrong values with no error.
 
-The only field you may read is `trackEvents`, for `GOFF-COLL-020`.
+The only fields you may read are `trackEvents`, for `GOFF-COLL-020`, and `dependsOn`, to find the
+parents of a flag (`GOFF-IP-020`).
 :::
 
 Response headers you must handle: `ETag`, stored and echoed **verbatim including quotes**
@@ -305,6 +306,36 @@ Three things that have bitten every implementation:
 - A trapped instance has undefined memory and must be **discarded and rebuilt**, never returned
   to a pool, and you must **not** call `free` on it (`GOFF-WASM-008`, `-012`). Every provider
   audited got this wrong.
+
+### Evaluating a flag with parents
+
+For a flag with dependencies, pass the child and its direct parents from the same
+configuration snapshot (`GOFF-IP-020` and `GOFF-IP-021`). Keep each flag definition intact.
+The child's `flag.dependsOn` list gives the required variation names. The top-level
+`dependsOn` object holds the parent definitions keyed by flag name.
+
+```json
+{
+  "flagKey": "express-payment",
+  "flag": {
+    "variations": { "enabled": true, "disabled": false },
+    "defaultRule": { "variation": "enabled" },
+    "dependsOn": [{ "flag": "new-checkout", "variation": "enabled" }]
+  },
+  "dependsOn": {
+    "new-checkout": {
+      "variations": { "enabled": true, "disabled": false },
+      "defaultRule": { "variation": "enabled" }
+    }
+  },
+  "evalContext": { "targetingKey": "user-123" },
+  "flagContext": { "defaultSdkValue": false }
+}
+```
+
+Here, `new-checkout` serves `enabled`, so `express-payment` returns `true` with
+`cacheable=false`. If the parent is missing, the engine returns the caller's default
+(`false`) with reason `DISABLED` and `unmetDependsOnReason` set to `parent not found`.
 
 ---
 

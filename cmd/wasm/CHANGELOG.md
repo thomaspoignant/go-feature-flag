@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.2...cmd/wasm/v0.4.0) (2026-12-30)
+
+
+### 🚀 New Features
+
+* **wasm:** evaluate flags with their direct parents ([#6807](https://github.com/thomaspoignant/go-feature-flag/issues/6807)) ([b8c082c](https://github.com/thomaspoignant/go-feature-flag/commit/b8c082cce7ca101b84c30be272c5c7c1e627e009))
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+* **dependency:** Bump module modules/core 0.8.5 ([#6744](https://github.com/thomaspoignant/go-feature-flag/issues/6744)) ([a6a06cc](https://github.com/thomaspoignant/go-feature-flag/commit/a6a06cc2704a83a9c24a50ccbf34e19ff9a79d3d))
+* **dependency:** Bump module modules/core 0.9.1 ([#6828](https://github.com/thomaspoignant/go-feature-flag/issues/6828)) ([556dffa](https://github.com/thomaspoignant/go-feature-flag/commit/556dffa136711fb7e2ed91555a012a07ef86855a))
+
+
+### 📚 Documentation
+
+* explain flag dependencies with dependsOn ([#6804](https://github.com/thomaspoignant/go-feature-flag/issues/6804)) ([9191932](https://github.com/thomaspoignant/go-feature-flag/commit/91919326e4db87431fcf437415e041841aef93f1))
+
 ## [0.3.2](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.1...cmd/wasm/v0.3.2) (2026-12-13)
 
 
