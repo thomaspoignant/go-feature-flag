@@ -311,7 +311,7 @@ func renderClauses(c *flagfile.Condition, extra map[string]any) ([]nativeClause,
 		case "", opKey, opOtherKey, opMissingKind, opRollout:
 			return nil, fmt.Errorf("condition %q cannot be used here", leaf.Op)
 		}
-		values, _ := sameForm(leaf.Values, extra).([]any)
+		values, _ := sameForm(withDigits(leaf), extra).([]any)
 		if values == nil {
 			values = []any{}
 		}
@@ -434,6 +434,28 @@ func withExponents(v any) any {
 		return out
 	}
 	return v
+}
+
+// withDigits puts back the original digits of the numbers that are still in the condition.
+func withDigits(c flagfile.Condition) []any {
+	texts, _ := c.Extra[extraDigits].([]any)
+	if len(texts) == 0 {
+		return c.Values
+	}
+	values, left := slices.Clone(c.Values), slices.Clone(texts)
+	for i, v := range values {
+		at := slices.IndexFunc(left, func(t any) bool {
+			text, _ := t.(string)
+			n, err := strconv.ParseFloat(text, 64)
+			return err == nil && n == v && json.Valid([]byte(text))
+		})
+		if at >= 0 {
+			text, _ := left[at].(string)
+			values[i] = json.Number(text)
+			left = slices.Delete(left, at, at+1) // two numbers can be rounded to the same one
+		}
+	}
+	return values
 }
 
 // definedKey is the key written in a definition. It can differ from the key used to find it, and the SDKs then use it

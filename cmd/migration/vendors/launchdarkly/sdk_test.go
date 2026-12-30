@@ -31,12 +31,16 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
 )
 
+func TestMain(m *testing.M) {
+	vendors.Register(launchdarkly.Vendor{})
+	os.Exit(m.Run())
+}
+
 const sdkKey = "sdk-the-key-already-used"
 
 // service imports raw and serves it. It returns the URL and the path of the flag file.
 func service(t *testing.T, raw []byte) (string, string) {
 	t.Helper()
-	vendors.Register(launchdarkly.Vendor{})
 	file, _, err := launchdarkly.Vendor{}.Import(raw)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "production.yaml")

@@ -28,7 +28,6 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 	reference "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/launchdarkly"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
-	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
 )
 
@@ -96,7 +95,6 @@ type restartable struct {
 
 func newRestartable(t *testing.T, path string) *restartable {
 	t.Helper()
-	vendors.Register(launchdarkly.Vendor{})
 	s := &restartable{t: t, config: &server.Config{
 		PollingInterval: 20 * time.Millisecond,
 		Environments: []server.EnvironmentConfig{

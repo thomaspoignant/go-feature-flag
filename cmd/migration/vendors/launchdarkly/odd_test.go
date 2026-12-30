@@ -3,14 +3,18 @@ package launchdarkly
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
 
+// The definitions are short: the warnings about what they leave out do not count.
 func imported(t *testing.T, raw string) (*flagfile.File, int) {
 	t.Helper()
 	file, warnings, err := Vendor{}.Import([]byte(raw))
@@ -19,6 +23,9 @@ func imported(t *testing.T, raw string) (*flagfile.File, int) {
 	require.NoError(t, err)
 	file, err = flagfile.Parse(data)
 	require.NoError(t, err)
+	warnings = slices.DeleteFunc(warnings, func(w vendors.Warning) bool {
+		return strings.Contains(w.Message, "incomplete")
+	})
 	return file, len(warnings)
 }
 
@@ -35,10 +42,11 @@ func TestOddDefinitions(t *testing.T) {
 			[]string{`"values":[3e+19,-1e+20,5000000000000000000]`}},
 		{"big number with all its digits", `"rules":[{"variation":0,"clauses":[
 			{"attribute":"a","op":"in","values":[30000000000000000000]}]}]`, 1, []string{`"values":[30000000000000000000]`}},
-		{"both", `"rules":[{"variation":0,"clauses":[{"attribute":"a","op":"in","values":[30000000000000000000,1e19]}]}]`, 2,
-			[]string{`"values":[3e+19,1e+19]`}},
-		{"last digits of a condition", `"rules":[{"variation":0,"clauses":[
-			{"attribute":"a","op":"in","values":[9007199254740993]}]}]`, 1, []string{`"values":[9007199254740992]`}},
+		{"both", `"rules":[{"variation":0,"clauses":[{"attribute":"a","op":"in","values":[30000000000000000000,1e19]}]}]`, 1,
+			[]string{`"values":[30000000000000000000,1e+19]`}},
+		{"last digits of a condition", `"rules":[{"variation":0,"clauses":[{"attribute":"a","op":"in",
+			"values":[1,9007199254740993,9007199254740992,-12345678901234567890,18446744073709551615]}]}]`, 1,
+			[]string{`"values":[1,9007199254740993,9007199254740992,-12345678901234567890,18446744073709551615]`}},
 		{"availability without anything", `"clientSideAvailability":{}`, 0, []string{`"clientSideAvailability":{}`}},
 		{"no availability", `"salt":"x"`, 0, []string{`"salt":"x","clientSide":false`}},
 		{"names with other cases", `"On":false,"Fallthrough":{"variation":1},"VERSION":9`, 0,
@@ -95,6 +103,18 @@ func TestBigValues(t *testing.T) {
 			assert.Contains(t, string(doc), `"variations":`+tt.sent)
 		})
 	}
+}
+
+// TestEditedDigits checks that the original digits are only used for the numbers that are still there.
+func TestEditedDigits(t *testing.T) {
+	file, _ := imported(t, `{"flags":{"f":{"key":"f","on":true,"variations":[1,2],"rules":[{"variation":0,"clauses":[
+		{"attribute":"a","op":"in","values":[9007199254740993,9007199254740995]}]}]}}}`)
+	leaf := &file.Flags["f"].Targeting[0].If.All[0]
+	assert.Equal(t, []any{9007199254740992.0, 9007199254740996.0}, leaf.Values, "as the Go SDK reads them")
+	leaf.Values = []any{5.0, leaf.Values[1], "x"}
+	doc, err := Vendor{}.Render(file)
+	require.NoError(t, err)
+	assert.Contains(t, string(doc), `"values":[5,9007199254740995,"x"]`)
 }
 
 func TestOddContexts(t *testing.T) {
@@ -169,4 +189,53 @@ func FuzzImport(f *testing.F) {
 		}
 		_ = readItems(raw)
 	})
+}
+
+func TestIncompleteDefinitions(t *testing.T) {
+	const flag = `"key":"f","version":1,"on":true,"salt":"","fallthrough":{"variation":0},"variations":[null,1]`
+	tests := []struct{ name, flag, segment, want string }{
+		{"complete", `{` + flag + `}`, `{"key":"s","version":1,"salt":"x","included":[]}`, ""},
+		{"unused fields", `{` + flag + `,"debugEventsUntilDate":null,"offVariation":null}`, "", ""},
+		{"flag", `{"variations":[1]}`, "", "key, version, on, fallthrough, salt missing"},
+		{
+			"clauses", `{` + flag + `,"rules":[{"variation":1,
+				"clauses":[{"attribute":"a","op":"in","values":[null]},{},null]}]}`,
+			"", "incomplete, rules[0].clauses[1].attribute, rules[0].clauses[1].op, rules[0].clauses[1].values, " +
+				"rules[0].clauses[2] missing",
+		},
+		{
+			"rollout", `{` + flag + `,"rules":[{"clauses":[],
+				"rollout":{"variations":[{"variation":1,"untracked":null}]}}]}`,
+			"", "incomplete, rules[0].rollout.variations[0].weight, rules[0].rollout.variations[0].untracked missing",
+		},
+		{"many", `{"targets":[{},{},{}]}`, "", "targets[0].variation, and 6 more missing"},
+		{"segment", "", `{"included":["a",null]}`, "incomplete, key, version, included[1], salt missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := `{"flags":{`
+			if tt.flag != "" {
+				doc += `"f":` + tt.flag
+			}
+			doc += `},"segments":{`
+			if tt.segment != "" {
+				doc += `"s":` + tt.segment
+			}
+			_, warnings, err := Vendor{}.Import([]byte(doc + "}}"))
+			require.NoError(t, err)
+			var found []string
+			for _, w := range warnings {
+				if strings.Contains(w.Message, "incomplete") {
+					found = append(found, w.Message)
+					assert.Equal(t, tt.segment != "", w.Segment == "s")
+				}
+			}
+			if tt.want == "" {
+				assert.Empty(t, found)
+				return
+			}
+			require.Len(t, found, 1)
+			assert.Contains(t, found[0], tt.want)
+		})
+	}
 }

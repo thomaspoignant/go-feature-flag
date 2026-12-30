@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ const (
 	forwardMemory  = 64 << 20
 	forwardTimeout = 10 * time.Second
 	forwardMaxWait = 30 * time.Second
+	largeDocument  = 1 << 20
 )
 
 type environment struct {
@@ -168,6 +170,7 @@ func (e *environment) loadRaw(raw []byte) (bool, error) {
 		return false, err
 	}
 	e.source = sum
+	freeMemory(len(raw))
 	return true, nil
 }
 
@@ -199,7 +202,16 @@ func (e *environment) loadFile() error {
 		return err
 	}
 	e.source = sum
+	freeMemory(len(data))
 	return nil
+}
+
+// freeMemory gives the memory used to read a large document back to the system. Go would keep it for the next one, and
+// the service would look several times bigger than the flags it holds.
+func freeMemory(size int) {
+	if size >= largeDocument {
+		debug.FreeOSMemory()
+	}
 }
 
 // start loads the flags once, then keeps them up to date until ctx is done.

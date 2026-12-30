@@ -25,6 +25,9 @@ Each environment gives a flag file, `production.yaml`, that you own from now on,
 document of the vendor, kept for the proof. With `--token` and `--project` every environment of a LaunchDarkly project
 is found for you.
 
+For the European and federal instances of LaunchDarkly add `--url https://app.eu.launchdarkly.com` or
+`--url https://app.launchdarkly.us`.
+
 ## 2. Prove
 
 ```bash
@@ -62,6 +65,8 @@ config.ServiceEndpoints = ldcomponents.RelayProxyEndpoints("http://localhost:103
 
 An edited flag file reaches connected applications within about a second. An invalid one is refused, and the previous flags stay
 in use. `GET /migration/health` answers 503 until every environment is loaded.
+
+Prefer JSON to YAML for a flag file of several megabytes: the service reads it several times faster and with less memory.
 
 ## A free Edge in front of your Unleash server
 
@@ -124,8 +129,9 @@ OpenFeature providers do not know these fields.
 
 - LaunchDarkly, all SDKs: the answers follow the Go SDK. The other SDKs of LaunchDarkly do not always agree with it (dates,
   regular expressions and semantic versions with unusual values), but each one gives the same answer with this service
-  as with the original document. Exceptions, all with a warning at import: whole numbers above 2^53 in a condition lose
-  their last digits, and a second list of users for the same variation is only read by the Rust SDK.
+  as with the original document. Exceptions, all with a warning at import: a second list of users for the same variation
+  is only read by the Rust SDK, and an incomplete definition (without a `key` or a `salt` for example, LaunchDarkly always
+  sends them) is completed like the Go SDK does, while other SDKs refuse the original one or answer differently.
 - LaunchDarkly, unusual contexts: the Go SDK misreads whole numbers of more than 64 bits written with all their digits,
   and emojis written as `\ud83d\ude00`; this service reads them right. When an old user has the same attribute at the
   top and in `custom`, the SDK keeps the last one of the text; this service does not know the order.

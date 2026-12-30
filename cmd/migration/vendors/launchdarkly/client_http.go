@@ -1,13 +1,13 @@
 package launchdarkly
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
@@ -177,7 +177,7 @@ func signed(env vendors.Served, attrs map[string]any, hash string) bool {
 }
 
 // evaluate answers a request: the evaluated flags, or nil when an error is already written.
-func evaluate(w http.ResponseWriter, r *http.Request, c clientRequest) (*vendors.Snapshot, []evaluated) {
+func evaluate(w http.ResponseWriter, r *http.Request, c clientRequest) (*vendors.Snapshot, *answers) {
 	a, ok := audienceOf(w, r, c)
 	if !ok {
 		return nil, nil
@@ -201,11 +201,11 @@ func digest(data []byte) string {
 }
 
 func clientPoll(w http.ResponseWriter, r *http.Request, c clientRequest) {
-	s, list := evaluate(w, r, c)
+	s, flags := evaluate(w, r, c)
 	if s == nil {
 		return
 	}
-	body := clientDocument(list)
+	body := flags.document
 	etag := `"` + digest(body) + `"`
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", "application/json")
@@ -225,26 +225,30 @@ func clientPollTransfer(w http.ResponseWriter, r *http.Request, c clientRequest)
 	}
 }
 
-// clientStream sends every flag again when the answer of one of them changed. The SDKs ignore the change of one flag
-// when its version did not grow, and an answer can change without it: when a segment is edited, for example.
+// clientStream sends the answers that changed, or every flag when the SDK would not take them one by one.
 func clientStream(w http.ResponseWriter, r *http.Request, c clientRequest) {
 	a, ok := audienceOf(w, r, c)
 	if !ok {
 		return
 	}
-	var sent []byte
-	vendors.StreamChanges(w, r, c.env, func(_, current *vendors.Snapshot) [][]byte {
-		list, err := evaluateAll(current, a)
-		if err != nil {
-			return nil // impossible: the context was already checked
+	vendors.StreamChanges(w, r, c.env, func(previous, current *vendors.Snapshot) [][]byte {
+		if previous != nil {
+			// The context was already checked, so there is no error.
+			if list, complete, err := changedAnswers(previous, current, a); err == nil && complete {
+				out := make([][]byte, 0, 5*len(list))
+				for _, e := range list {
+					// The patch is the answer with the key of the flag as its first member.
+					out = append(out, []byte("event: patch\ndata: {\"key\":"), quote(e.flag.key), []byte(","), e.json[1:],
+						[]byte("\n\n"))
+				}
+				return out
+			}
 		}
-		body := clientDocument(list)
-		sum := sha256.Sum256(body)
-		if bytes.Equal(sum[:], sent) {
+		flags, err := evaluateAll(current, a)
+		if err != nil {
 			return nil
 		}
-		sent = sum[:]
-		return [][]byte{[]byte("event: put\ndata: "), body, []byte("\n\n")}
+		return [][]byte{[]byte("event: put\ndata: "), flags.document, []byte("\n\n")}
 	})
 }
 
@@ -255,16 +259,22 @@ func clientStreamTransfer(w http.ResponseWriter, r *http.Request, c clientReques
 	}
 	basis := r.URL.Query().Get("basis")
 	vendors.StreamChanges(w, r, c.env, func(previous, current *vendors.Snapshot) [][]byte {
-		list, err := evaluateAll(current, a)
+		if previous != nil {
+			if list, complete, err := changedAnswers(previous, current, a); err == nil && complete {
+				if len(list) == 0 {
+					return nil
+				}
+				// Not the digest of all the flags, that are not evaluated: an SDK that connects again gets them all.
+				state := digest([]byte("changes-" + strconv.FormatInt(current.Revision, 10)))
+				return newBatch(clientObjects(current, list, intentChanges, state)).events
+			}
+			basis = "" // it was true for the previous flags only
+		}
+		flags, err := evaluateAll(current, a)
 		if err != nil {
-			return nil // impossible: the context was already checked
+			return nil
 		}
-		transfer := clientTransfer(current, list, basis)
-		if previous != nil && len(transfer.messages) == 1 {
-			return nil // the change has no effect for this context
-		}
-		basis = digest(clientDocument(list))
-		return transfer.events
+		return clientTransfer(current, flags, basis).events
 	})
 }
 

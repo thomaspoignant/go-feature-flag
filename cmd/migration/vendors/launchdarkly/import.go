@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,9 @@ const (
 
 // extraExponents marks the flags and segments whose numbers of more than 64 bits are written with an exponent.
 const extraExponents = "exponents"
+
+// extraDigits has the original text of the numbers of a condition that a float64 cannot hold.
+const extraDigits = "digits"
 
 // invalidPrefix marks a reference to a variation that does not exist. The flag then fails like in LaunchDarkly.
 const invalidPrefix = "invalid:"
@@ -81,9 +85,11 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 	all := readItems(raw)
 	for key, f := range im.file.Flags {
 		im.numbers(vendors.Warning{Flag: key}, all[kindFlags][key], f.Extra)
+		im.incomplete(vendors.Warning{Flag: key}, all[kindFlags][key], reflect.TypeFor[nativeFlag]())
 	}
 	for key, s := range im.file.Segments {
 		im.numbers(vendors.Warning{Segment: key}, all[kindSegments][key], s.Extra)
+		im.incomplete(vendors.Warning{Segment: key}, all[kindSegments][key], reflect.TypeFor[nativeSegment]())
 	}
 	slices.SortFunc(im.warnings, func(a, b vendors.Warning) int {
 		return compareStrings(a.Segment+a.Flag+a.Message, b.Segment+b.Flag+b.Message)
@@ -148,51 +154,68 @@ func (im *importer) name(flag string, index float64) string {
 	return invalidPrefix + strconv.Itoa(i)
 }
 
+// incomplete warns about what LaunchDarkly always sends and is not there. This service always sends complete
+// definitions, so the SDKs that could not start with the original document, or gave another answer than the Go one,
+// now work.
+func (im *importer) incomplete(w vendors.Warning, item []byte, t reflect.Type) {
+	const maxShown = 5
+	var paths []string
+	missingFields(item, t, "", func(path string) { paths = append(paths, path) })
+	if len(paths) == 0 {
+		return
+	}
+	if n := len(paths) - maxShown; n > 0 {
+		paths = append(paths[:maxShown], fmt.Sprintf("and %d more", n))
+	}
+	w.Message = "the definition is incomplete, " + strings.Join(paths, ", ") + " missing: this service completes it " +
+		"like the Go SDK, but some other SDKs answer differently with the original definition, or cannot start"
+	im.warnings = append(im.warnings, w)
+}
+
 // numbers remembers how the big numbers of a definition are written, and warns about what cannot be kept.
 func (im *importer) numbers(w vendors.Warning, item []byte, extra map[string]any) {
 	warn := func(message string) {
 		w.Message = message
 		im.warnings = append(im.warnings, w)
 	}
-	exponents, digits := false, false
+	digits := false
 	eachNumber(item, func(text string) {
-		n, err := strconv.ParseFloat(text, 64)
-		if err != nil || math.Abs(n) < 1<<63 {
-			return
-		}
-		if strings.ContainsAny(text, ".eE") {
-			exponents = true
-		} else {
+		if hugeInteger(text) {
 			digits = true
+		} else if n, err := strconv.ParseFloat(text, 64); err == nil && math.Abs(n) >= 1<<63 {
+			extra[extraExponents] = true
 		}
 	})
-	if exponents {
-		extra[extraExponents] = true
+	if !digits {
+		return
 	}
-	if digits {
-		warn("it contains a whole number of more than 64 bits: the Go SDK of LaunchDarkly misreads it, its other SDKs " +
-			"and this service do not")
-	}
-	if digits && exponents {
-		warn("whole numbers of more than 64 bits are written both with all their digits and with an exponent: the " +
-			"SDKs will receive them all with an exponent")
-	}
-	members(item, func(name string, rules []byte) bool {
-		if name != "rules" {
+	warn("it contains a whole number of more than 64 bits: the Go SDK of LaunchDarkly misreads it, its other SDKs " +
+		"and this service do not")
+	members(item, func(name string, values []byte) bool {
+		if name != "variations" {
 			return true
 		}
-		rounded := false
-		eachNumber(rules, func(text string) {
+		same := false
+		eachNumber(values, func(text string) {
 			value, err := flagfile.DecodeValue([]byte(text))
-			_, isNumber := value.(json.Number)
-			rounded = rounded || err == nil && isNumber
+			_, kept := value.(json.Number)
+			same = same || err == nil && hugeInteger(text) && !kept
 		})
-		if rounded {
-			warn("a condition compares with a whole number above 2^53, whose last digits are lost: the Go and JavaScript " +
-				"SDKs always lose them, but others, like the Python one, will not find the same users")
+		if same && flagged(extra, extraExponents) {
+			warn("whole numbers of more than 64 bits are written both with all their digits and with an exponent: the " +
+				"SDKs will receive them all with an exponent")
 		}
 		return false
 	})
+}
+
+// hugeInteger tells if a number is written with all its digits and does not fit in 64 bits.
+func hugeInteger(text string) bool {
+	if text == "" || strings.ContainsAny(text, ".eE") {
+		return false
+	}
+	n, err := strconv.ParseFloat(text, 64)
+	return err == nil && math.Abs(n) >= 1<<63
 }
 
 func (im *importer) warn(flag, message string) {
@@ -351,11 +374,28 @@ func clauses(list []nativeClause) *flagfile.Condition {
 		if op == "" {
 			op = "unknown" // like any unknown operator, it never matches
 		}
-		c.All = append(c.All, flagfile.Condition{
-			Op: op, Kind: n.ContextKind, Attribute: n.Attribute, Values: n.Values, Negate: n.Negate,
-		})
+		leaf := flagfile.Condition{Op: op, Kind: n.ContextKind, Attribute: n.Attribute, Negate: n.Negate}
+		leaf.Values, leaf.Extra = splitDigits(n.Values)
+		c.All = append(c.All, leaf)
 	}
 	return c
+}
+
+// splitDigits separates the numbers, as this service and the Go SDK read them, and the original digits of those that
+// are not exact. SDKs like the Python one compare every digit.
+func splitDigits(list clauseValues) ([]any, map[string]any) {
+	var texts []any
+	values := make([]any, len(list))
+	for i, v := range list {
+		values[i] = flagfile.Rounded(v)
+		if n, ok := v.(json.Number); ok {
+			texts = append(texts, n.String())
+		}
+	}
+	if texts == nil {
+		return values, nil
+	}
+	return values, map[string]any{extraDigits: texts}
 }
 
 func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {

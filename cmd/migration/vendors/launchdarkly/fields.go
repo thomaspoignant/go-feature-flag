@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -73,6 +74,59 @@ func structFields(t reflect.Type, out map[string]reflect.Type) {
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		out[name] = f.Type
+	}
+}
+
+// missingFields calls report with the path of each required field that is missing or null, and of each null in a list.
+// data is a compact document of type t.
+func missingFields(data []byte, t reflect.Type, path string, report func(path string)) {
+	null := string(data) == "null"
+	switch {
+	case t.Kind() == reflect.Struct && !null:
+		present := map[string][]byte{}
+		members(data, func(key string, value []byte) bool {
+			present[key] = value
+			return true
+		})
+		if path != "" {
+			path += "."
+		}
+		missingMembers(present, t, path, report)
+	case t.Kind() == reflect.Slice && !null && t.Elem().Kind() != reflect.Interface:
+		n := 0
+		for i := 1; i < len(data)-1; n++ {
+			end := valueEnd(data, i)
+			item := path + "[" + strconv.Itoa(n) + "]"
+			if string(data[i:end]) == "null" {
+				report(item)
+			} else {
+				missingFields(data[i:end], t.Elem(), item, report)
+			}
+			i = end + 1
+		}
+	}
+}
+
+func missingMembers(present map[string][]byte, t reflect.Type, path string, report func(path string)) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous {
+			missingMembers(present, f.Type, path, report)
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		value, ok := present[name]
+		if !ok || string(value) == "null" {
+			if need := f.Tag.Get("sdk"); need == "required" || ok && need == "not null" {
+				report(path + name)
+			}
+			continue
+		}
+		of := f.Type
+		if of.Kind() == reflect.Pointer {
+			of = of.Elem()
+		}
+		missingFields(value, of, path+name, report)
 	}
 }
 

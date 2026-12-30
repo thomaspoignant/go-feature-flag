@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +21,7 @@ type clientFlag struct {
 	key     string
 	quoted  []byte // `"key":`
 	def     *flagfile.Flag
-	version string
+	version int64
 	values  map[string][]byte // by variation: `"value":...,"variation":...`
 	// browser and mobile tell which SDKs may see the flag.
 	browser, mobile bool
@@ -28,16 +29,22 @@ type clientFlag struct {
 	debugUntil      []byte
 }
 
-func clientFlags(s *vendors.Snapshot) []clientFlag {
+// clientSet is every flag of a snapshot, in the order of their keys.
+type clientSet struct {
+	list  []clientFlag
+	byKey map[string]*clientFlag
+}
+
+func clientFlags(s *vendors.Snapshot) *clientSet {
 	all := snapshotItems(s)[kindFlags]
-	list, _ := s.Derived("client-flags", func() any {
+	set, _ := s.Derived("client-flags", func() any {
 		file := s.Engine.File
 		out := make([]clientFlag, 0, len(file.Flags))
 		for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
 			def := file.Flags[key]
 			f := clientFlag{
 				key: key, def: def, quoted: append(quote(key), ':'), values: map[string][]byte{},
-				version:     strconv.FormatInt(itemVersion(all[key]), 10),
+				version:     itemVersion(all[key]),
 				trackEvents: flagged(def.Extra, "trackEvents"),
 			}
 			f.browser, f.mobile = flagged(def.Extra, "clientSide"), true
@@ -56,9 +63,13 @@ func clientFlags(s *vendors.Snapshot) []clientFlag {
 			}
 			out = append(out, f)
 		}
-		return out
-	}).([]clientFlag)
-	return list
+		byKey := make(map[string]*clientFlag, len(out))
+		for i := range out {
+			byKey[out[i].key] = &out[i]
+		}
+		return &clientSet{out, byKey}
+	}).(*clientSet)
+	return set
 }
 
 // audience is who receives evaluated flags.
@@ -74,36 +85,128 @@ type evaluated struct {
 	json []byte
 }
 
-// evaluateAll gives the answer of each flag that the SDK may see. The others are never mentioned.
-func evaluateAll(s *vendors.Snapshot, a audience) ([]evaluated, error) {
+// answers are the evaluated flags of a context. The document has them all, by key.
+type answers struct {
+	list     []evaluated
+	document []byte
+}
+
+// evaluator evaluates flags for a context.
+type evaluator struct {
+	audience
+	flags   *clientSet
+	context *context
+	eval    *engine.Eval
+}
+
+func newEvaluator(s *vendors.Snapshot, a audience) (*evaluator, error) {
 	ctx, err := parseContext(a.context)
 	if err != nil {
 		return nil, err
 	}
 	e := &engine.Eval{Engine: s.Engine, Context: a.context, Prepared: ctx, Now: time.Now()}
-	flags := clientFlags(s)
-	out := make([]evaluated, 0, len(flags))
-	for i := range flags {
-		f := &flags[i]
-		if (a.mobile && !f.mobile) || (!a.mobile && !f.browser) {
+	return &evaluator{audience: a, flags: clientFlags(s), context: ctx, eval: e}, nil
+}
+
+func (a audience) sees(f *clientFlag) bool {
+	return f != nil && (a.mobile && f.mobile || !a.mobile && f.browser)
+}
+
+func (e *evaluator) append(b []byte, f *clientFlag) []byte {
+	e.context.required = e.context.required[:0]
+	answer, _ := e.eval.Flag(f.key) // the error is in the answer
+	return f.encode(b, answer, e.context.required, e.reasons)
+}
+
+// evaluating limits how many contexts are evaluated at once. After a change every stream of the client-side SDKs needs
+// it, and the results of thousands of them would fill the memory while they share the same processors.
+var evaluating = make(chan struct{}, runtime.GOMAXPROCS(0)) //nolint:gochecknoglobals
+
+// evaluateAll gives the answer of each flag that the SDK may see. The others are never mentioned.
+func evaluateAll(s *vendors.Snapshot, a audience) (*answers, error) {
+	e, err := newEvaluator(s, a)
+	if err != nil {
+		return nil, err
+	}
+	evaluating <- struct{}{}
+	defer func() { <-evaluating }()
+	type part struct {
+		flag       *clientFlag
+		start, end int
+	}
+	parts := make([]part, 0, len(e.flags.list))
+	doc := append(make([]byte, 0, 1024), '{')
+	for i := range e.flags.list {
+		f := &e.flags.list[i]
+		if !a.sees(f) {
 			continue
 		}
-		ctx.required = ctx.required[:0]
-		answer, _ := e.Flag(f.key) // the error is in the answer
-		out = append(out, evaluated{f, f.encode(answer, ctx.required, a.reasons)})
+		if len(parts) > 0 {
+			doc = append(doc, ',')
+		}
+		doc = append(doc, f.quoted...)
+		start := len(doc)
+		doc = e.append(doc, f)
+		parts = append(parts, part{f, start, len(doc)})
+	}
+	doc = append(doc, '}')
+	out := &answers{list: make([]evaluated, 0, len(parts)), document: doc}
+	for _, p := range parts {
+		out.list = append(out.list, evaluated{p.flag, doc[p.start:p.end:p.end]})
 	}
 	return out, nil
 }
 
-func (f *clientFlag) encode(a engine.Answer, required []string, reasons bool) []byte {
-	b := make([]byte, 0, 128)
+// maxPatches is the number of changed answers above which everything is sent again.
+const maxPatches = 20
+
+// changedAnswers gives the answers that are not the same since the previous snapshot. complete is false when the SDK
+// would not take them one by one, because a flag is gone or because its version did not grow: an answer can change
+// without the flag, when a segment is edited for example.
+func changedAnswers(previous, current *vendors.Snapshot, a audience) (list []evaluated, complete bool, err error) {
+	keys := affectedFlags(previous, current)
+	before, err := newEvaluator(previous, a)
+	if err != nil {
+		return nil, false, err
+	}
+	after, err := newEvaluator(current, a)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, key := range keys {
+		was, is := before.flags.byKey[key], after.flags.byKey[key]
+		switch {
+		case !a.sees(was) && !a.sees(is):
+			continue
+		case !a.sees(is):
+			return nil, false, nil
+		}
+		answer := after.append(nil, is)
+		if a.sees(was) {
+			if bytes.Equal(before.append(nil, was), answer) {
+				continue
+			}
+			if is.version <= was.version {
+				return nil, false, nil
+			}
+		}
+		if len(list) == maxPatches {
+			return nil, false, nil
+		}
+		list = append(list, evaluated{is, answer})
+	}
+	return list, true, nil
+}
+
+func (f *clientFlag) encode(b []byte, a engine.Answer, required []string, reasons bool) []byte {
 	b = append(b, '{')
 	if value, ok := f.values[a.Variation]; ok && a.Variation != "" {
 		b = append(b, value...)
 	} else {
 		b = append(b, `"value":null`...)
 	}
-	b = append(b, `,"version":`+f.version+`,"flagVersion":`+f.version...)
+	version := strconv.FormatInt(f.version, 10)
+	b = append(b, `,"version":`+version+`,"flagVersion":`+version...)
 	// The events of an experiment always carry the reason.
 	experiment := a.InExperiment
 	switch a.Reason {
@@ -175,34 +278,22 @@ func (f *clientFlag) reason(a engine.Answer) nativeReason {
 	return r
 }
 
-// clientDocument is the object sent to the SDKs, by flag key.
-func clientDocument(list []evaluated) []byte {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, e := range list {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.Write(e.flag.quoted)
-		b.Write(e.json)
-	}
-	b.WriteByte('}')
-	return b.Bytes()
-}
-
 // clientTransfer is the same in the second version of the protocol. basis is the state the SDK told us, if any.
-func clientTransfer(s *vendors.Snapshot, list []evaluated, basis string) *batch {
-	state := digest(clientDocument(list))
+func clientTransfer(s *vendors.Snapshot, a *answers, basis string) *batch {
+	state := digest(a.document)
 	if basis == state {
 		return newBatch([]message{intent(s, intentNone)})
 	}
+	return newBatch(clientObjects(s, a.list, intentFull, state))
+}
+
+func clientObjects(s *vendors.Snapshot, list []evaluated, code, state string) []message {
 	out := make([]message, 0, len(list)+2)
-	out = append(out, intent(s, intentFull))
+	out = append(out, intent(s, code))
 	for _, e := range list {
-		version, _ := strconv.ParseInt(e.flag.version, 10, 64)
-		out = append(out, putObject("flag-eval", e.flag.key, version, e.json))
+		out = append(out, putObject("flag-eval", e.flag.key, e.flag.version, e.json))
 	}
-	return newBatch(append(out, transferred(state, s)))
+	return append(out, transferred(state, s))
 }
 
 // readContext reads the context sent by an SDK.
