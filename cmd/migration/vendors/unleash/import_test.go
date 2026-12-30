@@ -2,6 +2,7 @@ package unleash_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -231,6 +232,134 @@ func TestRenderRefusesWhatUnleashCannotExpress(t *testing.T) {
 	}
 }
 
+// flagVariants has a flag whose variants belong to the flag. Its two rules are given by the tests.
+func flagVariants(strategies, more string) string {
+	return `{"version":2,"features":[{"name":"f","enabled":true,"strategies":[` + strategies + `],"variants":[
+		{"name":"blue","weight":600,"stickiness":"default"` + more + `},
+		{"name":"green","weight":400,"stickiness":"default"}]}],
+		"segments":[{"id":1,"constraints":[]}]}`
+}
+
+// TestEditSameAnswers makes the edits that once gave another answer in the SDKs than here. They must now give the same
+// one, or be refused with a clear message.
+func TestEditSameAnswers(t *testing.T) {
+	const (
+		french  = `{"name":"default","constraints":[{"contextName":"country","operator":"IN","values":["FR"]}]}`
+		rollout = `{"name":"flexibleRollout","parameters":{"rollout":"50","stickiness":"default","groupId":"f"}}`
+		other   = `{"name":"flexibleRollout","parameters":{"rollout":"50","stickiness":"default","groupId":"g"}}`
+		userID  = `{"name":"flexibleRollout","parameters":{"rollout":"50","stickiness":"userId","groupId":"f"}}`
+		noGroup = `{"name":"flexibleRollout","parameters":{"rollout":"50","stickiness":"default"}}`
+		legacy  = `{"name":"gradualRolloutUserId","parameters":{"percentage":"50","groupId":"f"}}`
+		mine    = `{"name":"mine","parameters":{"level":"3"}}`
+	)
+	enabled := flagfile.Ptr("enabled")
+	first := func(f *flagfile.Flag) *flagfile.Rule { return &f.Targeting[0] }
+	everybody := func(f *flagfile.Flag) { f.DefaultRule = &flagfile.Rule{Variation: enabled} }
+	extra := func(key string, value any) func(*flagfile.Flag) {
+		return func(f *flagfile.Flag) { first(f).Extra = map[string]any{key: value} }
+	}
+	flagExtra := func(key string, value any) func(*flagfile.Flag) {
+		return func(f *flagfile.Flag) { f.Extra = map[string]any{key: value} }
+	}
+	tests := []struct {
+		name, raw string
+		edit      func(*flagfile.Flag)
+		refused   string // a part of the message, empty when the edit is accepted
+	}{
+		{"everybody else gets no variant", flagVariants(french, ""), everybody, ""},
+		{"everybody else gets no variant, rollout", flagVariants(rollout, ""), everybody, ""},
+		{"everybody else gets no variant, old rollout", flagVariants(legacy, ""), everybody, ""},
+		{"a new first rule without variant", flagVariants(rollout, ""), func(f *flagfile.Flag) {
+			f.Targeting = append([]flagfile.Rule{{Variation: enabled, If: &flagfile.Condition{
+				Op: "IN", Attribute: "country", Values: []any{"FR"}}}}, f.Targeting...)
+		}, ""},
+		{"no variant, and a rollout with another salt", flagVariants(other, ""), everybody, "salt of the rollout"},
+		{"no variant, and a rollout on another field", flagVariants(userID, ""), everybody, "same attribute"},
+		{"no variant, and overrides",
+			flagVariants(french, `,"overrides":[{"contextName":"userId","values":["user-1"]}]`), everybody, "overrides"},
+		{"one variant after a rollout without salt", doc(noGroup), func(f *flagfile.Flag) {
+			f.Variations["blue"] = map[string]any{"enabled": true, "variant": map[string]any{"name": "blue"}}
+			first(f).Variation = flagfile.Ptr("blue")
+		}, ""},
+
+		{"custom strategy with a known name", doc(mine), func(f *flagfile.Flag) { first(f).Kind = "default" }, "custom"},
+		{"custom strategy with the name of a rollout", doc(mine),
+			func(f *flagfile.Flag) { first(f).Kind = "flexibleRollout" }, "custom"},
+		{"custom strategy with another name", doc(mine), func(f *flagfile.Flag) { first(f).Kind = "yours" }, ""},
+
+		{"extra segments", doc(french), extra("segments", []any{1.0}), "segments"},
+		{"extra segments of a wrong type", doc(french), extra("segments", "x"), "segments"},
+		{"extra constraints, other case", doc(french), extra("Constraints", []any{}), "Constraints"},
+		{"extra variants", doc(french), extra("variants", "x"), "variants"},
+		{"extra parameters of a wrong type", doc(french), extra("parameters", "x"), "parameters"},
+		{"extra parameter that the strategy reads", doc(rollout),
+			extra("parameters", map[string]any{"rollout": "100"}), "rollout"},
+		{"extra parameter that nobody reads", doc(rollout), extra("parameters", map[string]any{"note": "x"}), ""},
+		{"extra field unknown to the SDKs", doc(french), extra("note", []any{1.0}), ""},
+		{"extra dependencies", doc(french), flagExtra("dependencies", []any{map[string]any{"feature": "g"}}), "dependencies"},
+		{"extra impressionData", doc(french), flagExtra("impressionData", true), ""},
+		{"extra impressionData of a wrong type", doc(french), flagExtra("impressionData", "yes"), "impressionData"},
+		{"extra createdAt of a wrong type", doc(french), flagExtra("createdAt", "yesterday"), "createdAt"},
+		{"metadata of a wrong type", doc(french),
+			func(f *flagfile.Flag) { f.Metadata = map[string]any{"stale": "no"} }, "stale"},
+
+		{"noGroupId on a rollout", doc(rollout),
+			func(f *flagfile.Flag) { first(f).If.Split.Extra = map[string]any{"noGroupId": true} }, "noGroupId"},
+		{"noGroupId on an old rollout", doc(legacy),
+			func(f *flagfile.Flag) { first(f).If.Split.Extra = map[string]any{"noGroupId": true} }, ""},
+		{"noGroupId is false", doc(rollout),
+			func(f *flagfile.Flag) { first(f).If.Split.Extra = map[string]any{"noGroupId": false} }, ""},
+
+		{"unknown operator", doc(french), func(f *flagfile.Flag) { first(f).If.Op = "ISIN" }, "ISIN"},
+		{"unknown segment", doc(`{"name":"default","segments":[1]}`),
+			func(f *flagfile.Flag) { first(f).If.Values = []any{"2"} }, "does not exist"},
+		{"date on another field", doc(french), func(f *flagfile.Flag) {
+			first(f).If = &flagfile.Condition{Op: "DATE_AFTER", Attribute: "birth", Values: []any{"2024-01-01T00:00:00Z"}}
+		}, "currentTime"},
+		{"share that is not an integer", doc(rollout),
+			func(f *flagfile.Flag) { first(f).If.Split.Buckets[0].Weight = 33.5 }, "integer"},
+		{"not, with a condition", doc(french),
+			func(f *flagfile.Flag) { first(f).If = &flagfile.Condition{Not: first(f).If} }, ""},
+	}
+	ref := reference.Reference{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _, err := unleash.Vendor{}.Import([]byte(tt.raw))
+			require.NoError(t, err)
+			tt.edit(file.Flags["f"])
+			document, err := unleash.Vendor{}.Render(file)
+			if tt.refused != "" {
+				require.ErrorContains(t, err, tt.refused)
+				return
+			}
+			require.NoError(t, err)
+			en, err := engine.New(file, unleash.Vendor{}.Dialect())
+			require.NoError(t, err)
+			evaluator, err := ref.New(document)
+			require.NoError(t, err)
+			defer evaluator.Close()
+			for i := range 300 {
+				u := user{"userId": fmt.Sprintf("user-%d", i), "properties": user{"country": []string{"FR", "DE"}[i%2]}}
+				require.Equal(t, evaluator.Evaluate("f", u), ref.Normalize(file, "f", en.Evaluate("f", u)))
+			}
+		})
+	}
+}
+
+// TestDropped checks that an import only keeps what the SDKs accept.
+func TestDropped(t *testing.T) {
+	file, warnings, err := unleash.Vendor{}.Import([]byte(`{"features":[{"name":"f","enabled":true,"impressionData":"yes",
+		"stale":1,"createdAt":"2024-01-01T00:00:00Z","enabledRule":"true","note":[1],"strategies":[{"name":"default",
+		"sortOrder":"x","parameters":{"a":1,"b":[2]}}]}]}`))
+	require.NoError(t, err)
+	assert.Len(t, warnings, 5)
+	render(t, file)
+	f := file.Flags["f"]
+	assert.Equal(t, map[string]any{"createdAt": "2024-01-01T00:00:00Z", "note": []any{1.0}}, f.Extra)
+	assert.Empty(t, f.Metadata)
+	assert.Equal(t, map[string]any{"parameters": map[string]any{"a": "1"}}, f.Targeting[0].Extra)
+}
+
 func TestInvalidDocuments(t *testing.T) {
 	for _, raw := range []string{
 		``, `null`, `[]`, `{}`, `"x"`, `{"features":null}`, `{"features":{}}`, `{"features":[1]}`,
@@ -281,19 +410,24 @@ func TestDamagedDocuments(t *testing.T) {
 		}
 		return v
 	}
-	accepted := 0
+	accepted, refused := 0, 0
 	for i := range uint64(600) {
 		raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(5, i)), 1)
 		var v any
 		require.NoError(t, json.Unmarshal(raw, &v))
 		data, err := json.Marshal(damage(v))
 		require.NoError(t, err)
-		if _, _, err := (unleash.Vendor{}).Import(data); err == nil {
+		if file, _, err := (unleash.Vendor{}).Import(data); err == nil {
 			accepted++
+			if _, err := (unleash.Vendor{}).Render(file); err != nil {
+				refused++
+				t.Logf("imported, then refused: %v", err)
+			}
 		}
 		assert.NotPanics(t, func() { load(data) }, string(data))
 	}
 	assert.Greater(t, accepted, 100)
+	t.Logf("%d accepted, %d of them then refused", accepted, refused)
 }
 
 func FuzzImport(f *testing.F) {

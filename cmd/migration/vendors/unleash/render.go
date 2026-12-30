@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
@@ -45,6 +46,10 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What the service itself refuses must not reach the SDKs either.
+	if _, err := engine.New(file, dialect{}); err != nil {
+		return nil, err
+	}
 	doc := renderedDocument{
 		Version: documentVersion, Features: make([]map[string]any, 0, len(file.Flags)),
 		Query: map[string]any{"inlineSegmentConstraints": false}, Segments: []renderedSegment{},
@@ -71,9 +76,9 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 }
 
 func renderSegment(key string, s *flagfile.Segment) (renderedSegment, error) {
-	id, err := strconv.Atoi(key)
+	id, err := segmentID(key)
 	if err != nil {
-		return renderedSegment{}, errors.New("the key of an Unleash segment must be a number")
+		return renderedSegment{}, err
 	}
 	if s == nil || len(s.Rules) != 1 || s.Rules[0].Exclude {
 		return renderedSegment{}, errors.New("an Unleash segment has exactly one rule, which includes users")
@@ -85,6 +90,15 @@ func renderSegment(key string, s *flagfile.Segment) (renderedSegment, error) {
 	out := renderedSegment{ID: id, Name: s.Name}
 	out.Constraints, err = renderConstraints(conditions)
 	return out, err
+}
+
+// segmentID reads the key of a segment. "07" would be another segment here and the same one in the SDKs.
+func segmentID(key string) (int, error) {
+	id, err := strconv.ParseInt(key, 10, 32)
+	if err != nil || strconv.FormatInt(id, 10) != key {
+		return 0, fmt.Errorf("the key of an Unleash segment must be a number, got %q", key)
+	}
+	return int(id), nil
 }
 
 // flatten lists the conditions that must all be true.
@@ -165,10 +179,16 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 	if err := checkVariations(f); err != nil {
 		return nil, err
 	}
+	if err := checkFields(flagFields, f.Extra); err != nil {
+		return nil, err
+	}
 	out := map[string]any{extraImpression: false}
 	maps.Copy(out, f.Extra)
 	for _, k := range metadataFields {
 		if v, ok := f.Metadata[k]; ok {
+			if err := checkField(flagFields, k, v); err != nil {
+				return nil, fmt.Errorf("metadata: %w", err)
+			}
 			out[k] = v
 		}
 	}
@@ -180,22 +200,15 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
 	}
-	// Without a default rule, or when it gives "disabled", the users who match no rule do not get the flag.
-	def := f.DefaultRule
-	switch {
-	case def == nil || (def.Split == nil && isVariation(def.Variation, variationDisabled)):
-		if len(f.Targeting) == 0 {
-			out["enabled"] = false // a flag without a strategy is on for everybody
-		}
-	case def.If != nil:
-		return nil, errors.New("the default rule cannot have a condition")
-	default:
-		if err := r.add(&flagfile.Rule{Kind: strategyAll, Variation: def.Variation, Split: def.Split}); err != nil {
-			return nil, fmt.Errorf("default rule: %w", err)
-		}
-		if len(f.Targeting) == 0 && r.strategies[0]["variants"] == nil {
-			r.strategies = r.strategies[:0]
-		}
+	on, err := r.addDefault()
+	if err != nil {
+		return nil, err
+	}
+	if !on {
+		out["enabled"] = false
+	}
+	if err := r.pushVariants(); err != nil {
+		return nil, err
 	}
 	variants, err := r.renderVariants(r.own, true)
 	if err != nil {
@@ -209,9 +222,30 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 	}
 	out["strategies"] = r.strategies
 	if len(f.Requires) > 0 {
-		out["dependencies"] = renderDependencies(f.Requires)
+		if out["dependencies"], err = renderDependencies(f.Requires); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+// addDefault writes what the users who match no rule get. It returns false when the flag is off for everybody.
+func (r *flagRenderer) addDefault() (bool, error) {
+	def, alone := r.flag.DefaultRule, len(r.flag.Targeting) == 0
+	// Without a default rule, or when it gives "disabled", the users who match no rule do not get the flag.
+	if def == nil || (def.Split == nil && isVariation(def.Variation, variationDisabled)) {
+		return !alone, nil // a flag without a strategy would be on for everybody
+	}
+	if def.If != nil {
+		return false, errors.New("the default rule cannot have a condition")
+	}
+	if err := r.add(&flagfile.Rule{Kind: strategyAll, Variation: def.Variation, Split: def.Split}); err != nil {
+		return false, fmt.Errorf("default rule: %w", err)
+	}
+	if alone && r.strategies[0]["variants"] == nil {
+		r.strategies, r.plain, r.users = r.strategies[:0], nil, nil
+	}
+	return true, nil
 }
 
 func checkVariations(f *flagfile.Flag) error {
@@ -259,24 +293,72 @@ func checkVariations(f *flagfile.Flag) error {
 	return nil
 }
 
-func renderDependencies(requires []flagfile.Requirement) []nativeDependency {
+func renderDependencies(requires []flagfile.Requirement) ([]nativeDependency, error) {
 	out := make([]nativeDependency, 0, len(requires))
 	for _, r := range requires {
 		d := nativeDependency{Feature: r.Flag, Variants: r.Variations}
 		if on, ok := r.Extra[extraEnabled].(bool); ok && !on {
+			if len(r.Variations) > 0 {
+				return nil, fmt.Errorf("the requirement on %q cannot have both variations and \"enabled: false\"", r.Flag)
+			}
 			d.Enabled = flagfile.Ptr(false)
 		}
 		out = append(out, d)
 	}
-	return out
+	return out, nil
 }
 
 type flagRenderer struct {
 	name       string
 	flag       *flagfile.Flag
 	strategies []map[string]any
-	// own is the split of the variants that belong to the flag.
-	own *flagfile.Split
+	// own is the split of the variants that belong to the flag, given by the strategies of users. plain are the
+	// strategies that give no variant.
+	own          *flagfile.Split
+	users, plain []map[string]any
+}
+
+// pushVariants is used when only some rules give the variants of the flag. The SDKs give them to every strategy without
+// variants, so they are written in each strategy that uses them, and no longer in the flag.
+func (r *flagRenderer) pushVariants() error {
+	if r.own == nil || len(r.plain) == 0 {
+		return nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf(`some rules give the variants of the flag and others give %q, and %s: remove "from: flag" from `+
+			"the splits to give each rule its own variants", variationEnabled, why)
+	}
+	weight := 0.0
+	for _, b := range r.own.Buckets {
+		weight += b.Weight
+		if b.Extra[extraOverrides] != nil {
+			return refuse("only the variants of a flag can have overrides")
+		}
+	}
+	if weight == 0 { // nobody gets a variant
+		r.own = nil
+		return nil
+	}
+	variants, err := r.renderVariants(r.own, true)
+	if err != nil {
+		return err
+	}
+	for _, s := range r.users {
+		params, _ := s["parameters"].(map[string]any)
+		name, _ := s["name"].(string)
+		reads := readParameters[name]
+		if slices.Contains(reads, "groupId") && params["groupId"] != r.name {
+			return refuse(fmt.Sprintf("the salt of the rollout must then be the name of the flag, %q", r.name))
+		}
+		// Yggdrasil looks at the stickiness of the strategy.
+		if slices.Contains(reads, "stickiness") && params["stickiness"] != variants[0].Stickiness {
+			return refuse("the rollout and the variants must then have the same attribute")
+		}
+		params["groupId"], params["stickiness"] = r.name, variants[0].Stickiness
+		s["variants"] = variants
+	}
+	r.own = nil
+	return nil
 }
 
 func (r *flagRenderer) add(rule *flagfile.Rule) error {
@@ -284,13 +366,12 @@ func (r *flagRenderer) add(rule *flagfile.Rule) error {
 	if err != nil {
 		return err
 	}
+	if err := checkFields(strategyFields, rule.Extra); err != nil {
+		return err
+	}
 	out := map[string]any{}
 	maps.Copy(out, rule.Extra)
-	delete(out, extraParameters)
 	params := map[string]any{}
-	if rest, ok := rule.Extra[extraParameters].(map[string]any); ok {
-		maps.Copy(params, rest)
-	}
 	if rule.Name != "" {
 		out["title"] = rule.Name
 	}
@@ -317,13 +398,17 @@ func (r *flagRenderer) add(rule *flagfile.Rule) error {
 	if out["constraints"], err = renderConstraints(constraints); err != nil {
 		return err
 	}
-	if out["name"], err = renderCheck(rule.Kind, special, params); err != nil {
+	name, err := renderCheck(rule.Kind, special, params)
+	if err != nil {
 		return err
 	}
-	if err := r.addVariants(rule, out, params); err != nil {
+	out["name"], out["parameters"] = name, params
+	if err := r.addVariants(rule, name, out, params); err != nil {
 		return err
 	}
-	out["parameters"] = params
+	if err := addOtherParameters(name, params, rule.Extra[extraParameters]); err != nil {
+		return err
+	}
 	r.strategies = append(r.strategies, out)
 	return nil
 }
@@ -338,9 +423,9 @@ func renderIDs(c *flagfile.Condition) ([]int, error) {
 	}
 	ids := make([]int, 0, len(values))
 	for _, v := range values {
-		id, err := strconv.Atoi(v)
+		id, err := segmentID(v)
 		if err != nil {
-			return nil, fmt.Errorf("segment %q: the key of an Unleash segment must be a number", v)
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
@@ -361,6 +446,11 @@ func renderCheck(kind string, c *flagfile.Condition, params map[string]any) (str
 		if err != nil {
 			return "", err
 		}
+		for _, v := range values {
+			if strings.Contains(v, ",") || c.Op == condUsers && strings.TrimSpace(v) != v {
+				return "", fmt.Errorf("%s: the value %q cannot have a comma, or spaces around it", c.Op, v)
+			}
+		}
 		if len(values) > 0 {
 			params[parameter] = strings.Join(values, ",")
 		}
@@ -377,8 +467,10 @@ func renderCheck(kind string, c *flagfile.Condition, params map[string]any) (str
 		if kind == "" {
 			return "", errors.New(`the "kind" of the rule must be the name of the custom strategy`)
 		}
-		maps.Copy(params, c.Extra)
-		return kind, nil
+		if _, known := readParameters[kind]; known || kind == strategyAll {
+			return "", fmt.Errorf("%q is a strategy that every SDK knows, a custom strategy needs another \"kind\"", kind)
+		}
+		return kind, addOtherParameters(kind, params, c.Extra)
 	}
 	return renderRollout(kind, c.Split, params)
 }
@@ -387,21 +479,16 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 	if s == nil {
 		return "", errors.New("a rollout condition needs a split")
 	}
-	var percentage string
-	switch {
-	case len(s.Buckets) > 0:
-		percentage = strconv.FormatFloat(s.Buckets[0].Weight, 'f', -1, 64)
-		if written, _ := s.Extra[extraWritten].(string); written != "" {
-			f, err := strconv.ParseFloat(written, 64)
-			if math.IsInf(f, 0) {
-				f = math.Copysign(100, f)
-			}
-			if err == nil && f == s.Buckets[0].Weight {
-				percentage = written
-			}
-		}
-	case s.Extra[extraInvalid] != nil:
-		percentage, _ = text(s.Extra[extraInvalid])
+	noGroup, _ := s.Extra[extraNoGroupID].(bool)
+	gradual := kind == strategyGrUser && s.Attribute == fieldUserID ||
+		kind == strategyGrSess && s.Attribute == fieldSessionID
+	if noGroup && (!gradual || s.Method == methodRandom) {
+		return "", fmt.Errorf("%q only exists for the strategies %q and %q: set the weight to 0 to match nobody",
+			extraNoGroupID, strategyGrUser, strategyGrSess)
+	}
+	percentage, err := renderPercentage(s)
+	if err != nil {
+		return "", err
 	}
 	set := func(name string) {
 		if percentage != "" || len(s.Extra) > 0 && s.Extra[extraInvalid] == "" {
@@ -412,12 +499,10 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 		set("percentage")
 		return strategyRandom, nil
 	}
-	gradual := kind == strategyGrUser && s.Attribute == fieldUserID ||
-		kind == strategyGrSess && s.Attribute == fieldSessionID
 	missing, _ := s.Extra[extraFlagSalt].(bool)
 	if gradual {
 		set("percentage")
-		if s.Extra[extraNoGroupID] == nil {
+		if !noGroup {
 			params["groupId"] = s.Salt
 		}
 		return kind, nil
@@ -433,25 +518,59 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 	return strategyFlex, nil
 }
 
-func (r *flagRenderer) addVariants(rule *flagfile.Rule, out, params map[string]any) error {
-	if rule.Split == nil {
+// renderPercentage returns an empty text when there is no percentage.
+func renderPercentage(s *flagfile.Split) (string, error) {
+	switch {
+	case len(s.Buckets) > 0:
+		weight := s.Buckets[0].Weight
+		if written, _ := s.Extra[extraWritten].(string); written != "" {
+			f, err := strconv.ParseFloat(written, 64)
+			if math.IsInf(f, 0) {
+				f = math.Copysign(100, f)
+			}
+			if err == nil && f == weight {
+				return written, nil
+			}
+		}
+		if !usualPercentage(weight) {
+			return "", fmt.Errorf("the weight of a rollout must be an integer from 0 to 100, got %v", weight)
+		}
+		return strconv.FormatFloat(weight, 'f', -1, 64), nil
+	case s.Extra[extraInvalid] != nil:
+		percentage, _ := text(s.Extra[extraInvalid])
+		if f, err := strconv.ParseFloat(percentage, 64); err == nil && !math.IsNaN(f) {
+			return "", fmt.Errorf("%q is a number, write it as the weight of a bucket", extraInvalid)
+		}
+		return percentage, nil
+	}
+	return "", nil
+}
+
+func (r *flagRenderer) addVariants(rule *flagfile.Rule, strategy string, out, params map[string]any) error {
+	s := rule.Split
+	groupID, hasGroup := text(params["groupId"])
+	// A rollout without groupId uses an empty one, and the old strategies without groupId match nobody.
+	readsGroup := slices.Contains(readParameters[strategy], "groupId")
+	neverMatches := readsGroup && !hasGroup && strategy != strategyFlex
+	if s == nil {
 		if isVariation(rule.Variation, variationEnabled) {
+			r.plain = append(r.plain, out)
 			return nil
 		}
 		if isVariation(rule.Variation, variationDisabled) {
 			return errors.New(`an Unleash strategy cannot give "disabled", remove the rule`)
 		}
-		// One variant for everybody.
-		groupID, ok := text(params["groupId"])
-		if !ok {
-			groupID = r.name
-		}
-		rule = &flagfile.Rule{Split: &flagfile.Split{
+		// One variant for everybody: the salt does not matter, so it is the one of the rollout.
+		s = &flagfile.Split{
 			Method: methodVariant, Attribute: stickinessDefault, Salt: groupID,
 			Buckets: []flagfile.Bucket{{Variation: *rule.Variation, Weight: 1000}},
-		}}
+		}
+		if neverMatches {
+			s.Extra = map[string]any{extraFlagSalt: true}
+		} else if !hasGroup && !readsGroup {
+			s.Salt = r.name
+		}
 	}
-	s := rule.Split
 	if len(s.Buckets) == 0 {
 		return errors.New("the split has no variant")
 	}
@@ -464,22 +583,43 @@ func (r *flagRenderer) addVariants(rule *flagfile.Rule, out, params map[string]a
 			return fmt.Errorf("the salt of the variants of the flag must be the name of the flag, %q", r.name)
 		}
 		r.own = s
+		r.users = append(r.users, out)
 		return nil
 	}
+	salt := saltOf(s, engine.Scope{Flag: r.name})
 	if missing, _ := s.Extra[extraFlagSalt].(bool); !missing {
-		if groupID, ok := text(params["groupId"]); ok && groupID != s.Salt {
-			return fmt.Errorf("the rollout and the variants of a rule must have the same salt, got %q and %q",
-				groupID, s.Salt)
+		if (hasGroup || readsGroup) && groupID != salt || neverMatches {
+			return fmt.Errorf("the rollout and the variants of a rule must have the same salt, got %q and %q", groupID, salt)
 		}
-		params["groupId"] = s.Salt
+		params["groupId"] = salt
+	} else if hasGroup && groupID != salt {
+		return fmt.Errorf("the rollout has the salt %q: %q cannot be used on its variants", groupID, extraFlagSalt)
 	}
-	noStickiness, _ := s.Extra[extraRolloutStickiness].(bool)
-	variants, err := r.renderVariants(s, !noStickiness)
+	inherit, _ := s.Extra[extraRolloutStickiness].(bool)
+	variants, err := r.renderVariants(s, !inherit || inheritedStickiness(rule, params) != stickinessOf(s))
 	if err != nil {
 		return err
 	}
 	out["variants"] = variants
 	return nil
+}
+
+func stickinessOf(s *flagfile.Split) string {
+	if s.Attribute == "" {
+		return stickinessDefault
+	}
+	return s.Attribute
+}
+
+// inheritedStickiness is what the SDKs use for variants without stickiness: the one of the strategy.
+func inheritedStickiness(rule *flagfile.Rule, params map[string]any) string {
+	others, _ := rule.Extra[extraParameters].(map[string]any)
+	for _, v := range []any{params["stickiness"], others["stickiness"]} {
+		if s, _ := text(v); s != "" {
+			return s
+		}
+	}
+	return stickinessDefault
 }
 
 func (r *flagRenderer) renderVariants(s *flagfile.Split, stickiness bool) ([]nativeVariant, error) {
@@ -490,21 +630,25 @@ func (r *flagRenderer) renderVariants(s *flagfile.Split, stickiness bool) ([]nat
 	for i := range s.Buckets {
 		b := &s.Buckets[i]
 		var value variationValue
+		if err := checkVariant(r.flag.Variations[b.Variation]); err != nil {
+			return nil, fmt.Errorf("variation %q: %w", b.Variation, err)
+		}
 		if err := convert(r.flag.Variations[b.Variation], &value); err != nil {
 			return nil, fmt.Errorf("variation %q: %w", b.Variation, err)
 		}
-		if !value.Enabled || value.Variant == nil {
-			return nil, fmt.Errorf(
-				`the variation %q must be written as {enabled: true, variant: {name: "..."}}`, b.Variation)
-		}
 		v := nativeVariant{Name: value.Variant.Name, Weight: int(b.Weight), Payload: value.Variant.Payload}
 		v.WeightType, _ = b.Extra[extraWeightType].(string)
-		if v.WeightType == "" {
-			v.WeightType = "variable"
+		switch v.WeightType {
+		case "":
+			v.WeightType = weightVariable
+		case weightVariable, weightFix:
+		default:
+			return nil, fmt.Errorf("the weightType of %q must be %q or %q", b.Variation, weightVariable, weightFix)
 		}
 		if stickiness {
-			v.Stickiness = s.Attribute
-			if own, ok := b.Extra[extraStickiness].(string); ok {
+			// Only the one of the first variant is used, and it is the attribute of the split.
+			v.Stickiness = stickinessOf(s)
+			if own, ok := b.Extra[extraStickiness].(string); ok && i > 0 {
 				v.Stickiness = own
 			}
 		}

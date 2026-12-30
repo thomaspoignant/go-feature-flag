@@ -62,7 +62,7 @@ func (d *document) probes() ([]json.RawMessage, error) {
 
 // isSafe is only there to add no flag for the simplest strategy.
 func (d *document) isSafe(s *strategy) bool {
-	return s.Name == "default" && len(s.Constraints)+len(s.Segments) == 0
+	return s.Name == "default" && len(s.Constraints)+len(s.Segments) == 0 && d.checkProblem(s, fields{}).why == ""
 }
 
 func (d *document) constraints(s *strategy) []constraint {

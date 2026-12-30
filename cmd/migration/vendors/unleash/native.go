@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // Constraint operators of Unleash.
@@ -145,7 +146,8 @@ func unmarshalObject(raw json.RawMessage, v any, known ...string) (map[string]an
 		return nil, err
 	}
 	for k, value := range all {
-		if value == nil || slices.Contains(known, k) {
+		// As encoding/json, which does not look at the case.
+		if value == nil || slices.ContainsFunc(known, func(s string) bool { return strings.EqualFold(s, k) }) {
 			delete(all, k)
 		}
 	}

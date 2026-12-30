@@ -47,7 +47,8 @@ const (
 	extraCaseInsensitive = "caseInsensitive"
 	extraOverrides       = "overrides"
 	extraEnabled         = "enabled"
-	// extraFlagSalt says that the strategy has no groupId: its rollout uses an empty one, and its variants the name of the flag.
+	// extraFlagSalt says that the strategy has no groupId: its rollout uses an empty one, and its variants the name of
+	// the flag.
 	extraFlagSalt = "groupIdMissing"
 	// extraInvalid is a percentage that is not a number, and extraNoGroupID says that a legacy rollout has no groupId:
 	// the strategy matches nobody.
@@ -55,6 +56,9 @@ const (
 	extraNoGroupID = "noGroupId"
 	// extraWritten is how the percentage was written, when it was not in the usual way. Changing the weight wins.
 	extraWritten = "percentageWritten"
+	// extraNotSupported is written by the import on a condition that was already wrong in Unleash: unknown segment or
+	// operator, invalid value. It holds the reason. The SDKs do not agree on them, so a new one is refused.
+	extraNotSupported = "notSupported"
 )
 
 // Names of the variations without a variant.
@@ -64,6 +68,8 @@ const (
 )
 
 type dialect struct{}
+
+var _ engine.ConditionCompiler = dialect{}
 
 func (dialect) Prepare(ctx map[string]any) (any, error) { return newUser(ctx), nil }
 
@@ -75,6 +81,82 @@ func contextOf(e *engine.Eval) user {
 // check compares a user to a constraint. It is false when the user has no valid value.
 type check func(e *engine.Eval, u user) bool
 
+// CompileCondition implements engine.ConditionCompiler. The conditions are checked in the order of the SDKs, whatever
+// the one of the flag file: it matters when a segment does not exist.
+func (d dialect) CompileCondition(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
+	list, err := flatten(c)
+	if err != nil {
+		return nil, err
+	}
+	var first, segments, others []flagfile.Condition
+	for i := range list {
+		switch c := &list[i]; {
+		case c.Op == condCustom:
+			first = append(first, *c)
+		case c.Op == condSegment && !c.Negate && len(segments) > 0:
+			segments[0].Values = slices.Concat(segments[0].Values, c.Values)
+		case c.Op == condSegment:
+			segments = append(segments, *c)
+		default:
+			others = append(others, *c)
+		}
+	}
+	matchers := make([]engine.Matcher, 0, len(list))
+	for i := range list {
+		if err := checkSupported(&list[i], scope.File); err != nil && list[i].Extra[extraNotSupported] != err.Error() {
+			return nil, err
+		}
+	}
+	for _, c := range slices.Concat(first, segments, others) {
+		m, err := d.CompileOp(&c, scope)
+		if err != nil {
+			return nil, err
+		}
+		matchers = append(matchers, m)
+	}
+	return func(e *engine.Eval) (bool, error) {
+		for _, m := range matchers {
+			if ok, err := m(e); !ok || err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}, nil
+}
+
+// checkSupported finds what the SDKs do not support in a condition.
+func checkSupported(c *flagfile.Condition, file *flagfile.File) error {
+	values, err := texts(c.Values)
+	if err != nil {
+		return err
+	}
+	if c.Op == condSegment {
+		for _, id := range values {
+			if file.Segments[id] == nil {
+				return fmt.Errorf("segment %q does not exist", id)
+			}
+		}
+	}
+	if !isConstraint(c.Op) {
+		return nil
+	}
+	if len(values) == 0 && listOperator(c.Op) && c.Op != opIn && c.Op != opNotIn {
+		return fmt.Errorf("%s needs at least one value", c.Op)
+	}
+	if strings.HasPrefix(c.Op, "DATE_") && c.Attribute != fieldCurrentTime {
+		return fmt.Errorf("%s can only be used on %q: the Node.js SDK ignores any other field", c.Op, fieldCurrentTime)
+	}
+	ck, err := compileConstraint(c, values)
+	if err == nil && ck == nil {
+		return fmt.Errorf("unknown operator %q, or invalid value %q", c.Op, values)
+	}
+	if err == nil && c.Op == opRegex {
+		_, err = regexp.Compile(strings.Join(values, ""))
+	}
+	return err
+}
+
+// CompileOp compiles one condition.
 func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
 	values, err := texts(c.Values)
 	if err != nil {
@@ -84,7 +166,7 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 	case condSegment:
 		return compileSegment(values, c.Negate, scope)
 	case condRollout:
-		return compileRollout(c, scope)
+		return compileRollout(c)
 	case condCustom:
 		return never, nil
 	}
@@ -319,7 +401,7 @@ func compileSegment(ids []string, negate bool, scope engine.Scope) (engine.Match
 	}, nil
 }
 
-func compileRollout(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
+func compileRollout(c *flagfile.Condition) (engine.Matcher, error) {
 	s := c.Split
 	if s == nil {
 		return nil, errors.New("a rollout condition needs a split")
@@ -330,7 +412,7 @@ func compileRollout(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, 
 	if c.Negate {
 		return nil, errors.New("a rollout condition cannot be negated")
 	}
-	if len(s.Buckets) == 0 || s.Extra[extraNoGroupID] != nil {
+	if noGroup, _ := s.Extra[extraNoGroupID].(bool); noGroup || len(s.Buckets) == 0 {
 		return never, nil
 	}
 	percentage := s.Buckets[0].Weight
@@ -459,7 +541,15 @@ func variantID(u user, attribute string) string {
 
 func parseOverrides(v any) ([]nativeOverride, error) {
 	var out []nativeOverride
-	return out, convert(v, &out)
+	if err := convert(v, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Values == nil {
+			out[i].Values = []string{} // the SDKs written in Rust refuse a document with null
+		}
+	}
+	return out, nil
 }
 
 // CheckRequirement follows the dependencies of Unleash: the parent must exist and have no parent itself.
@@ -483,11 +573,13 @@ func (dialect) CheckRequirement(e *engine.Eval, r *flagfile.Requirement) (bool, 
 	if variant != nil {
 		return slices.Contains(r.Variations, variant.Name), nil
 	}
+	rule := parent.DefaultRule
 	if a.Rule >= 0 {
-		if s := parent.Targeting[a.Rule].Split; s != nil && s.Extra[extraFrom] != fromFlag {
-			// The strategy has variants, but none could be chosen.
-			return slices.Contains(r.Variations, variationDisabled), nil
-		}
+		rule = &parent.Targeting[a.Rule]
+	}
+	if rule != nil && rule.Split != nil && rule.Split.Extra[extraFrom] != fromFlag {
+		// The strategy has variants, but none could be chosen.
+		return slices.Contains(r.Variations, variationDisabled), nil
 	}
 	return true, nil
 }

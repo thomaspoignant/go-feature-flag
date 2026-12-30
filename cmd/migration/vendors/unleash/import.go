@@ -28,6 +28,8 @@ const (
 	extraWeightType        = "weightType"
 	extraStickiness        = "stickiness"
 	extraImpression        = "impressionData"
+	weightVariable         = "variable"
+	weightFix              = "fix"
 )
 
 // metadataFields are the fields that describe a flag without changing its answers.
@@ -153,6 +155,7 @@ func (im *importer) convertFlag(f *nativeFeature, extra map[string]any) (*flagfi
 		OffVariation: flagfile.Ptr(variationDisabled),
 		Extra:        extra,
 	}
+	im.dropInvalid(flagFields, extra)
 	for _, k := range metadataFields {
 		if v, ok := extra[k]; ok {
 			if flag.Metadata == nil {
@@ -214,6 +217,11 @@ func (im *importer) convertDependencies(flag *flagfile.Flag, f *nativeFeature) {
 		r := flagfile.Requirement{Flag: d.Feature, Variations: d.Variants}
 		if d.Enabled != nil && !*d.Enabled {
 			r.Extra = map[string]any{extraEnabled: false}
+			if len(d.Variants) > 0 {
+				im.warnf("it needs %q to be off, and also has variants of it, which only Yggdrasil looks at: they are dropped",
+					d.Feature)
+				r.Variations = nil
+			}
 		}
 		flag.Requires = append(flag.Requires, r)
 		parent := im.features[d.Feature]
@@ -284,11 +292,20 @@ func (im *importer) convertVariants(
 		}
 		total += weight
 		b := flagfile.Bucket{Variation: addVariation(flag, v), Weight: float64(weight), Extra: map[string]any{}}
-		if v.WeightType != "" {
+		switch v.WeightType {
+		case "":
+		case weightVariable, weightFix:
 			b.Extra[extraWeightType] = v.WeightType
+		default:
+			im.warnf("variant %q has the unknown weightType %q, it is dropped", v.Name, v.WeightType)
 		}
 		if i > 0 && v.Stickiness != variants[0].Stickiness {
 			b.Extra[extraStickiness] = v.Stickiness
+		}
+		if p := payloadValue(v.Payload); p != nil {
+			if err := checkPayloadType(p["type"]); err != nil {
+				im.warnf("variant %q: %v. This service refuses the flag until it is corrected", v.Name, err)
+			}
 		}
 		if len(v.Overrides) > 0 {
 			list := make([]any, 0, len(v.Overrides))
@@ -341,8 +358,13 @@ func (p *parameters) get(name string) (string, bool) {
 func (p *parameters) rest() map[string]any {
 	out := map[string]any{}
 	for k, v := range p.all {
-		if !p.used[k] && v != nil {
-			out[k] = v
+		if p.used[k] || v == nil {
+			continue
+		}
+		if s, ok := text(v); ok {
+			out[k] = s
+		} else {
+			p.im.warnf("the parameter %q is not a text, it is dropped", k)
 		}
 	}
 	return orNil(out)
@@ -360,6 +382,7 @@ func (im *importer) convertStrategy(
 	if st.Name == "" {
 		return nil, nil, errors.New("the strategy has no name")
 	}
+	im.dropInvalid(strategyFields, extra)
 	if off, _ := extra["disabled"].(bool); off {
 		im.warnf("a strategy is marked as disabled, the SDKs do not look at it: the strategy is used")
 	}
@@ -376,7 +399,11 @@ func (im *importer) convertStrategy(
 				im.warnf("segment %d does not exist: the flag is off for the users who reach this strategy", id)
 			}
 		}
-		conditions = append(conditions, flagfile.Condition{Op: condSegment, Values: ids})
+		c := flagfile.Condition{Op: condSegment, Values: ids}
+		if err := checkSupported(&c, im.file); err != nil {
+			c.Extra = map[string]any{extraNotSupported: err.Error()}
+		}
+		conditions = append(conditions, c)
 	}
 	conditions = append(conditions, im.convertConstraints(st.Constraints)...)
 	params := &parameters{im: im, all: st.Parameters, used: map[string]bool{}}
@@ -491,14 +518,9 @@ func (im *importer) convertCheck(strategy string, params *parameters) *flagfile.
 	im.warnf("the strategy %q is not known by this service: applications that implement it keep using it, it is off "+
 		"for browser SDKs", strategy)
 	c := &flagfile.Condition{Op: condCustom}
-	for k, v := range params.all {
+	c.Extra = params.rest()
+	for k := range params.all {
 		params.used[k] = true
-		if v != nil {
-			if c.Extra == nil {
-				c.Extra = map[string]any{}
-			}
-			c.Extra[k] = v
-		}
 	}
 	return c
 }
@@ -541,7 +563,7 @@ func (im *importer) setPercentage(s *flagfile.Split, params *parameters, name st
 	case math.IsInf(f, 0): // YAML and JSON cannot write it
 		f = math.Copysign(100, f)
 	}
-	if text := strconv.FormatFloat(f, 'f', -1, 64); text != raw {
+	if text := strconv.FormatFloat(f, 'f', -1, 64); text != raw || !usualPercentage(f) {
 		if s.Extra == nil {
 			s.Extra = map[string]any{}
 		}
@@ -578,6 +600,10 @@ func (im *importer) convertConstraints(list []nativeConstraint) []flagfile.Condi
 		}
 		cond.Extra = orNil(extra)
 		im.checkConstraint(c, &cond)
+		if err := checkSupported(&cond, im.file); err != nil {
+			extra[extraNotSupported] = err.Error()
+			cond.Extra = extra
+		}
 		out = append(out, cond)
 	}
 	return out
@@ -592,6 +618,9 @@ func (im *importer) checkConstraint(c *nativeConstraint, cond *flagfile.Conditio
 			"answer of the recent SDKs", where)
 	}
 	if listOperator(c.Operator) {
+		if len(c.Values) == 0 && checkSupported(cond, im.file) != nil {
+			im.warnf("%s: it has no value; the flag is always off in the SDKs based on Yggdrasil", where)
+		}
 		if slices.Contains(c.Values, "") {
 			im.warnf("%s: it has an empty value, which also matches a user without value in the Go SDK only", where)
 		}
@@ -602,7 +631,8 @@ func (im *importer) checkConstraint(c *nativeConstraint, cond *flagfile.Conditio
 		return
 	}
 	if strings.HasPrefix(c.Operator, "DATE_") && c.ContextName != fieldCurrentTime {
-		im.warnf("%s: a user without value is compared with the current time, as in the Go SDK", where)
+		im.warnf("%s: a user without value is compared with the current time, as in the Go SDK; the "+
+			"Node.js SDK does it for every user", where)
 	}
 	if c.Inverted && c.Operator != opRegex {
 		im.warnf("%s, inverted: for a user without a valid value the Go SDK answers no, the other SDKs and this "+

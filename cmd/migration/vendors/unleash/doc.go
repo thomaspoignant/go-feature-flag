@@ -5,7 +5,12 @@
 //     segments, the constraints and what the strategy itself checks (rollout, list of users, addresses...);
 //   - the variations are "disabled", "enabled" (without a variant) and one per variant;
 //   - the variants of a strategy are the split of its rule. The variants of the flag itself (deprecated by Unleash)
-//     are repeated in each rule without variants of its own, with "from: flag" in the extra fields of the split.
+//     are repeated in each rule without variants of its own, with "from: flag" in the extra fields of the split. When a
+//     rule gives "enabled" beside them, the SDKs receive them in the strategies that use them.
+//
+// An edit of the flag file gives the same answers here and in the SDKs, or is refused when the file is loaded.
+// Conditions that were already wrong in Unleash (unknown segment or operator, invalid value) are kept by the import,
+// with "notSupported" and the reason in their extra fields.
 //
 // The official SDKs do not agree on everything. The Go SDK is followed, except where it is alone against both the
 // Node.js SDK and Yggdrasil (the core shared by the Ruby, Python, Java, .NET and PHP SDKs, and by Unleash Edge):
@@ -25,8 +30,11 @@
 //
 //   - an unknown segment turns the flag off when its strategy is reached. In Node.js only the strategy is skipped, and
 //     in Yggdrasil the flag is always off;
+//   - a constraint having no value (STR_*, IN_CIDR), or a value or a salt with a quote or a backslash, can turn the
+//     flag off in Yggdrasil;
 //   - an unknown operator or an invalid constraint value skips the strategy; in Yggdrasil the flag is always off;
-//   - a date constraint on another field than currentTime uses the current time when the user has no value;
+//   - a date constraint on another field than currentTime uses the current time when the user has no value; Node.js
+//     always uses the current time;
 //   - numbers are compared with 64 bits of precision, float64 elsewhere: it matters above 2^53;
 //   - without userId and sessionId, variants stick to remoteAddress as in Go and Node.js; Yggdrasil draws at random;
 //   - the variants of a strategy use their own stickiness; Yggdrasil uses the one of the strategy, which is the same in
@@ -42,7 +50,12 @@
 //     time and a version with a "v" are valid; an inverted constraint whose own value is invalid is true. So
 //     NOT (NUM_LT 12) is false for a user whose value is an empty text in Node.js and Go, and true here and in
 //     Yggdrasil;
-//   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js;
+//   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js. An IPv4 address written as an IPv6
+//     one (::ffff:10.0.0.1) is in the IPv4 ranges here and in Go, not in Node.js and Yggdrasil. Node.js also accepts a
+//     text that is not an address, when the user has the same one;
+//   - an empty text is a missing value here, in Go and in Node.js; for Yggdrasil it is a value like another one, for
+//     example to draw a share of the users or a variant;
+//   - variants that all have a weight of 0 give the flag without a variant; Yggdrasil fails, and the flag is off;
 //   - percentages that are not integers are accepted, as in Go and Node.js; Yggdrasil turns the strategy off.
 //
 // The frontend API follows the one of the Unleash server 7: the currentTime sent by a browser is ignored, a missing
