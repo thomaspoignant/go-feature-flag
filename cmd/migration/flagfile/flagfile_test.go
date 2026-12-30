@@ -29,6 +29,11 @@ func TestParse(t *testing.T) {
 		{"whole numbers as keys", "formatVersion: 1\nflags: {1: {variations: {2: b}}}", assert.NoError},
 		{"ambiguous keys", "formatVersion: 1\nflags: {a: {variations: {1.50: b}}}", assert.Error},
 		{"wrong type", "formatVersion: 1\nflags: 3", assert.Error},
+		{"unknown name in a flag", "formatVersion: 1\nflags: {a: {variations: {x: 1}, disabled: true}}", assert.Error},
+		{"unknown name in a rule", "formatVersion: 1\nflags: {a: {defaultRule: {variatoin: x}}}", assert.Error},
+		{"unknown name in a segment", "formatVersion: 1\nsegments: {a: {rule: []}}", assert.Error},
+		{"unknown name in json", `{"formatVersion":1,"flags":{"a":{"disabled":true}}}`, assert.Error},
+		{"two documents in json", `{"formatVersion":1}{"formatVersion":1}`, assert.Error},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

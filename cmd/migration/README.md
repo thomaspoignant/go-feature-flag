@@ -74,9 +74,9 @@ flags are exported by LaunchDarkly or Flipt as disabled with nothing to serve: `
 and applications use their own default value.
 
 Check a file after each edit: the service refuses a whole file for one mistake, and a flag that you wanted to switch off
-would then stay on. `check` fails in the same cases, and lists the flags that need an
-`offVariation`. It also generates users from the file and fails when the SDKs, reading the document they would receive,
-would not give the same answers as the service.
+would then stay on. A field name that does not exist, like `disabled` instead of `disable`, is a mistake too. `check`
+fails in the same cases, and lists the flags that need an `offVariation`. It also generates users from the file and fails
+when the SDKs, reading the document they would receive, would not give the same answers as the service.
 
 ```bash
 migration check production.yaml
@@ -180,8 +180,13 @@ OpenFeature providers do not know these fields.
   `clientKeys` opens only the evaluation API. That API answers like the version of Flipt in `source.version`, which the
   import reads or `--server-version` gives. It was compared with Flipt 1.38.0, 1.62.2 and the 2.x development branch.
 - GrowthBook: the document has the same fields as the original one; only `dateUpdated` changes, with the time of the flag
-  file. When GrowthBook encrypts the features, set `decryptionKey: ${NAME}` in the environment to encrypt them again.
-  Without it they are sent in clear, which the SDKs accept; the import prints a warning.
+  file. With `decryptionKey: ${NAME}` in the environment, the flags, saved groups, experiments, contextual
+  bandits and interleavings are always sent encrypted, wherever they come from. The service does not start with an
+  invalid key, nor with a key for another vendor. Without it they are sent in clear, which the SDKs accept; the import
+  prints a warning when GrowthBook encrypted them.
+- GrowthBook, flag file edited by hand: the service refuses what the SDKs would read in another way. A split between
+  several variations needs `kind: experiment` and a different name for each variation, the default rule only has a
+  variation, prerequisites come before the other conditions, and the operators have no `$`.
 - ConfigCat: the document has the same fields as the original one, but `p.u` is empty and `p.r` is 0, so that no SDK goes
   back to ConfigCat.
 - ConfigCat, older SDKs: those that read `config_v5.json` (Go 6 to 8, Node 6 to 10, Python 6 to 8) or `config_v4.json`

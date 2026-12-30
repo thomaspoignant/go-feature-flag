@@ -39,6 +39,9 @@ var _ vendors.Environments = (*Server)(nil)
 func New(cfg *Config, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, log: log, mux: http.NewServeMux()}
 	for _, ec := range cfg.Environments {
+		if err := vendors.CheckDecryptionKey(ec.Vendor, ec.DecryptionKey); err != nil {
+			return nil, fmt.Errorf("environment %q: %w", ec.Name, err)
+		}
 		e, err := newEnvironment(ec, log)
 		if err != nil {
 			return nil, err

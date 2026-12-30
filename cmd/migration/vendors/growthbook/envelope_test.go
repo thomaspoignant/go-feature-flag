@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
@@ -33,11 +32,10 @@ func TestEnvelope(t *testing.T) {
 		"saved groups":      `{"features":{},"savedGroups":{"g":["a"]},"status":200}`,
 		"experiments":       `{"experiments":[{"key":"x","b":1,"a":2}],"features":{}}`,
 		"unknown fields":    `{"features":{},"future":{"b":1,"a":[12345678901234567890]},"none":null,"":1}`,
-		"other status":      `{"status":"ok","features":{}}`,
+		"other status":      `{"status":201,"features":{}}`,
 		"date in seconds":   `{"features":{},"dateUpdated":"2026-01-02T03:04:05Z"}`,
 		"date with an hour": `{"features":{},"dateUpdated":"2026-01-02T03:04:05.1+02:00"}`,
 		"no date":           `{"features":{},"dateUpdated":null}`,
-		"not a date":        `{"features":{},"dateUpdated":"yesterday"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			file, _, err := Vendor{}.Import([]byte(raw))
@@ -118,79 +116,132 @@ func TestRemovedSection(t *testing.T) {
 	assert.JSONEq(t, `{"features":{},"savedGroups":{},"contextualBandits":{},"interleavings":{},"experiments":[]}`, string(got))
 }
 
+// TestEncryptedEnvelope checks that everything that can be encrypted is, whatever the file says, and that the document
+// of GrowthBook does not change when it was already encrypted.
 func TestEncryptedEnvelope(t *testing.T) {
 	const key = "MDEyMzQ1Njc4OWFiY2RlZg==" // 0123456789abcdef
 	const date = `"dateUpdated":"2026-01-02T03:04:05.678Z"`
-	features, groups := `{"a":{"defaultValue":1}}`, `{"g":["a"]}`
-	experiments := `[{"key":"x"}]`
+	const features, groups, experiments = `{"secret":{"defaultValue":1}}`, `{"secret":["a"]}`, `[{"key":"secret"}]`
+	const bandits, interleavings = `{"secret":{"contexts":[]}}`, `{"secret":{"a":1}}`
 	hidden := func(text string) string { return `"` + encryptText(t, key, text) + `"` }
+	addGroup := func(file *flagfile.File) {
+		file.Segments["secret"] = &flagfile.Segment{
+			Extra: map[string]any{"type": "values"},
+			Rules: []flagfile.SegmentRule{{If: &flagfile.Condition{Op: "in", Values: []any{"a"}}}},
+		}
+	}
 	tests := []struct {
-		name, original, clear string
+		name, original string
+		edit           func(file *flagfile.File)
+		// want is the document with the encrypted parts in clear.
+		want string
 	}{
 		{"with plain sections", `{"status":200,"features":{},` + date + `,"encryptedFeatures":` + hidden(features) +
-			`,"experiments":[],"encryptedExperiments":` + hidden(experiments) + `}`,
-			`{"status":200,"features":` + features + `,` + date + `,"encryptedFeatures":"","experiments":` + experiments +
-				`,"encryptedExperiments":""}`},
-		{"without plain sections", `{"encryptedFeatures":` + hidden(features) + `,"encryptedSavedGroups":` + hidden(groups) + `}`,
-			`{"encryptedFeatures":null,"encryptedSavedGroups":null,"features":` + features + `,"savedGroups":` + groups + `}`},
-		{"one in clear", `{"features":{},"savedGroups":` + groups + `,"encryptedFeatures":` + hidden(features) + `}`,
-			`{"features":` + features + `,"savedGroups":` + groups + `,"encryptedFeatures":""}`},
-		{"in clear", `{"features":` + features + `}`, `{"features":` + features + `}`},
+			`,"experiments":[],"encryptedExperiments":` + hidden(experiments) + `}`, nil,
+			`{"status":200,"features":{},` + date + `,"encryptedFeatures":` + features + `,"experiments":[],` +
+				`"encryptedExperiments":` + experiments + `}`},
+		{"without plain sections",
+			`{"encryptedFeatures":` + hidden(features) + `,"encryptedSavedGroups":` + hidden(groups) + `}`, nil,
+			`{"encryptedFeatures":` + features + `,"encryptedSavedGroups":` + groups + `}`},
+		{"all in clear", `{"features":` + features + `,"savedGroups":` + groups + `,"experiments":` + experiments +
+			`,"contextualBandits":` + bandits + `,"interleavings":` + interleavings + `}`, nil,
+			`{"features":{},"savedGroups":{},"experiments":[],"contextualBandits":{},"interleavings":{},` +
+				`"encryptedContextualBandits":` + bandits + `,"encryptedExperiments":` + experiments +
+				`,"encryptedFeatures":` + features + `,"encryptedInterleavings":` + interleavings +
+				`,"encryptedSavedGroups":` + groups + `}`},
+		{"groups in clear next to encrypted features",
+			`{"features":{},"savedGroups":` + groups + `,"encryptedFeatures":` + hidden(features) + `}`, nil,
+			`{"features":{},"savedGroups":{},"encryptedFeatures":` + features + `,"encryptedSavedGroups":` + groups + `}`},
+		{"group added to an empty section", `{"features":{},"savedGroups":{},"encryptedFeatures":` + hidden(features) + `}`,
+			addGroup, `{"features":{},"savedGroups":{},"encryptedFeatures":` + features +
+				`,"encryptedSavedGroups":` + groups + `}`},
+		{"group added without section", `{"features":{},"encryptedFeatures":` + hidden(features) + `}`,
+			addGroup, `{"features":{},"encryptedFeatures":` + features +
+				`,"savedGroups":{},"encryptedSavedGroups":` + groups + `}`},
+		{"group added without section nor plain features", `{"encryptedFeatures":` + hidden(features) + `}`,
+			addGroup, `{"encryptedFeatures":` + features + `,"savedGroups":{},"encryptedSavedGroups":` + groups + `}`},
+		{"sections added by hand", `{"features":{},"experiments":[],"interleavings":{}}`, func(file *flagfile.File) {
+			file.Extra[extraExperiments] = []any{map[string]any{"key": "secret"}}
+			file.Extra[extraInterleaving] = map[string]any{"secret": map[string]any{"a": 1.0}}
+		}, `{"features":{},"experiments":[],"interleavings":{},"encryptedExperiments":` + experiments +
+			`,"encryptedFeatures":{},"encryptedInterleavings":` + interleavings + `}`},
+		{"file written by hand", `{"features":` + features + `}`, func(file *flagfile.File) {
+			file.Extra = map[string]any{extraDate: "2026-01-02T03:04:05.678Z"}
+			addGroup(file)
+		}, `{"status":200,"features":{},` + date + `,"savedGroups":{},"encryptedFeatures":` + features +
+			`,"encryptedSavedGroups":` + groups + `}`},
+		{"null sections", `{"features":{},"savedGroups":null,"experiments":null}`, nil,
+			`{"features":{},"savedGroups":null,"experiments":null,"encryptedFeatures":{}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			raw, err := decryptPayload([]byte(tt.original), key)
 			require.NoError(t, err)
-			assert.Equal(t, tt.clear, string(raw))
 			file, _, err := Vendor{}.Import(raw)
 			require.NoError(t, err)
-			file = saved(t, file)
-			rendered, err := Vendor{}.Render(file)
+			if tt.edit != nil {
+				tt.edit(file)
+			}
+			rendered, err := Vendor{}.Render(saved(t, file))
 			require.NoError(t, err)
-			assert.Equal(t, tt.clear, string(rendered))
-			en, err := engine.New(file, newDialect())
+			got, err := encryptedDocument(rendered, key)
 			require.NoError(t, err)
-			s := &vendors.Snapshot{Engine: en, Payload: rendered}
-			got, err := encryptedDocument(s, key)
+			assert.NotContains(t, string(got), "secret")
+
+			list, err := vendors.Fields(got)
 			require.NoError(t, err)
-			want, err := vendors.Fields([]byte(tt.original))
-			require.NoError(t, err)
-			sent, err := vendors.Fields(got)
-			require.NoError(t, err)
-			require.Len(t, sent, len(want))
-			for i, e := range want {
-				assert.Equal(t, e.Name, sent[i].Name)
+			for i, e := range list {
 				if encryptedSections[e.Name] == "" {
-					assert.Equal(t, string(e.Text), string(sent[i].Text))
-				} else {
-					assert.Len(t, sent[i].Text, len(e.Text))
+					continue
 				}
+				var text string
+				require.NoError(t, json.Unmarshal(e.Text, &text))
+				list[i].Text, err = decrypt(text, key)
+				require.NoError(t, err)
 			}
-			again, err := decryptPayload(got, key)
+			clearText, err := vendors.WriteFields(list)
 			require.NoError(t, err)
-			assert.Equal(t, tt.clear, string(again))
-			if len(want) > 1 {
-				_, err = encryptedDocument(s, "AAAA")
-				require.Error(t, err)
-			}
+			assert.Equal(t, tt.want, string(clearText))
+
+			_, err = encryptedDocument(rendered, "AAAA")
+			require.Error(t, err)
 		})
 	}
+}
 
-	// A group added after the import is not sent in clear.
-	raw, err := decryptPayload([]byte(tests[0].original), key)
-	require.NoError(t, err)
-	file, _, err := Vendor{}.Import(raw)
-	require.NoError(t, err)
-	file.Segments["secret"] = &flagfile.Segment{
-		Extra: map[string]any{"type": "values"},
-		Rules: []flagfile.SegmentRule{{If: &flagfile.Condition{Op: "in", Values: []any{"a"}}}},
+// The Go SDK reads "SavedGroups" like "savedGroups", other SDKs do not, and it would not be encrypted.
+func TestSectionNames(t *testing.T) {
+	for _, name := range []string{"SavedGroups", "Features", "encryptedfeatures"} {
+		_, _, err := Vendor{}.Import([]byte(`{"features":{},"` + name + `":{}}`))
+		require.ErrorContains(t, err, "must be written")
+		for _, extra := range []map[string]any{
+			{extraOthers: map[string]any{name: map[string]any{}}}, {extraEnvelope: []any{name}},
+		} {
+			_, err = Vendor{}.Render(&flagfile.File{Extra: extra})
+			require.ErrorContains(t, err, "must be written")
+		}
 	}
-	rendered, err := Vendor{}.Render(file)
-	require.NoError(t, err)
-	en, err := engine.New(file, newDialect())
-	require.NoError(t, err)
-	got, err := encryptedDocument(&vendors.Snapshot{Engine: en, Payload: rendered}, key)
-	require.NoError(t, err)
-	assert.NotContains(t, string(got), "secret")
-	assert.Contains(t, string(got), "encryptedSavedGroups")
+	for _, name := range []string{"features", "savedGroups", "experiments", "encryptedFeatures"} {
+		_, err := Vendor{}.Render(&flagfile.File{Extra: map[string]any{extraOthers: map[string]any{name: map[string]any{}}}})
+		require.ErrorContains(t, err, "cannot be there")
+	}
+}
+
+func TestCheckDecryptionKey(t *testing.T) {
+	for _, tt := range []struct{ name, key, want string }{
+		{"16 bytes", "MDEyMzQ1Njc4OWFiY2RlZg==", ""},
+		{"32 bytes", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", ""},
+		{"not base 64", "not a key", "base 64"},
+		{"too short", "AAAA", "3 bytes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := Vendor{}.CheckDecryptionKey(tt.key)
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.want)
+			assert.NotContains(t, err.Error(), tt.key)
+		})
+	}
 }

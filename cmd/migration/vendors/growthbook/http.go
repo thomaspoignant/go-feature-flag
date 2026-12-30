@@ -77,15 +77,15 @@ func find(r *http.Request, envs vendors.Environments) vendors.Served {
 	return envs.Find(Name, vendors.ServerKey, key)
 }
 
-// payload gives the document of the SDKs, encrypted if GrowthBook encrypted it and the key is configured. It is nil
-// when the encryption fails: nothing is sent in clear by mistake.
+// payload gives the document of the SDKs, always encrypted when the key is configured. It is nil when the encryption
+// fails: nothing is sent in clear by mistake.
 func payload(env vendors.Served, s *vendors.Snapshot) []byte {
 	e, ok := env.(vendors.Encrypted)
 	if !ok || e.DecryptionKey() == "" {
 		return s.Payload
 	}
 	return s.Cached("growthbook-encrypted", func() []byte {
-		data, err := encryptedDocument(s, e.DecryptionKey())
+		data, err := encryptedDocument(s.Payload, e.DecryptionKey())
 		if err != nil {
 			slog.Error("GrowthBook flags not sent", "environment", env.Name(), "error", err)
 			return nil

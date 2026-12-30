@@ -234,7 +234,7 @@ func TestEditedFile(t *testing.T) {
 			c := f.Flags["checkout"]
 			c.Targeting, c.OffVariation = nil, flagfile.Ptr("red")
 			c.DefaultRule = &flagfile.Rule{Split: &flagfile.Split{Method: "fnv32a-v2", Salt: "x", Buckets: []flagfile.Bucket{{Variation: "green"}}}}
-		}, "red", ""},
+		}, nil, "last rule"},
 		{"rule without value", func(f *flagfile.File) { staff(f).Variation = nil }, nil, ""},
 		{"nested any", leafOf(flagfile.Condition{Any: []flagfile.Condition{
 			{Op: "eq", Attribute: "age", Values: []any{1.0}}, {Op: "eq", Attribute: "age", Values: []any{30.0}},

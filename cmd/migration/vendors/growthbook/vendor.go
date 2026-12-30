@@ -52,13 +52,22 @@ const Name = "growthbook"
 // Vendor implements vendors.Vendor.
 type Vendor struct{}
 
-var _ vendors.Vendor = Vendor{}
+var (
+	_ vendors.Vendor     = Vendor{}
+	_ vendors.KeyChecker = Vendor{}
+)
 
 // Name implements vendors.Vendor.
 func (Vendor) Name() string { return Name }
 
 // Dialect implements vendors.Vendor.
 func (Vendor) Dialect() engine.Dialect { return newDialect() }
+
+// CheckDecryptionKey implements vendors.KeyChecker.
+func (Vendor) CheckDecryptionKey(key string) error {
+	_, err := newCipher(key)
+	return err
+}
 
 // FromOpenFeature converts an OpenFeature context the way the GrowthBook provider of OpenFeature does.
 func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
@@ -233,13 +242,9 @@ func decryptPayload(raw []byte, key string) ([]byte, error) {
 
 // decrypt reads "iv.data", both in base 64, encrypted with AES in CBC mode.
 func decrypt(text, key string) ([]byte, error) {
-	secret, err := base64.StdEncoding.DecodeString(key)
+	block, err := newCipher(key)
 	if err != nil {
-		return nil, errors.New("the decryption key is not in base 64")
-	}
-	block, err := aes.NewCipher(secret)
-	if err != nil {
-		return nil, errors.New("the decryption key has not a valid length")
+		return nil, err
 	}
 	first, second, _ := strings.Cut(text, ".")
 	iv, err1 := base64.StdEncoding.DecodeString(first)

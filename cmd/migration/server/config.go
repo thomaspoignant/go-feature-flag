@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -56,7 +58,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	c := &Config{dir: filepath.Dir(path)}
-	if err := yaml.Unmarshal(data, c); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true) // a wrong name would be ignored: with decryptionKey, the flags would be sent in clear
+	if err := decoder.Decode(c); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 	if err := c.prepare(); err != nil {

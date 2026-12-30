@@ -9,7 +9,9 @@ package flagfile
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +151,7 @@ func Parse(data []byte) (*File, error) {
 	var f File
 	trimmed := bytes.TrimLeft(data, " \t\r\n")
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		if err := json.Unmarshal(data, &f); err != nil {
+		if err := decodeStrict(data, &f); err != nil {
 			return nil, fmt.Errorf("invalid flag file: %w", err)
 		}
 	} else {
@@ -162,7 +164,7 @@ func Parse(data []byte) (*File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid flag file: %w", err)
 		}
-		if err := json.Unmarshal(asJSON, &f); err != nil {
+		if err := decodeStrict(asJSON, &f); err != nil {
 			return nil, fmt.Errorf("invalid flag file: %w", err)
 		}
 	}
@@ -173,6 +175,19 @@ func Parse(data []byte) (*File, error) {
 		f.Flags = map[string]*Flag{}
 	}
 	return &f, nil
+}
+
+// decodeStrict refuses the names that do not exist: with "disabled" instead of "disable", a flag would silently stay on.
+func decodeStrict(data []byte, into any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected text after the end of the file")
+	}
+	return nil
 }
 
 // Load reads a flag file from the disk.

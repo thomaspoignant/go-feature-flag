@@ -98,7 +98,7 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 		return prove.Outcome{Value: a.Value, Reason: "prerequisite"}
 	}
 	out := prove.Outcome{Value: a.Value, Reason: "force"}
-	if rule.Kind == "experiment" {
+	if rule.Kind == "experiment" && rule.Split != nil {
 		out.Reason = "experiment"
 		for i, b := range rule.Split.Buckets {
 			if b.Variation == a.Variation {

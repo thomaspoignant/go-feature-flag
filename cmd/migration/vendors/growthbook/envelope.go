@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -63,7 +65,7 @@ func (im *importer) envelope(raw []byte) error {
 			}
 		default:
 			keep = true
-			if _, encrypted := encryptedSections[s.Name]; encrypted {
+			if plain := encryptedSections[s.Name]; plain != "" && vendors.HasField(list, plain) {
 				im.warn(vendors.Warning{Message: fmt.Sprintf("%q: set decryptionKey in the configuration of the service, "+
 					"or this part is sent in clear", s.Name)})
 			}
@@ -166,7 +168,14 @@ func document(file *flagfile.File, previous []byte) ([]byte, error) {
 		}
 		out = slices.Insert(out, min(i, len(out)), vendors.Field{Name: extraDate, Text: date})
 	}
-	return vendors.WriteFields(out)
+	raw, err := vendors.WriteFields(out)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := parseNative(raw); err != nil {
+		return nil, fmt.Errorf("the SDKs cannot read these flags: %w", err)
+	}
+	return raw, nil
 }
 
 // dateOf gives the date of the document. The SDKs ignore a change with an older date, and the JS SDK also a change with
@@ -217,69 +226,97 @@ func sameSections(before, after []vendors.Field) bool {
 	return len(before) == len(after)+1 // the date
 }
 
-// encryptedDocument encrypts the sections that GrowthBook encrypted. decryptPayload left "" in their place, or null
-// when the document had no plain section next to the encrypted one.
-func encryptedDocument(s *vendors.Snapshot, key string) ([]byte, error) {
-	list, err := vendors.Fields(s.Payload)
+// encryptedDocument encrypts every section that GrowthBook can encrypt, whatever the file says: a flag file written by
+// hand, or imported from a document in clear, has no encrypted section. The plain sections stay, empty, like in
+// GrowthBook. Only the ones that were not in its document are removed: decryptPayload left null in the encrypted one.
+func encryptedDocument(payload []byte, key string) ([]byte, error) {
+	list, err := vendors.Fields(payload)
 	if err != nil {
 		return nil, err
 	}
-	encrypted := func(plain string) string {
-		for name, of := range encryptedSections {
-			if of == plain {
-				return name
+	hidden := map[string]json.RawMessage{}
+	for name, plain := range encryptedSections {
+		if text := vendors.FieldText(list, plain); text != nil && string(text) != "null" {
+			if hidden[name], err = encrypt(text, key); err != nil {
+				return nil, err
 			}
 		}
-		return ""
 	}
-	names := envelopeNames(s.Engine.File)
-	if !slices.ContainsFunc(names, func(name string) bool { return encryptedSections[name] != "" }) {
-		return s.Payload, nil
-	}
-	out := make([]vendors.Field, 0, len(list))
+	out := make([]vendors.Field, 0, len(list)+len(hidden))
 	for _, e := range list {
-		if plain := encryptedSections[e.Name]; plain != "" {
-			content := vendors.FieldText(list, plain)
-			if content == nil {
-				out = append(out, e)
-				continue
-			}
-			if e.Text, err = encrypt(content, key); err != nil {
-				return nil, err
-			}
-			out = append(out, e)
-			continue
-		}
-		hidden := encrypted(e.Name)
+		plain, isHidden := encryptedSections[e.Name]
+		name := encryptedName(e.Name)
 		switch {
-		case hidden == "" || !vendors.HasField(list, hidden) && slices.Contains(names, e.Name):
-			out = append(out, e)
-		case !vendors.HasField(list, hidden): // added since the import
-			if e.Text, err = encrypt(e.Text, key); err != nil {
-				return nil, err
-			}
-			out = append(out, vendors.Field{Name: hidden, Text: e.Text})
-		case string(vendors.FieldText(list, hidden)) == "null":
+		case isHidden && hidden[e.Name] != nil:
+			e.Text = hidden[e.Name]
+		case isHidden && !isEmptySection(e.Text): // Resolve refuses it
+			return nil, fmt.Errorf("%q has a content, but %q has none", e.Name, plain)
+		case hidden[name] == nil:
+		case string(vendors.FieldText(list, name)) == "null":
+			continue
 		default:
 			e.Text = json.RawMessage(`{}`)
 			if e.Name == extraExperiments {
 				e.Text = json.RawMessage(`[]`)
 			}
-			out = append(out, e)
+		}
+		out = append(out, e)
+	}
+	for _, name := range slices.Sorted(maps.Keys(hidden)) {
+		if !vendors.HasField(out, name) {
+			out = append(out, vendors.Field{Name: name, Text: hidden[name]})
 		}
 	}
 	return vendors.WriteFields(out)
 }
 
-// encrypt writes "iv.data" like GrowthBook, as a JSON text.
-func encrypt(plain []byte, key string) (json.RawMessage, error) {
-	secret, err := base64.StdEncoding.DecodeString(strings.TrimSpace(key))
+// encryptedName gives the name of a section when it is encrypted, empty when it never is.
+func encryptedName(plain string) string {
+	for name, of := range encryptedSections {
+		if of == plain {
+			return name
+		}
+	}
+	return ""
+}
+
+func isEmptySection(text json.RawMessage) bool {
+	return slices.Contains([]string{`""`, "null"}, string(text))
+}
+
+// checkNames refuses a section written in another way: the Go SDK reads "SavedGroups" like "savedGroups", the others
+// ignore it, and it would not be encrypted.
+func checkNames(names iter.Seq[string]) error {
+	for name := range names {
+		for hidden, plain := range encryptedSections {
+			for _, known := range []string{hidden, plain} {
+				if name != known && strings.EqualFold(name, known) {
+					return fmt.Errorf("the field %q must be written %q", name, known)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// newCipher never puts the key in its errors.
+func newCipher(key string) (cipher.Block, error) {
+	secret, err := base64.StdEncoding.DecodeString(key)
 	if err != nil {
 		return nil, errors.New("the decryption key is not in base 64")
 	}
 	block, err := aes.NewCipher(secret)
 	if err != nil {
-		return nil, errors.New("the decryption key has not a valid length")
+		return nil, fmt.Errorf("the decryption key has not a valid length: %d bytes, expected 16, 24 or 32", len(secret))
+	}
+	return block, nil
+}
+
+// encrypt writes "iv.data" like GrowthBook, as a JSON text.
+func encrypt(plain []byte, key string) (json.RawMessage, error) {
+	block, err := newCipher(key)
+	if err != nil {
+		return nil, err
 	}
 	iv := make([]byte, aes.BlockSize)
 	if _, err := rand.Read(iv); err != nil {

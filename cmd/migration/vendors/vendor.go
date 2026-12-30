@@ -113,6 +113,31 @@ type Encrypted interface {
 	DecryptionKey() string
 }
 
+// KeyChecker is implemented by the vendors that can encrypt what they send, see Encrypted. The error never contains the
+// key.
+type KeyChecker interface {
+	CheckDecryptionKey(key string) error
+}
+
+// CheckDecryptionKey tells if an environment of a vendor can use a key. An empty key means no encryption.
+func CheckDecryptionKey(vendor, key string) error {
+	if key == "" {
+		return nil
+	}
+	v, err := Get(vendor)
+	if err != nil {
+		return err
+	}
+	checker, ok := v.(KeyChecker)
+	if !ok {
+		return fmt.Errorf("decryptionKey is not possible: the SDKs of %s cannot decrypt the flags", vendor)
+	}
+	if err := checker.CheckDecryptionKey(key); err != nil {
+		return fmt.Errorf("invalid decryptionKey: %w", err)
+	}
+	return nil
+}
+
 // KeyKind says what a key gives access to.
 type KeyKind string
 

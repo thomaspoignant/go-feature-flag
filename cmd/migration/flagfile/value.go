@@ -13,7 +13,7 @@ func (f *Flag) UnmarshalJSON(data []byte) error {
 		*plain
 		Variations variations `json:"variations"` // hides the one of plain
 	}{plain: (*plain)(f)}
-	if err := json.Unmarshal(data, &in); err != nil {
+	if err := decodeStrict(data, &in); err != nil {
 		return err
 	}
 	f.Variations = in.Variations

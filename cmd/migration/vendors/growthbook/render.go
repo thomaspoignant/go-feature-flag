@@ -197,6 +197,7 @@ func (w writer) renderFlag(key string, f *flagfile.Flag) (*nativeFeature, error)
 	}
 	switch r := f.DefaultRule; {
 	case r == nil:
+		out.Default = nil
 	case r.If != nil:
 		return nil, errors.New("the default rule cannot have a condition")
 	case r.Split != nil:

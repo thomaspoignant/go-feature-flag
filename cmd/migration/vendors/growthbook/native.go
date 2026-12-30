@@ -5,11 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 )
 
 // nativePayload is the answer of /api/features. Its fields accept and refuse the same documents as the Go SDK.
 type nativePayload struct {
+	Status      int       `json:"status"`
+	DateUpdated time.Time `json:"dateUpdated"`
+	SseSupport  bool      `json:"sseSupport"`
+	ETag        string    `json:"etag"`
+
 	Features     map[string]*nativeFeature  `json:"features"`
 	SavedGroups  map[string]json.RawMessage `json:"savedGroups"`
 	Bandits      json.RawMessage            `json:"contextualBandits,omitempty"`
@@ -139,9 +146,18 @@ func parseNative(raw []byte) (*nativePayload, error) {
 	if err := json.Unmarshal(raw, &names); err != nil {
 		return nil, err
 	}
+	if err := checkNames(maps.Keys(names)); err != nil {
+		return nil, err
+	}
 	for name := range encryptedSections {
 		var text string
-		if json.Unmarshal(names[name], &text) == nil && text != "" {
+		if len(names[name]) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(names[name], &text); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if text != "" {
 			return nil, fmt.Errorf("%s cannot be read: import with the decryption key of the SDK connection", name)
 		}
 	}

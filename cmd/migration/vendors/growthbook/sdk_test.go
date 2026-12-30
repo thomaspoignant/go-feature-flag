@@ -33,11 +33,29 @@ const (
 // service imports raw and serves it. It returns the URL and the path of the flag file.
 func service(t *testing.T, raw []byte, options ...string) (string, string) {
 	t.Helper()
-	vendors.Register(growthbook.Vendor{})
 	file, _, err := growthbook.Vendor{}.Import(raw)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "production.yaml")
 	require.NoError(t, file.Save(path))
+	return start(t, "file: "+path+"\n    "+strings.Join(options, "\n    ")), path
+}
+
+// start serves an environment.
+func start(t *testing.T, options string) string {
+	t.Helper()
+	s, err := configured(t, options)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	wait, err := s.Start(ctx)
+	require.NoError(t, err)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); cancel(); wait() })
+	return srv.URL
+}
+
+func configured(t *testing.T, options string) (*server.Server, error) {
+	t.Helper()
+	vendors.Register(growthbook.Vendor{})
 	config := filepath.Join(t.TempDir(), "migration.yaml")
 	require.NoError(t, os.WriteFile(config, []byte(`
 pollingInterval: 20ms
@@ -46,17 +64,10 @@ environments:
     vendor: growthbook
     serverKeys: [`+serverKey+`]
     clientKeys: [`+clientKey+`]
-    file: `+path+"\n    "+strings.Join(options, "\n    ")), 0o600))
+    `+options), 0o600))
 	cfg, err := server.LoadConfig(config)
 	require.NoError(t, err)
-	s, err := server.New(cfg, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	wait, err := s.Start(ctx)
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.Handler())
-	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); cancel(); wait() })
-	return srv.URL, path
+	return server.New(cfg, slog.New(slog.DiscardHandler))
 }
 
 func client(t *testing.T, url string, source sdk.ClientOption) *sdk.Client {
@@ -212,10 +223,14 @@ func TestDocument(t *testing.T) {
 				assert.Greater(t, last, after)
 				delete(want, "dateUpdated")
 				delete(got, "dateUpdated")
-				if want["encryptedFeatures"] != nil {
-					assert.NotEmpty(t, got["encryptedFeatures"])
-					delete(want, "encryptedFeatures")
-					delete(got, "encryptedFeatures")
+				assert.NotContains(t, sent, "defaultValue")
+				assert.NotEmpty(t, got["encryptedFeatures"])
+				want["features"] = map[string]any{}
+				for name := range got {
+					if strings.HasPrefix(name, "encrypted") {
+						delete(want, name)
+						delete(got, name)
+					}
 				}
 				if after == date { // not edited yet
 					assert.Equal(t, want, got)
@@ -245,11 +260,47 @@ func TestDocument(t *testing.T) {
 		})
 	}
 
-	url, _ := service(t, []byte(`{"features":{},"encryptedFeatures":""}`), "decryptionKey: wrong")
+}
+
+// A cache in front of GrowthBook also encrypts what GrowthBook sends in clear.
+func TestEncryptedCache(t *testing.T) {
+	const secret = "MDEyMzQ1Njc4OWFiY2RlZg==" // 0123456789abcdef
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"features":{"a":{"defaultValue":1}},"savedGroups":{"staff":["ann"]}}`))
+	}))
+	defer upstream.Close()
+	url := start(t, "decryptionKey: "+secret+"\n    upstream: {url: "+upstream.URL+", token: sdk-1}")
+	require.Eventually(t, func() bool {
+		resp, err := http.Get(url + "/api/features/" + clientKey) //nolint:noctx // the test server
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 10*time.Second, 20*time.Millisecond)
+	c, err := sdk.NewClient(t.Context(), sdk.WithClientKey(clientKey), sdk.WithDecryptionKey(secret), sdk.WithApiHost(url),
+		sdk.WithPollDataSource(20*time.Millisecond), sdk.WithLogger(slog.New(slog.DiscardHandler)))
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	require.NoError(t, c.EnsureLoaded(t.Context()))
+	require.InDelta(t, 1, c.EvalFeature(t.Context(), "a").Value, 0)
 	resp, err := http.Get(url + "/api/features/" + clientKey) //nolint:noctx // the test server
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
-	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode, "nothing is sent in clear by mistake")
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	for _, text := range []string{"defaultValue", "staff", "ann"} {
+		assert.NotContains(t, string(body), text)
+	}
+	assert.Contains(t, string(body), "encryptedSavedGroups")
+}
+
+func TestInvalidDecryptionKey(t *testing.T) {
+	for _, key := range []string{"wrong", "AAAA"} {
+		_, err := configured(t, "file: unused\n    decryptionKey: "+key)
+		require.ErrorContains(t, err, `environment "production": invalid decryptionKey`)
+		assert.NotContains(t, err.Error(), key)
+	}
 }
 
 func TestFetch(t *testing.T) {
