@@ -1,8 +1,10 @@
 package retriever_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -412,14 +414,6 @@ func TestManagerDisableNotifier(t *testing.T) {
 	}
 }
 
-// erroringRetriever always fails to retrieve, so the manager falls back to the
-// persistent flag configuration file during Init.
-type erroringRetriever struct{}
-
-func (r *erroringRetriever) Retrieve(_ context.Context) ([]byte, error) {
-	return nil, fmt.Errorf("retriever is unavailable")
-}
-
 // TestManagerInit_PersistentFileReadAsYAML checks that when the retrievers are
 // down at start, the manager loads the persistent flag configuration file. That
 // file is always written in YAML, so it must be read back as YAML even when
@@ -446,7 +440,9 @@ func TestManagerInit_PersistentFileReadAsYAML(t *testing.T) {
 		PersistentFlagConfigurationFile: persistFile,
 		PollingInterval:                 0,
 	}
-	manager := retriever.NewManager(config, []retriever.Retriever{&erroringRetriever{}}, cacheManager, &logger)
+	down := mockretriever.NewSimpleRetriever("down")
+	down.ShouldFail = true
+	manager := retriever.NewManager(config, []retriever.Retriever{down}, cacheManager, &logger)
 
 	require.NoError(t, manager.Init(ctx))
 	defer func() { _ = manager.Shutdown(ctx) }()
@@ -454,4 +450,47 @@ func TestManagerInit_PersistentFileReadAsYAML(t *testing.T) {
 	flags, err := manager.GetFlagsFromCache(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, flags, "test-flag")
+}
+
+// TestManagerInit_UnreadablePersistentFile checks that a persistent file that cannot be read
+// is always reported: as an error when Init fails, in the logs when StartWithRetrieverError
+// allows to start without flags.
+func TestManagerInit_UnreadablePersistentFile(t *testing.T) {
+	tests := []struct {
+		name                    string
+		startWithRetrieverError bool
+		wantErr                 assert.ErrorAssertionFunc
+	}{
+		{name: "init fails", startWithRetrieverError: false, wantErr: assert.Error},
+		{name: "start without flags", startWithRetrieverError: true, wantErr: assert.NoError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistFile := filepath.Join(t.TempDir(), "persisted-flags.yaml")
+			require.NoError(t, os.WriteFile(persistFile, []byte("test-flag: [unclosed"), 0o600))
+
+			var logs bytes.Buffer
+			logger := fflog.FFLogger{LeveledLogger: slog.New(slog.NewTextHandler(&logs, nil))}
+			cacheManager := cache.New(notification.NewService([]notifier.Notifier{}), "", &logger)
+			down := mockretriever.NewSimpleRetriever("down")
+			down.ShouldFail = true
+			manager := retriever.NewManager(retriever.ManagerConfig{
+				PersistentFlagConfigurationFile: persistFile,
+				StartWithRetrieverError:         tt.startWithRetrieverError,
+			}, []retriever.Retriever{down}, cacheManager, &logger)
+
+			err := manager.Init(ctx)
+			defer func() { _ = manager.Shutdown(ctx) }()
+			tt.wantErr(t, err)
+
+			// Both causes must be visible, in the returned error or in the logs.
+			output := logs.String()
+			if err != nil {
+				output = err.Error()
+			}
+			assert.Contains(t, output, "yaml:")
+			assert.Contains(t, output, "retrieve failed")
+		})
+	}
 }
