@@ -1,0 +1,20 @@
+{"flags":{
+"new-checkout":{"key":"new-checkout","version":12,"on":true,"salt":"c2f1a9","offVariation":1,"variations":[true,false],
+ "prerequisites":[{"key":"payments-v2","variation":0}],
+ "targets":[{"values":["alice","bob"],"variation":0}],"contextTargets":[],
+ "rules":[
+  {"id":"beta-testers","clauses":[{"contextKind":"user","attribute":"","op":"segmentMatch","values":["beta-testers"],"negate":false}],"variation":0},
+  {"id":"europe-rollout","clauses":[{"contextKind":"user","attribute":"country","op":"in","values":["FR","DE","ES"],"negate":false},{"contextKind":"user","attribute":"appVersion","op":"semVerGreaterThan","values":["2.4.0"],"negate":false}],
+   "rollout":{"contextKind":"user","variations":[{"variation":0,"weight":35000},{"variation":1,"weight":65000}]}}],
+ "fallthrough":{"variation":1}},
+"payments-v2":{"key":"payments-v2","version":4,"on":true,"salt":"77be01","offVariation":1,"variations":[true,false],"prerequisites":[],"targets":[],"contextTargets":[],"rules":[],
+ "fallthrough":{"rollout":{"contextKind":"organization","variations":[{"variation":0,"weight":80000},{"variation":1,"weight":20000}]}}},
+"button-color":{"key":"button-color","version":31,"on":true,"salt":"0be4d2","offVariation":0,"variations":["blue","green","red"],"prerequisites":[],"targets":[],"contextTargets":[],
+ "rules":[{"id":"staff","clauses":[{"contextKind":"user","attribute":"email","op":"matches","values":["@example\\.com$"],"negate":false}],"variation":2}],
+ "fallthrough":{"rollout":{"kind":"experiment","contextKind":"user","seed":61,"variations":[{"variation":0,"weight":33334},{"variation":1,"weight":33333},{"variation":2,"weight":33333,"untracked":true}]}}},
+"black-friday":{"key":"black-friday","version":2,"on":true,"salt":"9d1c55","offVariation":1,"variations":[{"banner":"-30%","until":"2026-11-30"},{"banner":""}],"prerequisites":[],"targets":[],"contextTargets":[],
+ "rules":[{"id":"old-accounts","clauses":[{"contextKind":"user","attribute":"signup","op":"before","values":["2026-01-01T00:00:00Z"],"negate":false}],"variation":0}],
+ "fallthrough":{"variation":1}},
+"legacy-search":{"key":"legacy-search","version":9,"on":false,"salt":"aa31f0","offVariation":1,"variations":[true,false],"prerequisites":[],"targets":[],"contextTargets":[],"rules":[],"fallthrough":{"variation":0}}},
+"segments":{"beta-testers":{"key":"beta-testers","version":3,"salt":"5e6f7a","included":["carol","dave"],"excluded":["mallory"],
+ "rules":[{"id":"ten-percent-of-pro","clauses":[{"contextKind":"user","attribute":"plan","op":"in","values":["pro"],"negate":false}],"weight":10000}]}}}

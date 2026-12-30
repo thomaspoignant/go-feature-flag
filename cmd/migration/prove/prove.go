@@ -1,0 +1,355 @@
+// Package prove replays users through a vendor's own evaluator and through this service, and lists every difference.
+package prove
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
+)
+
+// Outcome is an answer as an application sees it, written the same way for both sides.
+type Outcome struct {
+	Value     any    `json:"value"`
+	Variation string `json:"variation,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// Evaluator is the vendor's own evaluator loaded with a native definition. It is used by one goroutine.
+type Evaluator interface {
+	Evaluate(flag string, ctx map[string]any) Outcome
+	Close()
+}
+
+// Reference gives access to the vendor's own evaluator. It must not use the engine nor the importer.
+type Reference interface {
+	Vendor() string
+	// Version names the evaluator, for the report.
+	Version() string
+	New(raw []byte) (Evaluator, error)
+	// Normalize writes an answer of our engine the way Evaluate writes the vendor's.
+	Normalize(file *flagfile.File, flag string, a engine.Answer) Outcome
+	// Contexts returns a generator of users aimed at the flags: its values come from the conditions of the native
+	// definition (and just around them), so that every rule gets matched.
+	Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error)
+	// RandomEnvironment generates a native definition using every feature of the vendor.
+	RandomEnvironment(r *rand.Rand, flags int) []byte
+}
+
+var references = map[string]Reference{} //nolint:gochecknoglobals
+
+// Register adds a reference. It is called by package reference/all.
+func Register(r Reference) { references[r.Vendor()] = r }
+
+// Get returns the reference of a vendor.
+func Get(vendor string) (Reference, error) {
+	if r, ok := references[vendor]; ok {
+		return r, nil
+	}
+	return nil, fmt.Errorf("no evaluator to compare with for vendor %q", vendor)
+}
+
+// Options of Run.
+type Options struct {
+	// Raw is the native definition, given to the vendor's evaluator.
+	Raw []byte
+	// File is the imported file, given to our engine. When nil, Raw is imported and goes through YAML.
+	File *flagfile.File
+	// Users are replayed first; then Random users are generated from Seed.
+	Users  []map[string]any
+	Random int
+	Seed   uint64
+	// MaxDifferences is how many differences are detailed, 20 by default. All of them are counted.
+	MaxDifferences int
+	Workers        int
+}
+
+// Difference is an answer that would change for a user.
+type Difference struct {
+	Flag string `json:"flag"`
+	// Path is "engine" when our engine evaluates, "sdk" when the vendor's SDK evaluates the document we serve.
+	Path     string         `json:"path"`
+	User     map[string]any `json:"user"`
+	Expected Outcome        `json:"expected"`
+	Got      Outcome        `json:"got"`
+	Why      string         `json:"why"`
+}
+
+// FlagReport is the result for a flag.
+type FlagReport struct {
+	Compared  int64 `json:"compared"`
+	Different int64 `json:"different"`
+	// NeverServed lists the rules and variations that no user reached: they are not proven.
+	NeverServed []string `json:"neverServed,omitempty"`
+}
+
+// Report is the result of Run.
+type Report struct {
+	Vendor         string                 `json:"vendor"`
+	Reference      string                 `json:"reference"`
+	Users          int64                  `json:"users"`
+	UsersIdentical int64                  `json:"usersIdentical"`
+	Answers        int64                  `json:"answers"`
+	Identical      int64                  `json:"identical"`
+	Flags          map[string]*FlagReport `json:"flags"`
+	Differences    []Difference           `json:"differences,omitempty"`
+	Warnings       []vendors.Warning      `json:"warnings,omitempty"`
+}
+
+// Exact tells if every answer was identical.
+func (r *Report) Exact() bool { return r.Answers > 0 && r.Answers == r.Identical }
+
+type worker struct {
+	report   Report
+	reached  map[string]map[string]bool
+	want     Evaluator
+	rendered Evaluator
+}
+
+// Run compares both sides.
+func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { //nolint:funlen,gocognit
+	file := opts.File
+	imported, warnings, err := vendor.Import(opts.Raw)
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
+	}
+	if file == nil {
+		data, err := imported.Marshal("yaml")
+		if err != nil {
+			return nil, err
+		}
+		if file, err = flagfile.Parse(data); err != nil {
+			return nil, err
+		}
+	}
+	en, err := engine.New(file, vendor.Dialect())
+	if err != nil {
+		return nil, err
+	}
+	payload, err := vendor.Render(file)
+	if err != nil {
+		return nil, fmt.Errorf("render: %w", err)
+	}
+	random, err := ref.Contexts(opts.Raw)
+	if err != nil {
+		return nil, err
+	}
+	if opts.MaxDifferences == 0 {
+		opts.MaxDifferences = 20
+	}
+	if opts.Workers <= 0 {
+		opts.Workers = runtime.GOMAXPROCS(0)
+	}
+	// The flags of the vendor drive the comparison: one lost by the import must be seen.
+	keys := map[string]bool{}
+	for k := range imported.Flags {
+		keys[k] = true
+	}
+	for k := range file.Flags {
+		keys[k] = true
+	}
+	flags := make([]string, 0, len(keys))
+	for k := range keys {
+		flags = append(flags, k)
+	}
+	slices.Sort(flags)
+
+	total := len(opts.Users) + opts.Random
+	ws := make([]*worker, opts.Workers)
+	for i := range ws {
+		w := &worker{reached: map[string]map[string]bool{}}
+		w.report.Flags = map[string]*FlagReport{}
+		for _, f := range flags {
+			w.report.Flags[f], w.reached[f] = &FlagReport{}, map[string]bool{}
+		}
+		if w.want, err = ref.New(opts.Raw); err != nil {
+			return nil, fmt.Errorf("vendor evaluator: %w", err)
+		}
+		defer w.want.Close()
+		if w.rendered, err = ref.New(payload); err != nil {
+			return nil, fmt.Errorf("vendor evaluator with our document: %w", err)
+		}
+		defer w.rendered.Close()
+		ws[i] = w
+	}
+	var wg sync.WaitGroup
+	for i, w := range ws {
+		wg.Go(func() {
+			for n := i; n < total; n += len(ws) {
+				var user map[string]any
+				if n < len(opts.Users) {
+					user = opts.Users[n]
+				} else {
+					// One generator per user: the result does not depend on the number of workers.
+					user = random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 -- reproducible on purpose
+				}
+				w.user(en, file, ref, flags, user, opts.MaxDifferences)
+			}
+		})
+	}
+	wg.Wait()
+	return merge(ws, vendor.Name(), ref.Version(), warnings, file, opts.MaxDifferences), nil
+}
+
+func (w *worker) user(
+	en *engine.Engine, file *flagfile.File, ref Reference, flags []string, user map[string]any, maxDiff int,
+) {
+	same := true
+	for _, f := range flags {
+		want := w.want.Evaluate(f, user)
+		answer := en.Evaluate(f, user)
+		got := ref.Normalize(file, f, answer)
+		w.reach(f, answer)
+		ok := w.compare(f, "engine", user, want, got, answer, maxDiff)
+		ok = w.compare(f, "sdk", user, want, w.rendered.Evaluate(f, user), answer, maxDiff) && ok
+		same = same && ok
+	}
+	w.report.Users++
+	if same {
+		w.report.UsersIdentical++
+	}
+}
+
+func (w *worker) reach(f string, a engine.Answer) {
+	rule := a.Reason
+	if a.Reason == engine.ReasonRule {
+		rule = ruleLabel(a.Rule)
+	}
+	w.reached[f][rule] = true
+	w.reached[f][rule+" → "+a.Variation] = true
+}
+
+func ruleLabel(i int) string { return fmt.Sprintf("rule %d", i+1) }
+
+func (w *worker) compare(
+	f, path string, user map[string]any, want, got Outcome, a engine.Answer, maxDiff int,
+) bool {
+	fr := w.report.Flags[f]
+	fr.Compared++
+	w.report.Answers++
+	if reflect.DeepEqual(want, got) {
+		w.report.Identical++
+		return true
+	}
+	fr.Different++
+	if len(w.report.Differences) < maxDiff {
+		w.report.Differences = append(w.report.Differences, Difference{
+			Flag: f, Path: path, User: user, Expected: want, Got: got, Why: explain(path, want, got, a),
+		})
+	}
+	return false
+}
+
+func explain(path string, want, got Outcome, a engine.Answer) string {
+	where := "the default rule"
+	switch a.Reason {
+	case engine.ReasonRule:
+		where = ruleLabel(a.Rule)
+		if a.RuleName != "" {
+			where += " (" + a.RuleName + ")"
+		}
+	case engine.ReasonOff:
+		where = "the flag is off"
+	case engine.ReasonRequirement:
+		where = "the required flag " + a.Requirement
+	case engine.ReasonNotFound:
+		where = "the flag is missing from the imported file"
+	case engine.ReasonError:
+		where = "an error: " + a.Error
+	}
+	side := "our engine stopped at " + where
+	if path == "sdk" {
+		side = "the document we send to SDKs differs; " + side
+	}
+	if want.Variation != got.Variation {
+		return fmt.Sprintf("variation %q instead of %q; %s", got.Variation, want.Variation, side)
+	}
+	if !reflect.DeepEqual(want.Value, got.Value) {
+		return "same variation, other value; " + side
+	}
+	return fmt.Sprintf("same answer, reason %q instead of %q; %s", got.Reason, want.Reason, side)
+}
+
+func merge(
+	ws []*worker, vendor, version string, warnings []vendors.Warning, file *flagfile.File, maxDiff int,
+) *Report {
+	r := &Report{Vendor: vendor, Reference: version, Warnings: warnings, Flags: map[string]*FlagReport{}}
+	reached := map[string]map[string]bool{}
+	for _, w := range ws {
+		r.Users += w.report.Users
+		r.UsersIdentical += w.report.UsersIdentical
+		r.Answers += w.report.Answers
+		r.Identical += w.report.Identical
+		r.Differences = append(r.Differences, w.report.Differences...)
+		for f, fr := range w.report.Flags {
+			if r.Flags[f] == nil {
+				r.Flags[f], reached[f] = &FlagReport{}, map[string]bool{}
+			}
+			r.Flags[f].Compared += fr.Compared
+			r.Flags[f].Different += fr.Different
+			for k := range w.reached[f] {
+				reached[f][k] = true
+			}
+		}
+	}
+	slices.SortStableFunc(r.Differences, func(a, b Difference) int { return strings.Compare(a.Flag, b.Flag) })
+	if len(r.Differences) > maxDiff {
+		r.Differences = r.Differences[:maxDiff]
+	}
+	for f, fr := range r.Flags {
+		if def := file.Flags[f]; def != nil {
+			fr.NeverServed = missing(def, reached[f])
+		}
+	}
+	return r
+}
+
+func missing(def *flagfile.Flag, reached map[string]bool) []string {
+	if def.Disable {
+		return nil
+	}
+	var out []string
+	check := func(label string, r *flagfile.Rule) {
+		if r == nil {
+			return
+		}
+		if !reached[label] {
+			out = append(out, label)
+			return
+		}
+		if r.Split == nil || r.Flag != "" {
+			return
+		}
+		for _, b := range r.Split.Buckets {
+			if b.Weight > 0 && b.Variation != "" && !reached[label+" → "+b.Variation] {
+				out = append(out, label+" → "+b.Variation)
+			}
+		}
+	}
+	for i := range def.Targeting {
+		check(ruleLabel(i), &def.Targeting[i])
+	}
+	check(engine.ReasonDefault, def.DefaultRule)
+	return slices.Compact(out)
+}
+
+// Clone copies a context through JSON, as if it came from an HTTP request.
+func Clone(ctx map[string]any) map[string]any {
+	data, err := json.Marshal(ctx)
+	if err != nil {
+		return ctx
+	}
+	var out map[string]any
+	if json.Unmarshal(data, &out) != nil {
+		return ctx
+	}
+	return out
+}

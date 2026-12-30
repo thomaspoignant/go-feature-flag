@@ -1,0 +1,400 @@
+package launchdarkly
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+)
+
+// Render implements vendors.Vendor.
+func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	d, err := render(file)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(d)
+}
+
+// RenderNext implements vendors.NextRenderer: an edited flag or segment gets a higher version than the one served.
+func (Vendor) RenderNext(file *flagfile.File, previous []byte) ([]byte, error) {
+	d, err := render(file)
+	if err != nil {
+		return nil, err
+	}
+	if previous != nil {
+		old, err := parseNative(previous)
+		if err != nil {
+			return nil, err
+		}
+		for key, f := range d.Flags {
+			if o := old.Flags[key]; o != nil {
+				f.Version = nextVersion(f.Version, o.Version, func(v float64) any {
+					c := *f
+					c.Version = v
+					return c
+				}, *o)
+			}
+		}
+		for key, s := range d.Segments {
+			if o := old.Segments[key]; o != nil {
+				s.Version = nextVersion(s.Version, o.Version, func(v float64) any {
+					c := *s
+					c.Version = v
+					return c
+				}, *o)
+			}
+		}
+	}
+	return json.Marshal(d)
+}
+
+// nextVersion keeps the served version when nothing else changed, else makes sure that the version grows.
+func nextVersion(wanted, served float64, with func(version float64) any, old any) float64 {
+	if wanted > served {
+		return wanted
+	}
+	a, errA := json.Marshal(with(served))
+	b, errB := json.Marshal(old)
+	if errA == nil && errB == nil && bytes.Equal(a, b) {
+		return served
+	}
+	return served + 1
+}
+
+func render(file *flagfile.File) (*nativeData, error) {
+	d := &nativeData{Flags: map[string]*nativeFlag{}, Segments: map[string]*nativeSegment{}}
+	for key, f := range file.Flags {
+		n, err := renderFlag(file, key, f)
+		if err != nil {
+			return nil, fmt.Errorf("flag %q: %w", key, err)
+		}
+		d.Flags[key] = n
+	}
+	for key, s := range file.Segments {
+		n, err := renderSegment(key, s)
+		if err != nil {
+			return nil, fmt.Errorf("segment %q: %w", key, err)
+		}
+		d.Segments[key] = n
+	}
+	return d, nil
+}
+
+// order lists the variations by index. A file written by hand can leave variationOrder out.
+func order(f *flagfile.Flag) []string {
+	if f == nil {
+		return nil
+	}
+	if len(f.VariationOrder) > 0 {
+		return f.VariationOrder
+	}
+	names := make([]string, 0, len(f.Variations))
+	for n := range f.Variations {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func index(f *flagfile.Flag, name string) (float64, error) {
+	if i := slices.Index(order(f), name); i >= 0 {
+		return float64(i), nil
+	}
+	if rest, ok := strings.CutPrefix(name, invalidPrefix); ok {
+		if i, err := strconv.Atoi(rest); err == nil {
+			return float64(i), nil
+		}
+	}
+	return 0, fmt.Errorf("variation %q does not exist", name)
+}
+
+func renderFlag(file *flagfile.File, key string, f *flagfile.Flag) (*nativeFlag, error) {
+	n := &nativeFlag{
+		Key: key, On: !f.Disable, Salt: text(f.Extra, "salt"), Version: number(f.Extra, "version", 1),
+		ClientSide: flagged(f.Extra, "clientSide"), TrackEvents: flagged(f.Extra, "trackEvents"),
+		TrackEventsFallthrough: flagged(f.Extra, "trackEventsFallthrough"),
+		ExcludeFromSummaries:   flagged(f.Extra, "excludeFromSummaries"),
+		Targets:                []nativeTarget{}, ContextTargets: []nativeTarget{},
+		Rules: []nativeRule{}, Prerequisites: []nativePrereq{}, Variations: []any{},
+	}
+	n.ClientSideAvailability, _ = f.Extra["clientSideAvailability"].(map[string]any)
+	n.DebugEventsUntilDate = optional(f.Extra, "debugEventsUntilDate")
+	n.SamplingRatio = optional(f.Extra, "samplingRatio")
+	if m, ok := f.Extra["migration"].(map[string]any); ok {
+		n.Migration = map[string]float64{}
+		for k := range m {
+			n.Migration[k] = number(m, k, 0)
+		}
+	}
+	for _, name := range order(f) {
+		v, ok := f.Variations[name]
+		if !ok {
+			return nil, fmt.Errorf("variationOrder contains %q, which is not a variation", name)
+		}
+		n.Variations = append(n.Variations, v)
+	}
+	if len(n.Variations) != len(f.Variations) {
+		return nil, fmt.Errorf("variationOrder must contain the %d variations", len(f.Variations))
+	}
+	if f.OffVariation != nil {
+		i, err := index(f, *f.OffVariation)
+		if err != nil {
+			return nil, err
+		}
+		n.OffVariation = &i
+	}
+	for _, r := range f.Requires {
+		if len(r.Variations) != 1 {
+			return nil, fmt.Errorf("requirement on %q: LaunchDarkly needs exactly one variation", r.Flag)
+		}
+		i, err := index(file.Flags[r.Flag], r.Variations[0])
+		if err != nil {
+			return nil, fmt.Errorf("requirement on %q: %w", r.Flag, err)
+		}
+		n.Prerequisites = append(n.Prerequisites, nativePrereq{Key: r.Flag, Variation: i})
+	}
+	if err := renderRules(n, f); err != nil {
+		return nil, err
+	}
+	if f.DefaultRule != nil {
+		serve, err := renderServe(f, f.DefaultRule)
+		if err != nil {
+			return nil, fmt.Errorf("default rule: %w", err)
+		}
+		n.Fallthrough = serve
+	}
+	return n, nil
+}
+
+func renderRules(n *nativeFlag, f *flagfile.Flag) error {
+	var targets []nativeTarget
+	for i := range f.Targeting {
+		r := &f.Targeting[i]
+		serve, err := renderServe(f, r)
+		if err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		if r.Kind == kindTarget {
+			if len(n.Rules) > 0 {
+				return fmt.Errorf("rule %d: targets must come before the other rules", i+1)
+			}
+			if r.If == nil || r.If.Op != opKey || r.If.Negate || serve.Variation == nil {
+				return fmt.Errorf("rule %d: a target needs a %q condition and a variation", i+1, opKey)
+			}
+			values, err := stringValues(r.If.Values)
+			if err != nil {
+				return fmt.Errorf("rule %d: %w", i+1, err)
+			}
+			targets = append(targets, nativeTarget{ContextKind: r.If.Kind, Values: values, Variation: *serve.Variation})
+			continue
+		}
+		c, err := renderClauses(r.If)
+		if err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		n.Rules = append(n.Rules, nativeRule{
+			nativeServe: serve, ID: r.Name, Clauses: c, TrackEvents: flagged(r.Extra, "trackEvents"),
+		})
+	}
+	renderTargets(n, targets)
+	return nil
+}
+
+// renderTargets fills "targets" for the SDKs that only know users, and "contextTargets" when other kinds are used.
+func renderTargets(n *nativeFlag, targets []nativeTarget) {
+	onlyUsers := !slices.ContainsFunc(targets, func(t nativeTarget) bool { return !isUser(t.ContextKind) })
+	seen := map[int]bool{}
+	for _, t := range targets {
+		if !isUser(t.ContextKind) {
+			n.ContextTargets = append(n.ContextTargets, t)
+			continue
+		}
+		n.Targets = append(n.Targets, t)
+		if onlyUsers {
+			continue
+		}
+		// An entry without values refers to the first target having the same variation, a second one needs its values.
+		ref := nativeTarget{ContextKind: userKind, Values: []string{}, Variation: t.Variation}
+		if seen[int(t.Variation)] {
+			ref.Values = t.Values
+		}
+		seen[int(t.Variation)] = true
+		n.ContextTargets = append(n.ContextTargets, ref)
+	}
+}
+
+func renderServe(f *flagfile.Flag, r *flagfile.Rule) (nativeServe, error) {
+	if r.OnMiss != "" {
+		return nativeServe{}, fmt.Errorf("onMiss does not exist in LaunchDarkly")
+	}
+	if r.Split == nil {
+		if r.Variation == nil {
+			return nativeServe{Rollout: &nativeRollout{Variations: []nativeWeight{}}}, nil
+		}
+		i, err := index(f, *r.Variation)
+		return nativeServe{Variation: &i}, err
+	}
+	out := &nativeRollout{
+		ContextKind: r.Split.Kind, BucketBy: r.Split.Attribute, Variations: make([]nativeWeight, 0, len(r.Split.Buckets)),
+	}
+	switch r.Split.Method {
+	case methodRollout:
+	case methodExperiment:
+		out.Kind = "experiment"
+	default:
+		return nativeServe{}, fmt.Errorf("unknown bucketing method %q", r.Split.Method)
+	}
+	if r.Split.Seed != nil {
+		out.Seed = flagfile.Ptr(float64(*r.Split.Seed))
+	}
+	for _, b := range r.Split.Buckets {
+		i, err := index(f, b.Variation)
+		if err != nil {
+			return nativeServe{}, err
+		}
+		out.Variations = append(out.Variations, nativeWeight{
+			Variation: i, Weight: b.Weight, Untracked: flagged(b.Extra, "untracked"),
+		})
+	}
+	return nativeServe{Rollout: out}, nil
+}
+
+func renderClauses(c *flagfile.Condition) ([]nativeClause, error) {
+	out := []nativeClause{}
+	if c == nil {
+		return out, nil
+	}
+	list := c.All
+	if c.Op != "" {
+		list = []flagfile.Condition{*c}
+	}
+	if len(c.Any) > 0 || c.Not != nil {
+		return nil, fmt.Errorf(`LaunchDarkly rules only support a list of conditions in "all"`)
+	}
+	for _, leaf := range list {
+		switch leaf.Op {
+		case "", opKey, opOtherKey, opMissingKind, opRollout:
+			return nil, fmt.Errorf("condition %q cannot be used here", leaf.Op)
+		}
+		values := leaf.Values
+		if values == nil {
+			values = []any{}
+		}
+		out = append(out, nativeClause{
+			ContextKind: leaf.Kind, Attribute: leaf.Attribute, Op: leaf.Op, Values: values, Negate: leaf.Negate,
+		})
+	}
+	return out, nil
+}
+
+func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {
+	n := &nativeSegment{
+		Key: key, Salt: text(s.Extra, "salt"), Version: number(s.Extra, "version", 1),
+		Included: []string{}, Excluded: []string{}, Rules: []nativeSegmentRule{},
+	}
+	for i := range s.Rules {
+		if err := renderSegmentRule(n, s, &s.Rules[i]); err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
+		}
+	}
+	return n, nil
+}
+
+func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.SegmentRule) error {
+	if r.Kind == "" {
+		return renderSegmentTargeting(n, r)
+	}
+	if r.Kind == kindUnbounded {
+		n.Unbounded = true
+		n.UnboundedContextKind = text(s.Extra, "unboundedContextKind")
+		n.Generation = optional(s.Extra, "generation")
+		return nil
+	}
+	if len(n.Rules) > 0 || r.If == nil {
+		return fmt.Errorf("%q must come before the other rules, and needs a condition", r.Kind)
+	}
+	values, err := stringValues(r.If.Values)
+	if err != nil {
+		return err
+	}
+	// LaunchDarkly always reads these four lists in this order.
+	switch {
+	case r.Kind == kindIncluded && !r.Exclude && len(n.IncludedContexts)+len(n.Excluded)+len(n.ExcludedContexts) == 0:
+		n.Included = append(n.Included, values...)
+	case r.Kind == kindIncludedContexts && !r.Exclude && len(n.Excluded)+len(n.ExcludedContexts) == 0:
+		n.IncludedContexts = append(n.IncludedContexts, nativeSegmentTarget{ContextKind: r.If.Kind, Values: values})
+	case r.Kind == kindExcluded && r.Exclude && len(n.ExcludedContexts) == 0:
+		n.Excluded = append(n.Excluded, values...)
+	case r.Kind == kindExcludedContexts && r.Exclude:
+		n.ExcludedContexts = append(n.ExcludedContexts, nativeSegmentTarget{ContextKind: r.If.Kind, Values: values})
+	default:
+		return fmt.Errorf("%q is not at its place, the order is %s, %s, %s, %s",
+			r.Kind, kindIncluded, kindIncludedContexts, kindExcluded, kindExcludedContexts)
+	}
+	return nil
+}
+
+func renderSegmentTargeting(n *nativeSegment, r *flagfile.SegmentRule) error {
+	if r.Exclude {
+		return fmt.Errorf("only %q and %q can exclude", kindExcluded, kindExcludedContexts)
+	}
+	out, cond := nativeSegmentRule{ID: r.Name}, r.If
+	if cond != nil && len(cond.All) > 0 {
+		if last := cond.All[len(cond.All)-1]; last.Op == opRollout {
+			if last.Split == nil || len(last.Split.Buckets) != 1 {
+				return fmt.Errorf("a rollout needs one bucket")
+			}
+			out.Weight = flagfile.Ptr(last.Split.Buckets[0].Weight)
+			out.BucketBy, out.RolloutContextKind = last.Split.Attribute, last.Split.Kind
+			cond = &flagfile.Condition{All: cond.All[:len(cond.All)-1]}
+		}
+	}
+	var err error
+	out.Clauses, err = renderClauses(cond)
+	n.Rules = append(n.Rules, out)
+	return err
+}
+
+func stringValues(list []any) ([]string, error) {
+	out := make([]string, len(list))
+	for i, v := range list {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("value %v is not a string, add quotes", v)
+		}
+		out[i] = s
+	}
+	return out, nil
+}
+
+func text(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+
+func flagged(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
+	return b
+}
+
+func optional(m map[string]any, key string) *float64 {
+	switch v := m[key].(type) {
+	case float64:
+		return &v
+	case int:
+		return flagfile.Ptr(float64(v))
+	}
+	return nil
+}
+
+func number(m map[string]any, key string, missing float64) float64 {
+	if v := optional(m, key); v != nil {
+		return *v
+	}
+	return missing
+}

@@ -1,0 +1,177 @@
+formatVersion: 1
+source:
+  vendor: launchdarkly
+  environment: production
+  importedAt: 2026-12-30T16:46:45Z
+segments:
+  beta-testers:
+    rules:
+      - kind: included
+        if:
+          op: key
+          values: [carol, dave]
+      - kind: excluded
+        if:
+          op: key
+          values: [mallory]
+        exclude: true
+      - name: ten-percent-of-pro
+        if:
+          all:
+            - op: in
+              contextKind: user
+              attribute: plan
+              values: [pro]
+            - op: rollout
+              split:
+                method: launchdarkly-rollout
+                buckets:
+                  - weight: 10000
+    extra:
+      salt: 5e6f7a
+      version: 3
+flags:
+  black-friday:
+    variations:
+      variation-0:
+        banner: -30%
+        until: "2026-11-30"
+      variation-1:
+        banner: ""
+    variationOrder:
+      - variation-0
+      - variation-1
+    offVariation: variation-1
+    targeting:
+      - name: old-accounts
+        if:
+          all:
+            - op: before
+              contextKind: user
+              attribute: signup
+              values: ["2026-01-01T00:00:00Z"]
+        variation: variation-0
+    defaultRule:
+      variation: variation-1
+    extra:
+      salt: 9d1c55
+      version: 2
+  button-color:
+    variations:
+      blue: blue
+      green: green
+      red: red
+    variationOrder:
+      - blue
+      - green
+      - red
+    offVariation: blue
+    targeting:
+      - name: staff
+        if:
+          all:
+            - op: matches
+              contextKind: user
+              attribute: email
+              values: ['@example\.com$']
+        variation: red
+    defaultRule:
+      split:
+        method: launchdarkly-experiment
+        contextKind: user
+        seed: 61
+        buckets:
+          - variation: blue
+            weight: 33334
+          - variation: green
+            weight: 33333
+          - variation: red
+            weight: 33333
+            extra:
+              untracked: true
+    extra:
+      salt: 0be4d2
+      version: 31
+  legacy-search:
+    variations:
+      "false": false
+      "true": true
+    variationOrder:
+      - "true"
+      - "false"
+    disable: true
+    offVariation: "false"
+    defaultRule:
+      variation: "true"
+    extra:
+      salt: aa31f0
+      version: 9
+  new-checkout:
+    variations:
+      "false": false
+      "true": true
+    variationOrder:
+      - "true"
+      - "false"
+    offVariation: "false"
+    requires:
+      - flag: payments-v2
+        variations:
+          - "true"
+    targeting:
+      - kind: target
+        if:
+          op: key
+          values: [alice, bob]
+        variation: "true"
+      - name: beta-testers
+        if:
+          all:
+            - op: segmentMatch
+              contextKind: user
+              values: [beta-testers]
+        variation: "true"
+      - name: europe-rollout
+        if:
+          all:
+            - op: in
+              contextKind: user
+              attribute: country
+              values: [FR, DE, ES]
+            - op: semVerGreaterThan
+              contextKind: user
+              attribute: appVersion
+              values: [2.4.0]
+        split:
+          method: launchdarkly-rollout
+          contextKind: user
+          buckets:
+            - variation: "true"
+              weight: 35000
+            - variation: "false"
+              weight: 65000
+    defaultRule:
+      variation: "false"
+    extra:
+      salt: c2f1a9
+      version: 12
+  payments-v2:
+    variations:
+      "false": false
+      "true": true
+    variationOrder:
+      - "true"
+      - "false"
+    offVariation: "false"
+    defaultRule:
+      split:
+        method: launchdarkly-rollout
+        contextKind: organization
+        buckets:
+          - variation: "true"
+            weight: 80000
+          - variation: "false"
+            weight: 20000
+    extra:
+      salt: 77be01
+      version: 4

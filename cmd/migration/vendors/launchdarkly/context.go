@@ -1,0 +1,197 @@
+package launchdarkly
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+const (
+	userKind  = "user"
+	multiKind = "multi"
+)
+
+// errContext is the error of the SDKs for a context they cannot use.
+var errContext = errors.New("USER_NOT_SPECIFIED")
+
+// context is an evaluation context: one entry per kind.
+type context struct {
+	multi   bool
+	kinds   []string // in the order of evaluation; it has no influence on the result
+	singles map[string]map[string]any
+}
+
+func parseContext(m map[string]any) (*context, error) {
+	kind, hasKind := m["kind"]
+	if !hasKind {
+		s, err := parseUser(m)
+		return &context{kinds: []string{userKind}, singles: map[string]map[string]any{userKind: s}}, err
+	}
+	name, ok := kind.(string)
+	if !ok || name == "" {
+		return nil, fmt.Errorf("%w: invalid kind", errContext)
+	}
+	if name != multiKind {
+		s, err := parseSingle(name, m)
+		return &context{kinds: []string{name}, singles: map[string]map[string]any{name: s}}, err
+	}
+	c := &context{multi: true, singles: make(map[string]map[string]any, len(m)-1)}
+	for k, v := range m {
+		if k == "kind" {
+			continue
+		}
+		attrs, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: kind %q is not an object", errContext, k)
+		}
+		s, err := parseSingle(k, attrs)
+		if err != nil {
+			return nil, err
+		}
+		c.kinds, c.singles[k] = append(c.kinds, k), s
+	}
+	if len(c.singles) == 0 {
+		return nil, fmt.Errorf("%w: no kind", errContext)
+	}
+	// One kind only is the same as a context of this kind.
+	c.multi = len(c.singles) > 1
+	return c, nil
+}
+
+func validKind(kind string) bool {
+	if kind == "" || kind == multiKind || kind == "kind" {
+		return false
+	}
+	return strings.IndexFunc(kind, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-'
+	}) < 0
+}
+
+func parseSingle(kind string, m map[string]any) (map[string]any, error) {
+	if !validKind(kind) {
+		return nil, fmt.Errorf("%w: invalid kind %q", errContext, kind)
+	}
+	if key, ok := m["key"].(string); !ok || key == "" {
+		return nil, fmt.Errorf("%w: missing key", errContext)
+	}
+	out := make(map[string]any, len(m)+2)
+	out["anonymous"] = false
+	for k, v := range m {
+		switch k {
+		case "_meta", "":
+			continue
+		case "name":
+			if _, ok := v.(string); !ok && v != nil {
+				return nil, fmt.Errorf("%w: name must be a string", errContext)
+			}
+		case "anonymous":
+			if _, ok := v.(bool); !ok {
+				return nil, fmt.Errorf("%w: anonymous must be a boolean", errContext)
+			}
+		}
+		if v != nil {
+			out[k] = v
+		}
+	}
+	out["kind"] = kind
+	return out, nil
+}
+
+// parseUser reads the format used before contexts existed.
+func parseUser(m map[string]any) (map[string]any, error) {
+	key, ok := m["key"].(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: missing key", errContext)
+	}
+	out := map[string]any{"kind": userKind, "key": key, "anonymous": false}
+	if custom, ok := m["custom"].(map[string]any); ok {
+		for k, v := range custom {
+			switch k {
+			case "kind", "key", "name", "anonymous", "_meta", "":
+			default:
+				if v != nil {
+					out[k] = v
+				}
+			}
+		}
+	} else if m["custom"] != nil {
+		return nil, fmt.Errorf("%w: custom must be an object", errContext)
+	}
+	for _, k := range []string{"name", "firstName", "lastName", "email", "country", "avatar", "ip"} {
+		switch v := m[k].(type) {
+		case nil:
+		case string:
+			out[k] = v
+		default:
+			return nil, fmt.Errorf("%w: %s must be a string", errContext, k)
+		}
+	}
+	switch v := m["anonymous"].(type) {
+	case nil:
+	case bool:
+		out["anonymous"] = v
+	default:
+		return nil, fmt.Errorf("%w: anonymous must be a boolean", errContext)
+	}
+	return out, nil
+}
+
+// single returns the attributes of a kind, nil when the context does not have it.
+func (c *context) single(kind string) map[string]any {
+	if kind == "" {
+		kind = userKind
+	}
+	return c.singles[kind]
+}
+
+func (c *context) key(kind string) (string, bool) {
+	k, ok := c.single(kind)["key"].(string)
+	return k, ok
+}
+
+// onlyUser tells if the context has no other kind than "user".
+func (c *context) onlyUser() bool { return !c.multi && c.kinds[0] == userKind }
+
+// reference is the path of an attribute.
+type reference struct {
+	raw  string
+	path []string
+}
+
+var errReference = errors.New("invalid attribute reference")
+
+// parseReference reads an attribute name. Without a context kind the data comes from before contexts, and a slash is
+// a normal character.
+func parseReference(s, kind string) (reference, error) {
+	if s == "" {
+		return reference{}, errReference
+	}
+	if kind == "" || s[0] != '/' {
+		return reference{raw: s, path: []string{s}}, nil
+	}
+	parts := strings.Split(s[1:], "/")
+	for i, p := range parts {
+		if p == "" {
+			return reference{}, errReference
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] == '~' && (j+1 == len(p) || (p[j+1] != '0' && p[j+1] != '1')) {
+				return reference{}, errReference
+			}
+		}
+		parts[i] = strings.ReplaceAll(strings.ReplaceAll(p, "~1", "/"), "~0", "~")
+	}
+	return reference{raw: s, path: parts}, nil
+}
+
+func (r reference) get(attrs map[string]any) any {
+	var v any = attrs
+	for _, p := range r.path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[p]
+	}
+	return v
+}
