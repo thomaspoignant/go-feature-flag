@@ -67,7 +67,6 @@ type Retriever struct {
 	downloader DownloaderAPI
 	lister     ListerAPI
 	status     retriever.Status
-	logger     *fflog.FFLogger
 	// mode is set by Init, from Item, and only read under mu.
 	mode retrieverMode
 
@@ -96,7 +95,6 @@ func (s *Retriever) Init(ctx context.Context, logger *fflog.FFLogger) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.logger = logger
 	s.mode = singleFileMode
 	if s.Item == "" {
 		s.mode = folderMode
