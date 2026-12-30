@@ -80,6 +80,9 @@ func renderSegment(key string, s *flagfile.Segment) (renderedSegment, error) {
 	if err != nil {
 		return renderedSegment{}, err
 	}
+	if err := checkSegmentID(key); err != nil && (s == nil || s.Extra[extraNotSupported] != err.Error()) {
+		return renderedSegment{}, err
+	}
 	if s == nil || len(s.Rules) != 1 || s.Rules[0].Exclude {
 		return renderedSegment{}, errors.New("an Unleash segment has exactly one rule, which includes users")
 	}
@@ -94,11 +97,19 @@ func renderSegment(key string, s *flagfile.Segment) (renderedSegment, error) {
 
 // segmentID reads the key of a segment. "07" would be another segment here and the same one in the SDKs.
 func segmentID(key string) (int, error) {
-	id, err := strconv.ParseInt(key, 10, 32)
-	if err != nil || strconv.FormatInt(id, 10) != key {
+	id, err := strconv.Atoi(key)
+	if err != nil || strconv.Itoa(id) != key {
 		return 0, fmt.Errorf("the key of an Unleash segment must be a number, got %q", key)
 	}
-	return int(id), nil
+	return id, nil
+}
+
+// checkSegmentID exists because the SDKs written in Rust read 32 bits.
+func checkSegmentID(key string) error {
+	if _, err := strconv.ParseInt(key, 10, 32); err != nil {
+		return fmt.Errorf("the key %s of the segment is too big", key)
+	}
+	return nil
 }
 
 // flatten lists the conditions that must all be true.
@@ -630,7 +641,7 @@ func (r *flagRenderer) renderVariants(s *flagfile.Split, stickiness bool) ([]nat
 	for i := range s.Buckets {
 		b := &s.Buckets[i]
 		var value variationValue
-		if err := checkVariant(r.flag.Variations[b.Variation]); err != nil {
+		if err := checkVariant(r.flag.Variations[b.Variation], b.Extra); err != nil {
 			return nil, fmt.Errorf("variation %q: %w", b.Variation, err)
 		}
 		if err := convert(r.flag.Variations[b.Variation], &value); err != nil {

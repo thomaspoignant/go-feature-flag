@@ -121,7 +121,14 @@ func (im *importer) addSegment(raw json.RawMessage) error {
 	if im.file.Segments == nil {
 		im.file.Segments = map[string]*flagfile.Segment{}
 	}
-	conditions := im.convertConstraints(s.Constraints)
+	conditions, err := im.convertConstraints(s.Constraints)
+	if err != nil {
+		return err
+	}
+	if err := checkSegmentID(key); err != nil {
+		im.warnf("%v. The SDKs based on Yggdrasil refuse the whole document", err)
+		extra[extraNotSupported] = err.Error()
+	}
 	im.file.Segments[key] = &flagfile.Segment{
 		Name: s.Name, Rules: []flagfile.SegmentRule{{If: allOf(conditions)}}, Extra: orNil(extra),
 	}
@@ -304,7 +311,8 @@ func (im *importer) convertVariants(
 		}
 		if p := payloadValue(v.Payload); p != nil {
 			if err := checkPayloadType(p["type"]); err != nil {
-				im.warnf("variant %q: %v. This service refuses the flag until it is corrected", v.Name, err)
+				im.warnf("variant %q: %v. The SDKs based on Yggdrasil refuse the whole document", v.Name, err)
+				b.Extra[extraNotSupported] = err.Error()
 			}
 		}
 		if len(v.Overrides) > 0 {
@@ -405,7 +413,11 @@ func (im *importer) convertStrategy(
 		}
 		conditions = append(conditions, c)
 	}
-	conditions = append(conditions, im.convertConstraints(st.Constraints)...)
+	constraints, err := im.convertConstraints(st.Constraints)
+	if err != nil {
+		return nil, nil, err
+	}
+	conditions = append(conditions, constraints...)
 	params := &parameters{im: im, all: st.Parameters, used: map[string]bool{}}
 	if c := im.convertCheck(st.Name, params); c != nil {
 		if c.Op == condCustom {
@@ -578,10 +590,14 @@ func (im *importer) setPercentage(s *flagfile.Split, params *parameters, name st
 	s.Buckets = []flagfile.Bucket{{Weight: f}}
 }
 
-func (im *importer) convertConstraints(list []nativeConstraint) []flagfile.Condition {
+func (im *importer) convertConstraints(list []nativeConstraint) ([]flagfile.Condition, error) {
 	out := make([]flagfile.Condition, 0, len(list))
 	for i := range list {
 		c := &list[i]
+		if !isConstraint(c.Operator) {
+			// The Unleash server only accepts its own operators. This one has another meaning in the flag file.
+			return nil, fmt.Errorf("the operator %q does not exist", c.Operator)
+		}
 		cond := flagfile.Condition{Op: c.Operator, Attribute: c.ContextName, Negate: c.Inverted}
 		extra := map[string]any{}
 		if c.CaseInsensitive {
@@ -606,7 +622,7 @@ func (im *importer) convertConstraints(list []nativeConstraint) []flagfile.Condi
 		}
 		out = append(out, cond)
 	}
-	return out
+	return out, nil
 }
 
 // checkConstraint warns about what the official SDKs do not all evaluate the same way.

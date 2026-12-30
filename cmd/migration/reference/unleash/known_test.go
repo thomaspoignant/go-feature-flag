@@ -133,8 +133,8 @@ func (d *editDocument) knownDifference(sdk, flag string, user object) string {
 				return "constraint"
 			}
 		}
-		if s.Name == "remoteAddress" && strings.Contains(s.Parameters["IPs"]+value("remoteAddress"), ":") {
-			return "IPv6"
+		if sdk == "node" && s.Name == "remoteAddress" && strings.Contains(s.Parameters["IPs"], ":") {
+			return "IPv6 in the list"
 		}
 		if sdk == "node" && s.Name == "remoteAddress" && net.ParseIP(value("remoteAddress")) == nil {
 			return "an address that is not valid, in the list and in the user"

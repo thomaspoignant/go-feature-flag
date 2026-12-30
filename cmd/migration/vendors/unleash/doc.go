@@ -9,8 +9,9 @@
 //     rule gives "enabled" beside them, the SDKs receive them in the strategies that use them.
 //
 // An edit of the flag file gives the same answers here and in the SDKs, or is refused when the file is loaded.
-// Conditions that were already wrong in Unleash (unknown segment or operator, invalid value) are kept by the import,
-// with "notSupported" and the reason in their extra fields.
+// What was already wrong in Unleash (unknown segment or operator, invalid value, unknown type of payload, segment
+// number above 32 bits) is kept by the import, and sent unchanged, with "notSupported" and the reason in the extra
+// fields of the condition, of the bucket or of the segment. What the import accepts is never refused later.
 //
 // The official SDKs do not agree on everything. The Go SDK is followed, except where it is alone against both the
 // Node.js SDK and Yggdrasil (the core shared by the Ruby, Python, Java, .NET and PHP SDKs, and by Unleash Edge):
@@ -24,7 +25,11 @@
 //   - a flexibleRollout strategy without stickiness uses "default" (Go panics), and strategy variants without groupId
 //     work (Go: the flag is off);
 //   - strategy variants without stickiness use the one of the strategy (Go: "default");
-//   - spaces around the names in the list of hosts are ignored.
+//   - spaces around the names in the list of hosts are ignored;
+//   - an IPv4 address written as an IPv6 one (::ffff:10.0.0.1) is not in the IPv4 ranges, nor equal to 10.0.0.1; it is
+//     in Go. Servers that listen on IPv4 and IPv6 together often see such addresses. The Unleash server passes them to
+//     its evaluator (Node.js) as they are, and so does Unleash Edge, so the frontend API does it too when the address
+//     comes from X-Forwarded-For or from the browser.
 //
 // Differences that remain with SDKs other than Go, on documents that the Unleash interface does not produce:
 //
@@ -50,16 +55,17 @@
 //     time and a version with a "v" are valid; an inverted constraint whose own value is invalid is true. So
 //     NOT (NUM_LT 12) is false for a user whose value is an empty text in Node.js and Go, and true here and in
 //     Yggdrasil;
-//   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js. An IPv4 address written as an IPv6
-//     one (::ffff:10.0.0.1) is in the IPv4 ranges here and in Go, not in Node.js and Yggdrasil. Node.js also accepts a
-//     text that is not an address, when the user has the same one;
+//   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js. It also accepts a text that is
+//     not an address, when the user has the same one;
 //   - an empty text is a missing value here, in Go and in Node.js; for Yggdrasil it is a value like another one, for
 //     example to draw a share of the users or a variant;
 //   - variants that all have a weight of 0 give the flag without a variant; Yggdrasil fails, and the flag is off;
 //   - percentages that are not integers are accepted, as in Go and Node.js; Yggdrasil turns the strategy off.
 //
 // The frontend API follows the one of the Unleash server 7: the currentTime sent by a browser is ignored, a missing
-// remoteAddress is the one of the connection, and a missing sessionId is drawn at each request.
+// remoteAddress is the one of the connection, and a missing sessionId is drawn at each request. An IPv4 connection
+// always has an IPv4 address here, as with Unleash and Edge when they listen on IPv4 only; when they listen on IPv6
+// too, they see ::ffff:10.0.0.1, which no IPv4 range contains.
 //
 // The "tag" filter of /api/client/features is ignored, as the documents do not have the tags: the SDK gets more flags.
 // The answers of /api/client/delta and /api/client/streaming always hold all the flags.

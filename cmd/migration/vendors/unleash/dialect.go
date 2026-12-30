@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -340,25 +341,39 @@ func compileSemver(op, field, value string) check {
 	}
 }
 
+// compileAddresses keeps IPv4 and IPv6 apart, as Node.js and Yggdrasil do: ::ffff:10.0.0.1 is not in 10.0.0.0/8.
 func compileAddresses(field string, values []string) check {
-	var ips []net.IP
-	var networks []*net.IPNet
+	networks := make([]netip.Prefix, 0, len(values))
 	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if ip := net.ParseIP(v); ip != nil {
-			ips = append(ips, ip)
-		} else if _, n, err := net.ParseCIDR(v); err == nil {
+		if n, ok := parseNetwork(strings.TrimSpace(v)); ok {
 			networks = append(networks, n)
 		}
 	}
 	return func(_ *engine.Eval, u user) bool {
-		ip := net.ParseIP(strings.TrimSpace(u.value(field)))
-		if ip == nil {
+		ip, err := netip.ParseAddr(strings.TrimSpace(u.value(field)))
+		if err != nil || ip.Zone() != "" {
 			return false
 		}
-		return slices.ContainsFunc(ips, ip.Equal) ||
-			slices.ContainsFunc(networks, func(n *net.IPNet) bool { return n.Contains(ip) })
+		return slices.ContainsFunc(networks, func(n netip.Prefix) bool { return n.Contains(ip) })
 	}
+}
+
+// parseNetwork reads an address or a range.
+func parseNetwork(v string) (netip.Prefix, bool) {
+	address, _, isRange := strings.Cut(v, "/")
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Zone() != "" {
+		return netip.Prefix{}, false
+	}
+	bits := ip.BitLen()
+	if isRange {
+		_, n, err := net.ParseCIDR(v)
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+		bits, _ = n.Mask.Size()
+	}
+	return netip.PrefixFrom(ip, bits), true
 }
 
 // compileHosts compares with the machine running this service, as every SDK does with its own.

@@ -103,7 +103,8 @@ func addOtherParameters(strategy string, params map[string]any, others any) erro
 }
 
 // checkVariant refuses a variation that the engine and the SDKs would not read the same way.
-func checkVariant(v any) error {
+// extra belongs to its bucket.
+func checkVariant(v any, extra map[string]any) error {
 	value, _ := v.(map[string]any)
 	variant, _ := value["variant"].(map[string]any)
 	if value["enabled"] != true || len(value) != 2 || !isText(variant["name"]) {
@@ -117,7 +118,13 @@ func checkVariant(v any) error {
 	if len(variant) != 2 || len(payload) != 2 || !isText(payload["value"]) {
 		return errors.New(`the payload of a variant must be written as {type: "...", value: "..."}, with a text as value`)
 	}
-	return checkPayloadType(payload["type"])
+	if !isText(payload["type"]) {
+		return errors.New("the type of a payload must be a text")
+	}
+	if err := checkPayloadType(payload["type"]); err != nil && extra[extraNotSupported] != err.Error() {
+		return err
+	}
+	return nil
 }
 
 // checkPayloadType exists because the SDKs written in Rust refuse a document with another type.
@@ -126,7 +133,7 @@ func checkPayloadType(v any) error {
 	case "string", "json", "csv", "number":
 		return nil
 	}
-	return fmt.Errorf("the type %v of the payload is not one of string, json, csv and number", v)
+	return fmt.Errorf("the type %q of the payload is not one of string, json, csv and number", v)
 }
 
 // usualPercentage tells if every SDK accepts the percentage.

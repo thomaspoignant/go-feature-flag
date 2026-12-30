@@ -3,7 +3,12 @@ package unleash_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,6 +82,11 @@ func TestImport(t *testing.T) {
 		{"users", doc(`{"name":"userWithId","parameters":{"userIds":"a, b ,c"}}`), user{"userId": "b"}, true, ""},
 		{"addresses", doc(`{"name":"remoteAddress","parameters":{"IPs":"1.1.1.1,10.0.0.0/8"}}`),
 			user{"remoteAddress": "10.0.0.9"}, true, ""},
+		{"IPv4 address written as an IPv6 one", doc(`{"name":"remoteAddress","parameters":{"IPs":"10.0.0.9,10.0.0.0/8"}}`),
+			user{"remoteAddress": "::ffff:10.0.0.9"}, false, ""},
+		{"IPv4 address written as an IPv6 one, same in the list",
+			doc(`{"name":"remoteAddress","parameters":{"IPs":"::ffff:10.0.0.9"}}`),
+			user{"remoteAddress": "::ffff:10.0.0.9"}, true, ""},
 		{"IPv6 range", doc(`{"name":"remoteAddress","parameters":{"IPs":"2001:db8::/32"}}`),
 			user{"remoteAddress": "2001:db8::1"}, true, "IPv6"},
 		{"segment", doc(`{"name":"default","segments":[1]}`), user{"properties": user{"plan": "pro"}}, true, ""},
@@ -387,47 +397,119 @@ func load(raw []byte) {
 	_, _ = unleash.Vendor{}.Render(file)
 }
 
-// TestDamagedDocuments replaces random parts of valid documents by values of another type.
-func TestDamagedDocuments(t *testing.T) {
-	odd := []any{nil, "", "x", -1.0, 1e300, 0.5, true, []any{}, []any{nil}, map[string]any{}, map[string]any{"a": nil}}
-	r := rand.New(rand.NewPCG(5, 5))
-	var damage func(v any) any
-	damage = func(v any) any {
-		if r.IntN(150) == 0 {
-			return odd[r.IntN(len(odd))]
-		}
-		switch t := v.(type) {
-		case map[string]any:
-			for k, inner := range t {
-				if t[k] = damage(inner); r.IntN(200) == 0 {
-					delete(t, k)
-				}
-			}
-		case []any:
-			for i := range t {
-				t[i] = damage(t[i])
-			}
-		}
-		return v
+// oddTexts are texts that a file could change, or that nobody expects at this place.
+var oddTexts = []string{ //nolint:gochecknoglobals
+	"", " ", "x", "~", "null", "true", "no", "1", "007", "1e3", "0x10", "1e999", "NaN", "Inf", "-5", "33.5", "<<", "=",
+	"- a", "a: b", "#", "'", `"`, `\`, "%", "a,b", " a ", "é", "\u2028", "\u0085", "\x00", "\x7f", "\ufeff", "\U0001F600",
+	"line\nline", "line\r\n", "tab\t", "2024-01-01", "default", "disabled", "enabled", "random", "userWithId", "flexibleRollout", "json",
+	"xml", "text/plain", "IN", "REGEX", "(", "DATE_AFTER", "name", "enabled (2)", "::ffff:1.2.3.4/104",
+}
+
+// damage replaces parts of a document by other values, one in rarity. Texts are often replaced by other texts, because
+// the Unleash server accepts any text in many places.
+func damage(r *rand.Rand, v any, rarity int) any {
+	odd := []any{
+		nil, -1.0, 0.5, 1e300, 3e9, 1 << 40, true, []any{}, []any{nil}, []any{"x"}, []any{1.0}, map[string]any{},
+		map[string]any{"a": nil}, map[string]any{"type": "xml", "value": "<a/>"},
 	}
-	accepted, refused := 0, 0
-	for i := range uint64(600) {
-		raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(5, i)), 1)
-		var v any
-		require.NoError(t, json.Unmarshal(raw, &v))
-		data, err := json.Marshal(damage(v))
-		require.NoError(t, err)
-		if file, _, err := (unleash.Vendor{}).Import(data); err == nil {
-			accepted++
-			if _, err := (unleash.Vendor{}).Render(file); err != nil {
-				refused++
-				t.Logf("imported, then refused: %v", err)
+	if r.IntN(rarity) == 0 {
+		if _, isText := v.(string); isText && r.IntN(8) > 0 {
+			return oddTexts[r.IntN(len(oddTexts))]
+		}
+		return odd[r.IntN(len(odd))]
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			t[k] = damage(r, t[k], rarity)
+			switch r.IntN(4 * rarity) {
+			case 0:
+				delete(t, k)
+			case 1:
+				t[oddTexts[r.IntN(len(oddTexts))]] = t[k]
 			}
 		}
-		assert.NotPanics(t, func() { load(data) }, string(data))
+	case []any:
+		for i := range t {
+			t[i] = damage(r, t[i], rarity)
+		}
 	}
-	assert.Greater(t, accepted, 100)
-	t.Logf("%d accepted, %d of them then refused", accepted, refused)
+	return v
+}
+
+// TestImportedIsServed checks the rule that protects the updates of the service: what Import accepts is never refused
+// later, even after a trip on the disk, and always gives the same document. There is no exception. The number of
+// documents is MIGRATION_DOCUMENTS, and the first one MIGRATION_FIRST.
+func TestImportedIsServed(t *testing.T) {
+	number := func(name string, def int) int {
+		if n, err := strconv.Atoi(os.Getenv(name)); err == nil {
+			return n
+		}
+		return def
+	}
+	first, documents := number("MIGRATION_FIRST", 0), number("MIGRATION_DOCUMENTS", 600)
+	dir := t.TempDir()
+	accepted, marked := 0, 0
+	for i := first; i < first+documents; i++ {
+		r := rand.New(rand.NewPCG(5, uint64(i)))
+		raw := reference.Reference{}.RandomEnvironment(r, 1+i%4)
+		if i%10 > 0 {
+			var v any
+			require.NoError(t, json.Unmarshal(raw, &v))
+			var err error
+			raw, err = json.Marshal(damage(r, v, 40*(1+i%5)))
+			require.NoError(t, err)
+		}
+		file, _, err := unleash.Vendor{}.Import(raw)
+		if err != nil {
+			require.NotZero(t, i%10, "document %d is not damaged: %v", i, err)
+			continue
+		}
+		accepted++
+		served, err := unleash.Vendor{}.Render(file)
+		require.NoError(t, err, "document %d: %s", i, raw)
+		if strings.Contains(string(served), "xml") {
+			marked++
+		}
+		for _, name := range []string{"f.yaml", "f.json"} {
+			path := filepath.Join(dir, name)
+			require.NoError(t, file.Save(path))
+			loaded, err := flagfile.Load(path)
+			require.NoError(t, err, "document %d: %s", i, raw)
+			_, err = vendors.NewEngine(loaded)
+			require.NoError(t, err, "document %d: %s", i, raw)
+			again, err := unleash.Vendor{}.Render(loaded)
+			require.NoError(t, err, "document %d, %s: %s", i, name, raw)
+			require.Equal(t, string(served), string(again), "document %d, %s", i, name)
+		}
+		// The documents served are accepted too, for a service that reads another one.
+		file, _, err = unleash.Vendor{}.Import(served)
+		require.NoError(t, err, "document %d: %s", i, served)
+		_, err = unleash.Vendor{}.Render(file)
+		require.NoError(t, err, "document %d: %s", i, served)
+		require.NotPanics(t, func() { load(raw) })
+	}
+	t.Logf("%d documents, %d imported, all of them served; %d with a text that no SDK written in Rust accepts",
+		documents, accepted, marked)
+	assert.Greater(t, accepted, documents/4)
+}
+
+// TestPayloadType uses a type that the Unleash server accepts, but not its Rust SDKs.
+func TestPayloadType(t *testing.T) {
+	raw := `{"features":[{"name":"f","enabled":true,"strategies":[],"variants":[
+		{"name":"a","weight":1000,"payload":{"type":"xml","value":"<a/>"}}]}]}`
+	file, warnings, err := unleash.Vendor{}.Import([]byte(raw))
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, `the type "xml"`)
+	assert.Contains(t, render(t, file), `"payload":{"type":"xml","value":"\u003ca/\u003e"}`)
+
+	payload := map[string]any{"type": "yml", "value": "a: b"}
+	file.Flags["f"].Variations["a"] = map[string]any{
+		"enabled": true, "variant": map[string]any{"name": "a", "payload": payload},
+	}
+	_, err = unleash.Vendor{}.Render(file)
+	require.ErrorContains(t, err, `the type "yml"`)
 }
 
 func FuzzImport(f *testing.F) {

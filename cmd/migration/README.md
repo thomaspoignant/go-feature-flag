@@ -169,6 +169,9 @@ OpenFeature providers do not know these fields.
   refused, others are accepted with a warning.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
+- Unleash, browsers without a proxy in front of the service: the address of a user is written `10.0.0.1`, as Edge does. An
+  Unleash server that also listens on IPv6 writes `::ffff:10.0.0.1`, which matches no IPv4 range. Behind a proxy, the first
+  address of `X-Forwarded-For` is used as it is written, like the Unleash server.
 - Flipt, keys: an application that sends `x-flipt-environment` needs a key written `<environment>/<namespace>/<token>` in
   `serverKeys` or `clientKeys`, and the environments served that share a token, one per
   namespace, need `<namespace>/<token>`.

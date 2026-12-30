@@ -477,12 +477,16 @@ func browserContext(given map[string]any, r *http.Request) map[string]any {
 	return ctx
 }
 
-// clientAddress trusts the proxies in front of the service, as Unleash does. A browser can give any address in its
-// context anyway: it is not a protection.
+// clientAddress trusts the proxies in front of the service, as Unleash does ("trust proxy" of Express): it is the first
+// address that they give, exactly as written. The Unleash server does not convert ::ffff:10.0.0.1 to 10.0.0.1, so the
+// range 10.0.0.0/8 does not match it. A browser can give any address in its context anyway: it is not a protection.
+//
+// Without a proxy, Go gives 10.0.0.1 for an IPv4 connection. So does the Unleash server when it listens on IPv4 only;
+// Node.js gives ::ffff:10.0.0.1 when the server listens on IPv6 too.
 func clientAddress(r *http.Request) string {
 	first, _, _ := strings.Cut(r.Header.Get(headerForwarded), ",")
-	if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
-		return ip.String()
+	if first = strings.TrimSpace(first); first != "" {
+		return first
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

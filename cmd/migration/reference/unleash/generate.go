@@ -22,7 +22,12 @@ func randomIP(r *rand.Rand) string {
 	if chance(r, 20) {
 		return fmt.Sprintf("2001:db8:%x::%x", r.IntN(4), r.IntN(1<<16))
 	}
-	return fmt.Sprintf("%d.%d.%d.%d", pick(r, []int{10, 192, 172, 8}), pick(r, []int{0, 168, 16}), r.IntN(4), r.IntN(256))
+	mapped := ""
+	if chance(r, 10) {
+		mapped = "::ffff:"
+	}
+	return fmt.Sprintf("%s%d.%d.%d.%d", mapped, pick(r, []int{10, 192, 172, 8}), pick(r, []int{0, 168, 16}), r.IntN(4),
+		r.IntN(256))
 }
 
 func randomID(r *rand.Rand) string {

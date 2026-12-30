@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ type problem struct {
 const (
 	randomDraw = "the answer is drawn at random at each evaluation"
 	emptyEntry = "an empty entry of a list matches the users without value in the Go SDK only"
+	mappedIP   = "an IPv4 address written as an IPv6 one is in the IPv4 ranges in the Go SDK only"
 	noAppName  = "the flag uses appName, which this user does not have, but the SDK cannot start without one"
 )
 
@@ -82,7 +84,7 @@ func (d *document) relax(s strategy) strategy {
 	s.Constraints = slices.DeleteFunc(d.constraints(&s), func(c constraint) bool { return c.mayDisagree() })
 	s.Segments = nil
 	nobody := fields{}
-	if d.checkProblem(&s, nobody).why != "" {
+	if s.Name == "remoteAddress" || d.checkProblem(&s, nobody).why != "" {
 		s.Name, s.Parameters = "default", nil
 	}
 	return s
@@ -231,6 +233,10 @@ func (d *document) checkProblem(s *strategy, u fields) problem {
 		if !hasUser && slices.ContainsFunc(list("userIds"), blank) {
 			return problem{emptyEntry, true}
 		}
+	case "remoteAddress":
+		if isMapped(u["remoteAddress"], list("IPs")) {
+			return problem{mappedIP, true}
+		}
 	case "applicationHostname":
 		if slices.ContainsFunc(list("hostNames"), func(v string) bool { return strings.TrimSpace(v) != v }) {
 			return problem{"only the Go SDK keeps the spaces around the names of the hosts", true}
@@ -257,6 +263,25 @@ func (d *document) checkProblem(s *strategy, u fields) problem {
 		return problem{"the Go SDK does not use the stickiness of the strategy for its variants", true}
 	}
 	return problem{}
+}
+
+// address reads the address of a user, or the one of a range.
+func address(v string) (ip netip.Addr, isRange bool) {
+	v, _, isRange = strings.Cut(strings.TrimSpace(v), "/")
+	ip, err := netip.ParseAddr(v)
+	if err != nil {
+		return netip.Addr{}, isRange
+	}
+	return ip, isRange
+}
+
+// isMapped tells if the user or a range has an IPv4 address written as an IPv6 one, but not both.
+func isMapped(user string, ranges []string) bool {
+	ip, _ := address(user)
+	return ip.IsValid() && slices.ContainsFunc(ranges, func(v string) bool {
+		n, isRange := address(v)
+		return n.IsValid() && (n.Is4In6() != ip.Is4In6() || isRange && n.Is4In6())
+	})
 }
 
 // mayDisagree tells if disagreement can find something, for any user.
