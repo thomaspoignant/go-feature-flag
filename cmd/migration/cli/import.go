@@ -113,6 +113,7 @@ func importOne(cmd *cobra.Command, v vendors.Vendor, env vendors.Environment, ba
 	for _, w := range warnings {
 		cmd.Printf("  warning %s%s: %s\n", w.Flag, w.Segment, w.Message)
 	}
+	printNoOff(cmd, v, file)
 	cmd.Printf("  check it: migration prove --original %s --file %s\n", original, flags)
 	return nil
 }

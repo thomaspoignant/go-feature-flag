@@ -73,6 +73,13 @@ may have to switch off in a hurry. In Flagsmith and Unleash a flag is on or off 
 flags are exported by LaunchDarkly or Flipt as disabled with nothing to serve: `extra.offIsApplicationDefault` marks them,
 and applications use their own default value.
 
+Check a file after each edit: the service refuses a whole file for one mistake, and a flag that you wanted to switch off
+would then stay on. `check` fails in the same cases, and lists the flags that need an `offVariation`.
+
+```bash
+migration check production.yaml
+```
+
 A change that removes flags or segments waits until the file has stayed the same for five polls, in case it is still being
 written. Every other change is used at the next poll. Writing another file and renaming it is always safer.
 

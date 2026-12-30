@@ -20,11 +20,13 @@ func New() *cobra.Command {
 
   1. import  copies the flags, segments and rollouts of every environment into flag files
   2. prove   replays users through the vendor's own evaluator and through the flag files, and lists every difference
-  3. serve   answers the SDKs you already use: change their URL, keep their keys`,
+  3. serve   answers the SDKs you already use: change their URL, keep their keys
+
+After each edit of a flag file, check says if the service will accept it.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newImport(), newProve(), newServe())
+	root.AddCommand(newImport(), newProve(), newCheck(), newServe())
 	return root
 }
 

@@ -199,7 +199,7 @@ func renderRules(n *nativeFlag, f *flagfile.Flag) error {
 			if len(n.Rules) > 0 {
 				return fmt.Errorf("rule %d: targets must come before the other rules", i+1)
 			}
-			if r.If == nil || r.If.Op != opKey || r.If.Negate || serve.Variation == nil {
+			if !keysOnly(r.If, opKey) || serve.Variation == nil {
 				return fmt.Errorf("rule %d: a target needs a %q condition and a variation", i+1, opKey)
 			}
 			values, err := stringValues(r.If.Values)
@@ -344,6 +344,9 @@ func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.Segmen
 		return renderSegmentTargeting(n, r, s.Extra)
 	}
 	if r.Kind == kindUnbounded {
+		if r.If != nil && r.If.Op != opMissingKind {
+			return fmt.Errorf("%q cannot have another condition than %q", r.Kind, opMissingKind)
+		}
 		n.Unbounded = true
 		if kind, ok := s.Extra["unboundedContextKind"].(string); ok {
 			n.UnboundedContextKind = &kind
@@ -351,8 +354,17 @@ func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.Segmen
 		n.Generation = optional(s.Extra, "generation")
 		return nil
 	}
-	if len(n.Rules) > 0 || r.If == nil {
-		return fmt.Errorf("%q must come before the other rules, and needs a condition", r.Kind)
+	if len(n.Rules) > 0 {
+		return fmt.Errorf("%q must come before the other rules", r.Kind)
+	}
+	op := opKey
+	if r.Kind == kindIncludedContexts || r.Kind == kindExcludedContexts {
+		op = opOtherKey
+	}
+	if !keysOnly(r.If, op) || (op == opKey && r.If.Kind != "") {
+		// SDKs only receive the values of these lists: they would not see the rest of the condition.
+		return fmt.Errorf("%q is a list of keys and needs the condition %q alone: remove \"kind\" from the rule to use "+
+			"another condition", r.Kind, op)
 	}
 	values, err := stringValues(r.If.Values)
 	if err != nil {
@@ -373,6 +385,12 @@ func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.Segmen
 			r.Kind, kindIncluded, kindIncludedContexts, kindExcluded, kindExcludedContexts)
 	}
 	return nil
+}
+
+// keysOnly tells if a condition is a plain list of keys.
+func keysOnly(c *flagfile.Condition, op string) bool {
+	return c != nil && c.Op == op && c.Attribute == "" && !c.Negate && c.Split == nil && c.Not == nil &&
+		len(c.All)+len(c.Any) == 0
 }
 
 func renderSegmentTargeting(n *nativeSegment, r *flagfile.SegmentRule, extra map[string]any) error {
