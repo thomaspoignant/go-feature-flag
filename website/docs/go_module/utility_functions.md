@@ -26,13 +26,24 @@ Use `GetAllFlagsForEvaluation` to read each flag and its [direct parents](../con
 from the same cache snapshot. The `Parents` map implements `flag.ParentLookup`, so you can pass it
 directly to `ValueWithParents`.
 
+This example sets the SDK default for [`express-payment`](../configure_flag/flag-dependencies.md#define-a-dependency)
+to `false`. If `new-checkout` does not serve the `enabled` variation, `ValueWithParents` returns that default.
+
 ```go
 flags, err := client.GetAllFlagsForEvaluation()
 if err != nil {
     return err
 }
-child := flags["checkout"]
-value, details := child.Flag.ValueWithParents("checkout", evaluationCtx, flag.Context{}, child.Parents)
+
+const flagKey = "express-payment"
+child, ok := flags[flagKey]
+if !ok {
+    return fmt.Errorf("flag %q not found", flagKey)
+}
+
+flagCtx := flag.Context{DefaultSdkValue: false}
+value, details := child.Flag.ValueWithParents(flagKey, evaluationCtx, flagCtx, child.Parents)
+fmt.Println(value, details.Reason)
 ```
 
 If you already have a `map[string]*flag.InternalFlag`, use
