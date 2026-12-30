@@ -64,7 +64,11 @@ config.ServiceEndpoints = ldcomponents.RelayProxyEndpoints("http://localhost:103
 ```
 
 An edited flag file reaches connected applications within about a second. An invalid one is refused, and the previous flags stay
-in use. `GET /migration/health` answers 503 until every environment is loaded.
+in use; `lastChangeRefused` in `GET /migration/health` then says so, and the log says why. The health check answers 503
+until every environment is loaded: an invalid file at the start only stops its own environment.
+
+A change that removes flags or segments waits until the file has stayed the same for five polls, in case it is still being
+written. Every other change is used at the next poll. Writing another file and renaming it is always safer.
 
 Prefer JSON to YAML for a flag file of several megabytes: the service reads it several times faster and with less memory.
 

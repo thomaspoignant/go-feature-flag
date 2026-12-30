@@ -80,15 +80,21 @@ func (s *Server) Find(vendor string, kind vendors.KeyKind, k string) vendors.Ser
 }
 
 // Handler is the HTTP API.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return &compressor{next: s.mux} }
 
-// Start loads the flags and keeps them up to date until ctx is done.
+// Start loads the flags and keeps them up to date until ctx is done. One invalid flag file does not stop the other
+// environments: its own SDKs get an error, and the health check fails until it is fixed.
 func (s *Server) Start(ctx context.Context) (wait func(), err error) {
 	var wg sync.WaitGroup
+	failed := make([]error, 0, len(s.envs))
 	for _, e := range s.envs {
 		if err := e.start(ctx, s.cfg.PollingInterval, &wg); err != nil {
-			return wg.Wait, err
+			e.log.Error("environment not served until its flag file is fixed", "error", err)
+			failed = append(failed, err)
 		}
+	}
+	if len(failed) == len(s.envs) {
+		return wg.Wait, errors.Join(failed...)
 	}
 	return wg.Wait, nil
 }
@@ -129,10 +135,13 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		Vendor string `json:"vendor"`
 		Ready  bool   `json:"ready"`
 		Flags  int    `json:"flags"`
+		// Refused tells that the flags served are not the last ones, which are invalid. The reason is in the log only,
+		// because this page is public.
+		Refused bool `json:"lastChangeRefused,omitempty"`
 	}
 	list, code := make([]status, 0, len(s.envs)), http.StatusOK
 	for _, e := range s.envs {
-		st := status{Name: e.cfg.Name, Vendor: e.cfg.Vendor}
+		st := status{Name: e.cfg.Name, Vendor: e.cfg.Vendor, Refused: e.refused.Load()}
 		if c := e.Current(); c != nil {
 			st.Ready, st.Flags = true, len(c.Engine.File.Flags)
 		} else {

@@ -28,6 +28,8 @@ const (
 	forwardTimeout = 10 * time.Second
 	forwardMaxWait = 30 * time.Second
 	largeDocument  = 1 << 20
+	// settlePolls is how many times a file that lost flags must stay the same before it is used.
+	settlePolls = 5
 )
 
 type environment struct {
@@ -42,6 +44,10 @@ type environment struct {
 	// source identifies the content already loaded, to skip identical ones.
 	source [sha256.Size]byte
 	stat   os.FileInfo
+	// smaller is a file that lost flags, seen seenSmaller times.
+	smaller     [sha256.Size]byte
+	seenSmaller int
+	refused     atomic.Bool // the last flags received are invalid
 
 	forwards chan forwarded
 	waiting  atomic.Int64 // bytes in forwards
@@ -133,6 +139,7 @@ func (e *environment) load(file *flagfile.File) error {
 	if previous := e.current.Load(); previous != nil && revision <= previous.Revision {
 		revision = previous.Revision + 1
 	}
+	e.refused.Store(false)
 	e.current.Store(&vendors.Snapshot{
 		Engine: en, Payload: payload, ETag: `"` + hex.EncodeToString(sum[:16]) + `"`, Revision: revision,
 	})
@@ -157,6 +164,7 @@ func (e *environment) render(file *flagfile.File) ([]byte, error) {
 func (e *environment) loadRaw(raw []byte) (bool, error) {
 	sum := sha256.Sum256(raw)
 	if e.Current() != nil && sum == e.source {
+		e.refused.Store(false)
 		return false, nil
 	}
 	file, warnings, err := e.vendor.Import(raw)
@@ -187,13 +195,18 @@ func (e *environment) loadFile() error {
 	if err != nil {
 		return err
 	}
-	// Remember the file even when it is invalid, so that the error is logged once.
-	e.stat = info
 	sum := sha256.Sum256(data)
 	if e.Current() != nil && sum == e.source {
+		e.stat = info
+		e.refused.Store(false)
 		return nil
 	}
 	file, err := flagfile.Parse(data)
+	if err == nil && e.unfinished(file, sum) {
+		return nil // read again at the next poll
+	}
+	// Remember the file even when it is invalid, so that the error is logged once.
+	e.stat = info
 	if err != nil {
 		return err
 	}
@@ -204,6 +217,34 @@ func (e *environment) loadFile() error {
 	e.source = sum
 	freeMemory(len(data))
 	return nil
+}
+
+// unfinished tells if the file may still be being written: the first half of a YAML file is often a valid file with
+// fewer flags. A file that removes something must stay the same for a few polls. Any other change is used at once.
+func (e *environment) unfinished(file *flagfile.File, sum [sha256.Size]byte) bool {
+	current := e.Current()
+	if current == nil || !loses(current.Engine.File, file) {
+		return false
+	}
+	if sum != e.smaller {
+		e.smaller, e.seenSmaller = sum, 0
+	}
+	e.seenSmaller++
+	return e.seenSmaller < settlePolls
+}
+
+func loses(before, after *flagfile.File) bool {
+	for key := range before.Flags {
+		if after.Flags[key] == nil {
+			return true
+		}
+	}
+	for key := range before.Segments {
+		if after.Segments[key] == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // freeMemory gives the memory used to read a large document back to the system. Go would keep it for the next one, and
@@ -217,10 +258,12 @@ func freeMemory(size int) {
 // start loads the flags once, then keeps them up to date until ctx is done.
 func (e *environment) start(ctx context.Context, every time.Duration, wg *sync.WaitGroup) error {
 	if e.cfg.Upstream == nil {
-		if err := e.loadFile(); err != nil {
+		err := e.loadFile()
+		e.refused.Store(err != nil)
+		wg.Go(func() { e.watchFile(ctx, every) })
+		if err != nil {
 			return fmt.Errorf("environment %q: %w", e.cfg.Name, err)
 		}
-		wg.Go(func() { e.watchFile(ctx, every) })
 		return nil
 	}
 	if e.cfg.Upstream.Backup != "" {
@@ -240,13 +283,21 @@ func (e *environment) start(ctx context.Context, every time.Duration, wg *sync.W
 func (e *environment) watchFile(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	last := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := e.loadFile(); err != nil {
-				e.log.Error("flag file ignored, the previous flags stay in use", "error", err)
+			err := e.loadFile()
+			if err == nil {
+				last = ""
+				continue
+			}
+			e.refused.Store(true)
+			if err.Error() != last { // a missing file would be logged at each poll
+				last = err.Error()
+				e.log.Error("flag file ignored, the previous flags stay in use", "error", err, "served", e.Current() != nil)
 			}
 		}
 	}
@@ -255,6 +306,7 @@ func (e *environment) watchFile(ctx context.Context, every time.Duration) {
 func (e *environment) onRaw(raw []byte) {
 	changed, err := e.loadRaw(raw)
 	if err != nil {
+		e.refused.Store(true)
 		e.log.Error("upstream flags ignored, the previous flags stay in use", "error", err)
 		return
 	}

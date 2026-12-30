@@ -1,15 +1,19 @@
 package server_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,6 +64,7 @@ func (fake) Routes(mux *http.ServeMux, envs vendors.Environments) {
 			return
 		}
 		if s := e.Current(); s != nil {
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(s.Payload)
 		}
 	})
@@ -237,4 +242,123 @@ func TestRun(t *testing.T) {
 		{Name: "a", Vendor: "fake", File: filepath.Join(t.TempDir(), "missing")}}}, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.ErrorIs(t, s.Run(t.Context()), os.ErrNotExist)
+}
+
+// status is what the health page says of an environment.
+func status(t *testing.T, url, name string) (code int, ready, refused bool) {
+	t.Helper()
+	code, body := call(t, http.MethodGet, url+"/migration/health", "")
+	var h struct {
+		Environments []struct {
+			Name              string
+			Ready             bool
+			LastChangeRefused bool
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &h))
+	for _, e := range h.Environments {
+		if e.Name == name {
+			return code, e.Ready, e.LastChangeRefused
+		}
+	}
+	t.Fatalf("no environment %q", name)
+	return 0, false, false
+}
+
+func TestOneInvalidFile(t *testing.T) {
+	good, bad := filepath.Join(t.TempDir(), "good.json"), filepath.Join(t.TempDir(), "bad.json")
+	require.NoError(t, os.WriteFile(good, []byte(flag("one")), 0o600))
+	require.NoError(t, os.WriteFile(bad, []byte("{"), 0o600))
+	url, _ := start(t, "  - {name: bad, vendor: fake, serverKeys: [other], file: "+bad+"}\n"+
+		"  - {name: good, vendor: fake, serverKeys: [secret], file: "+good+"}")
+	assert.Equal(t, "one", value(t, url), "the other environment is served")
+	code, ready, refused := status(t, url, "bad")
+	assert.Equal(t, http.StatusServiceUnavailable, code)
+	assert.False(t, ready)
+	assert.True(t, refused)
+
+	require.NoError(t, flagfile.WriteAtomic(bad, []byte(flag("two"))))
+	eventually(t, "200 true false", func() string { return fmt.Sprint(status(t, url, "bad")) })
+
+	require.NoError(t, flagfile.WriteAtomic(good, []byte("{")))
+	eventually(t, "200 true true", func() string { return fmt.Sprint(status(t, url, "good")) })
+	require.NoError(t, flagfile.WriteAtomic(good, []byte(flag("one"))))
+	eventually(t, "200 true false", func() string { return fmt.Sprint(status(t, url, "good")) })
+}
+
+// TestUnfinishedFile writes a file slowly, like an editor or a copy on a slow disk.
+func TestUnfinishedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flags.yaml")
+	head := "formatVersion: 1\nsource: {vendor: fake}\nflags:\n"
+	one := func(name, value string) string {
+		return "  " + name + ": {variations: {x: " + value + "}, defaultRule: {variation: x}}\n"
+	}
+	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "one")+one("b", "one")), 0o600))
+	url, _ := start(t, "  - {name: p, vendor: fake, serverKeys: [secret], file: "+path+"}")
+	flags := func() string {
+		_, body := call(t, http.MethodGet, url+"/fake", "secret")
+		var f flagfile.File
+		require.NoError(t, json.Unmarshal([]byte(body), &f))
+		out := ""
+		for _, key := range []string{"a", "b"} {
+			if f.Flags[key] != nil {
+				out += fmt.Sprint(key, "=", f.Flags[key].Variations["x"], " ")
+			}
+		}
+		return out
+	}
+	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")), 0o600))
+	for range 3 {
+		assert.Equal(t, "a=one b=one ", flags(), "the file may not be complete")
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")+one("b", "two")), 0o600))
+	eventually(t, "a=two b=two ", flags)
+	require.NoError(t, os.WriteFile(path, []byte(head+one("a", "two")), 0o600))
+	eventually(t, "a=two ", flags) // it stays the same: the flag is really removed
+}
+
+func TestCompression(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flags.json")
+	long := strings.Repeat("long ", 30_000)
+	require.NoError(t, os.WriteFile(path, []byte(flag(long)), 0o600))
+	url, _ := start(t, "  - {name: p, vendor: fake, serverKeys: [secret], file: "+path+"}")
+	tests := []struct {
+		name, path, accept, want string
+	}{
+		{"accepted", "/fake", "br;q=1.0, gzip;q=0.8", "gzip"},
+		{"accepted, from the cache", "/fake", "gzip", "gzip"},
+		{"not asked", "/fake", "identity", ""},
+		{"refused", "/fake", "gzip;q=0", ""},
+		{"too small", "/migration/health", "gzip", ""},
+		{"an error", "/unknown", "gzip", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			read := func(accept string) (*http.Response, []byte) {
+				req, err := http.NewRequest(http.MethodGet, url+tt.path, http.NoBody)
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "secret")
+				req.Header.Set("Accept-Encoding", accept)
+				res, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				defer func() { _ = res.Body.Close() }()
+				body, err := io.ReadAll(res.Body)
+				require.NoError(t, err)
+				return res, body
+			}
+			res, body := read(tt.accept)
+			assert.Equal(t, tt.want, res.Header.Get("Content-Encoding"))
+			_, plain := read("identity")
+			if tt.want != "" {
+				assert.Less(t, len(body), len(plain)/20)
+				z, err := gzip.NewReader(bytes.NewReader(body))
+				require.NoError(t, err)
+				body, err = io.ReadAll(z)
+				require.NoError(t, err)
+				assert.Equal(t, "Accept-Encoding", res.Header.Get("Vary"))
+			}
+			assert.Equal(t, string(plain), string(body))
+		})
+	}
 }

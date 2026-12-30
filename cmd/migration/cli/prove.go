@@ -124,7 +124,11 @@ func readUsers(path string) ([]map[string]any, error) {
 func printReport(w io.Writer, r *prove.Report) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
 	p("Compared with %s", r.Reference)
-	p("  users      %d, %d with every flag identical (%s)", r.Users, r.UsersIdentical, percent(r.UsersIdentical, r.Users))
+	what := "every flag"
+	if r.NotCompared > 0 {
+		what = "every compared flag"
+	}
+	p("  users      %d, %d with %s identical (%s)", r.Users, r.UsersIdentical, what, percent(r.UsersIdentical, r.Users))
 	p("  answers    %d, %d identical (%s)", r.Answers, r.Identical, percent(r.Identical, r.Answers))
 	if r.NotCompared > 0 {
 		p("  skipped    %d answers could not be compared, they are not proven (see below)", r.NotCompared)
