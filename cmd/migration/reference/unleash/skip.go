@@ -243,9 +243,6 @@ func (d *document) checkProblem(s *strategy, u fields) problem {
 		if partial(s.Parameters["rollout"]) && (stickiness == "random" || !sticky) {
 			return problem{why: randomDraw}
 		}
-		if !hasGroup {
-			return problem{"without groupId, the Go SDK uses an empty one", true}
-		}
 		if lacksAppName(stickiness, u) {
 			return problem{noAppName, true}
 		}

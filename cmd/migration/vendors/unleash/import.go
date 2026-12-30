@@ -515,8 +515,8 @@ func (im *importer) convertFlexible(params *parameters) *flagfile.Condition {
 	}
 	var ok bool
 	if s.Salt, ok = params.get("groupId"); !ok {
-		im.warnf("a flexibleRollout strategy has no groupId: the Go SDK uses an empty one, this service and Yggdrasil " +
-			"the name of the flag")
+		im.warnf("a flexibleRollout strategy has no groupId: an empty one is used, as in the Go and Node.js SDKs; " +
+			"Yggdrasil uses the name of the flag")
 		s.Extra = map[string]any{extraFlagSalt: true}
 	}
 	im.setPercentage(s, params, "rollout")

@@ -47,7 +47,7 @@ const (
 	extraCaseInsensitive = "caseInsensitive"
 	extraOverrides       = "overrides"
 	extraEnabled         = "enabled"
-	// extraFlagSalt says that the strategy has no groupId: the name of the flag is used.
+	// extraFlagSalt says that the strategy has no groupId: its rollout uses an empty one, and its variants the name of the flag.
 	extraFlagSalt = "groupIdMissing"
 	// extraInvalid is a percentage that is not a number, and extraNoGroupID says that a legacy rollout has no groupId:
 	// the strategy matches nobody.
@@ -345,7 +345,7 @@ func compileRollout(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, 
 	if percentage <= 0 {
 		return never, nil
 	}
-	salt, attribute := saltOf(s, scope), s.Attribute
+	salt, attribute := s.Salt, s.Attribute
 	return func(e *engine.Eval) (bool, error) {
 		u := contextOf(e)
 		var id string

@@ -86,6 +86,8 @@ func TestImport(t *testing.T) {
 		{"rollout 100", flexible(`"rollout":100,"stickiness":"default","groupId":"g"`), user{"userId": "a"}, true, ""},
 		{"rollout on a missing field", flexible(`"rollout":"100","stickiness":"plan","groupId":"g"`), user{}, false, ""},
 		{"no group", flexible(`"rollout":"100","stickiness":"default"`), user{"userId": "a"}, true, "groupId"},
+		{"no group, hashed with an empty one", flexible(`"rollout":"33","stickiness":"default"`), user{"userId": "p-1"}, true,
+			"groupId"},
 		{"random", flexible(`"rollout":"100","stickiness":"random","groupId":"g"`), user{}, true, "cannot be compared"},
 	}
 	for _, tt := range tests {

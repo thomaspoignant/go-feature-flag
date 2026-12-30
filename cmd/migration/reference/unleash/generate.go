@@ -341,7 +341,7 @@ func (g *generator) strategy(flag string) object {
 	switch n := g.r.IntN(100); {
 	case n < 55:
 		params = object{"rollout": g.percentage(), "stickiness": stickiness, "groupId": groupID}
-		if chance(g.r, 1) {
+		if chance(g.r, 5) {
 			delete(params, "groupId")
 		}
 	case n < 65:

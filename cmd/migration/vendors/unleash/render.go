@@ -422,7 +422,7 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 	if s.Attribute == "" {
 		params["stickiness"] = stickinessDefault
 	}
-	if !missing {
+	if !missing || s.Salt != "" {
 		params["groupId"] = s.Salt
 	}
 	return strategyFlex, nil

@@ -16,8 +16,9 @@
 //   - REGEX, SEMVER_GTE, SEMVER_LTE and IN_CIDR are unknown to the Go SDK 5.1.0, which skips the strategy;
 //   - a dependency on some variants of a parent also checks the variants set on the flag itself; Go only checks the
 //     ones of the strategies;
-//   - a flexibleRollout strategy without groupId uses the name of the flag (Go: nothing), one without stickiness
-//     uses "default" (Go panics), and strategy variants without groupId work (Go: the flag is off);
+//   - a flexibleRollout strategy without stickiness uses "default" (Go panics), and strategy variants without groupId
+//     work (Go: the flag is off);
+//   - strategy variants without stickiness use the one of the strategy (Go: "default");
 //   - spaces around the names in the list of hosts are ignored.
 //
 // Differences that remain with SDKs other than Go, on documents that the Unleash interface does not produce:
@@ -34,6 +35,13 @@
 //     such a user can already be in another bucket there than in every other SDK;
 //   - a dependency on some variants, when the parent is on without any variant, is met in Go and Yggdrasil, not in
 //     Node.js;
+//   - a flexibleRollout strategy without groupId uses an empty one, as in Go and Node.js; Yggdrasil uses the name of
+//     the flag;
+//   - Node.js reads some values in its own way: spaces around the values of a constraint are removed, but not the ones
+//     of a list of users or addresses; IN [""] matches nobody; an empty text is the number 0; "0x0c", a date without a
+//     time and a version with a "v" are valid; an inverted constraint whose own value is invalid is true. So
+//     NOT (NUM_LT 12) is false for a user whose value is an empty text in Node.js and Go, and true here and in
+//     Yggdrasil;
 //   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js;
 //   - percentages that are not integers are accepted, as in Go and Node.js; Yggdrasil turns the strategy off.
 //

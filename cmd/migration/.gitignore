@@ -1,0 +1,4 @@
+# Compiled by "go build" and "go test -c"
+*.test
+*.wasm
+/migration
