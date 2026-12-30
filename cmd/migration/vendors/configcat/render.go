@@ -92,8 +92,12 @@ func renderFlag(file *flagfile.File, f *flagfile.Flag, segments []string) (*nati
 	if out.Value, out.VariationID, err = renderValue(f, *f.DefaultRule.Variation); err != nil {
 		return nil, err
 	}
-	if out.PercentageAttribute, err = percentageAttribute(f); err != nil {
+	attribute, err := percentageAttribute(f)
+	if err != nil {
 		return nil, err
+	}
+	if attribute != "" || flagged(f.Extra, extraEmptyAttribute) {
+		out.PercentageAttribute = &attribute
 	}
 	for i := range f.Targeting {
 		if err := renderRule(out, f, i, segments, file); err != nil {
@@ -153,6 +157,10 @@ func renderRule(out *nativeSetting, f *flagfile.Flag, i int, segments []string, 
 	case r.Variation != nil:
 		n.Served = &nativeServed{}
 		n.Served.Value, n.Served.VariationID, err = renderValue(f, *r.Variation)
+		original := []byte(text(r.Extra, extraPercentages))
+		if len(original) > 0 && json.Unmarshal(original, &n.Percentages) != nil {
+			n.Percentages = nil
+		}
 	default:
 		return errors.New("a rule needs a variation or a split")
 	}
@@ -193,6 +201,8 @@ func renderValue(f *flagfile.Flag, name string) (*nativeValue, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("variation %q: %w", name, err)
 	}
+	texts, _ := f.Extra[extraValues].(map[string]any)
+	v = withOthers(v, text(texts, name))
 	ids, _ := f.Extra[extraVariationIDs].(map[string]any)
 	return v, text(ids, name), nil
 }
@@ -229,7 +239,7 @@ func renderCondition(c *flagfile.Condition, segments []string, file *flagfile.Fi
 			return nil, fmt.Errorf("segment %q does not exist", key)
 		}
 		if c.Op == opNotInSegment {
-			n.Comparator = 1
+			n.Comparator = not(c)
 		}
 		return &nativeCondition{Segment: n}, nil
 	case opFlagEquals, opFlagDiffers:
@@ -238,20 +248,41 @@ func renderCondition(c *flagfile.Condition, segments []string, file *flagfile.Fi
 		}
 		n := &nativeFlagCondition{Flag: c.Attribute, Value: &nativeValue{}}
 		if c.Op == opFlagDiffers {
-			n.Comparator = 1
+			n.Comparator = not(c)
 		}
 		if flagged(c.Extra, extraNoValue) {
 			return &nativeCondition{Flag: n}, nil
 		}
-		value, err := one[any](c)
+		value, err := exactValue(c)
 		if err != nil {
 			return nil, err
 		}
 		n.Value, err = typed{value, kindOf(value, text(c.Extra, extraType), flagType(file.Flags[c.Attribute]))}.native()
+		n.Value = withOthers(n.Value, text(c.Extra, extraValue))
 		return &nativeCondition{Flag: n}, err
 	}
 	n, err := renderUserCondition(c)
 	return &nativeCondition{User: n}, err
+}
+
+// withOthers gives the original value, that has several types, if the one read by the Go SDK was not edited.
+func withOthers(v *nativeValue, original string) *nativeValue {
+	var n nativeValue
+	if original == "" || json.Unmarshal([]byte(original), &n) != nil {
+		return v
+	}
+	was, ok1 := n.get()
+	if now, ok2 := v.get(); !ok1 || !ok2 || was != now {
+		return v
+	}
+	return &n
+}
+
+func not(c *flagfile.Condition) uint8 {
+	if n, ok := flagfile.Rounded(c.Extra[extraComparator]).(float64); ok && n > 1 && n < 256 {
+		return uint8(n)
+	}
+	return 1
 }
 
 func renderUserCondition(c *flagfile.Condition) (*nativeUserCondition, error) {
@@ -273,8 +304,11 @@ func renderUserCondition(c *flagfile.Condition) (*nativeUserCondition, error) {
 		n.Text = &v
 		return n, err
 	case operandNumber:
-		v, err := one[float64](c)
-		n.Number = &v
+		v, err := exactValue(c)
+		if err != nil {
+			return nil, err
+		}
+		n.Number, err = newDecimal(v)
 		return n, err
 	}
 	list, err := stringValues(c.Values)

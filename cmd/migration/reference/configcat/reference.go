@@ -143,7 +143,7 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 			out.Reason += " PERCENTAGE"
 		}
 	}
-	if _, ok := a.Value.(float64); ok {
+	if _, ok := flagfile.Rounded(a.Value).(float64); ok {
 		types, _ := def.Extra["valueTypes"].(map[string]any)
 		kind, ok := types[a.Variation]
 		if !ok {

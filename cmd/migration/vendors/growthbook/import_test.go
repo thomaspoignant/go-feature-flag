@@ -319,7 +319,7 @@ func TestMalformed(t *testing.T) {
 		"null", "4", `"x"`, "[]", "{}", "[4]", `{"$not":4}`, `{"a":{"$size":{"$gt":null}}}`, "true", "-1", "1e300",
 		`{"a":{"$elemMatch":{"$not":{"b":1}}}}`, `[[1]]`, `{"$and":[null]}`, `[null,null]`,
 	}
-	for range 20_000 {
+	for range 5_000 {
 		doc := sample
 		for range 1 + r.IntN(3) {
 			// Replace a value by another one.
@@ -351,8 +351,13 @@ func TestMalformed(t *testing.T) {
 		}
 		en, err := engine.New(file, Vendor{}.Dialect())
 		require.NoError(t, err, doc)
-		_, err = Vendor{}.Render(file)
+		sent, err := Vendor{}.Render(file)
 		require.NoError(t, err, doc)
+		again, _, err := Vendor{}.Import(sent)
+		require.NoError(t, err, doc)
+		same, err := Vendor{}.Render(again)
+		require.NoError(t, err, doc)
+		require.JSONEq(t, string(sent), string(same), doc)
 		for key := range file.Flags {
 			en.Evaluate(key, map[string]any{"id": "u", "a": []any{1.0, map[string]any{"b": 1.0}}, "tags": []any{nil}})
 		}

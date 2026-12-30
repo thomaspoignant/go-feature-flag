@@ -232,7 +232,7 @@ func (d *dialect) compilePrerequisite(c *flagfile.Condition, scope engine.Scope)
 			return broken
 		}
 		// It is another condition: its failure is only "not met".
-		return resultOf(met(&state{eval: s.eval}, map[string]any{"value": a.Value}) == yes)
+		return resultOf(met(&state{eval: s.eval}, map[string]any{"value": plain(a.Value)}) == yes)
 	}, nil
 }
 

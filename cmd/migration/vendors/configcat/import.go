@@ -1,6 +1,7 @@
 package configcat
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -19,6 +20,13 @@ const (
 	extraNoValue      = "noValue"      // condition: there is nothing to compare to, evaluating it is an error
 	extraVariationIDs = "variationIds" // flag: identifier of each variation
 	extraValueTypes   = "valueTypes"   // flag: type of the numbers that have not the type of the setting
+	// The fields below only matter for the SDKs that do not read a document like the Go SDK.
+	extraEmptyAttribute = "emptyPercentageAttribute" // flag: the attribute of the percentages is an empty text
+	extraValues         = "originalValues"           // flag: JSON text of the variations that have several values
+	extraValue          = "originalValue"            // condition: the same, for the value to compare to
+	extraExact          = "exact"                    // condition: all the digits of the number
+	extraComparator     = "comparator"               // condition: a comparator that Go reads as "not"
+	extraPercentages    = "originalPercentages"      // rule: JSON text of the percentages next to a value
 )
 
 // kindPercentage marks the percentage options of the flag itself, used when no rule matched.
@@ -26,9 +34,6 @@ const kindPercentage = "percentageOptions"
 
 // invalidVariation is a name that no variation has: serving it is an error, like serving an invalid value in ConfigCat.
 const invalidVariation = "invalid:value"
-
-// maxWhole is the largest whole number that a flag file keeps exactly.
-const maxWhole = 1 << 53
 
 // Import implements vendors.Vendor.
 func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
@@ -106,7 +111,7 @@ type flagImporter struct {
 
 type served struct {
 	typed
-	id string
+	id, original string
 }
 
 func (im *importer) flag(key string, n *nativeSetting) error {
@@ -122,15 +127,21 @@ func (im *importer) flag(key string, n *nativeSetting) error {
 		return err
 	}
 	fi.flag.DefaultRule = &flagfile.Rule{Variation: &base}
+	attribute := ""
+	if n.PercentageAttribute != nil {
+		if attribute = *n.PercentageAttribute; attribute == "" {
+			fi.flag.Extra[extraEmptyAttribute] = true
+		}
+	}
 	for i, r := range n.Rules {
-		rule, err := fi.rule(r, n.PercentageAttribute)
+		rule, err := fi.rule(r, attribute)
 		if err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
 		fi.flag.Targeting = append(fi.flag.Targeting, rule)
 	}
 	if len(n.Percentages) > 0 {
-		split, err := fi.split(n.Percentages, n.PercentageAttribute)
+		split, err := fi.split(n.Percentages, attribute)
 		if err != nil {
 			return err
 		}
@@ -160,11 +171,14 @@ func (fi *flagImporter) variation(v *nativeValue, id string) (string, error) {
 		fi.warn("a served value is empty: ConfigCat returns an error, and so do we")
 		return invalidVariation, nil
 	}
-	fi.checkWhole(value)
+	key := served{typed: value, id: id}
 	if v.fields() > 1 {
-		fi.warn("a served value has several types: only the one read by the Go SDK is kept")
+		if raw, err := json.Marshal(v); err == nil {
+			key.original = string(raw)
+		}
+		fi.warn("a served value has several types: we serve the one read by the Go SDK, other SDKs may " +
+			"return an error")
 	}
-	key := served{value, id}
 	if name, ok := fi.names[key]; ok {
 		return name, nil
 	}
@@ -188,16 +202,18 @@ func (fi *flagImporter) variation(v *nativeValue, id string) (string, error) {
 	if id != "" {
 		fi.ids[name] = id
 	}
+	if key.original != "" {
+		texts, _ := fi.flag.Extra[extraValues].(map[string]any)
+		if texts == nil {
+			texts = map[string]any{}
+			fi.flag.Extra[extraValues] = texts
+		}
+		texts[name] = key.original
+	}
 	if value.kind != kindOf(value.value, "", setting) {
 		fi.types[name] = value.kind
 	}
 	return name, nil
-}
-
-func (fi *flagImporter) checkWhole(v typed) {
-	if f, ok := v.value.(float64); ok && v.kind == typeInt && (f >= maxWhole || f <= -maxWhole) {
-		fi.warn("a whole number is too large to be kept exactly")
-	}
 }
 
 // readableName is the value itself when it can be a name.
@@ -205,6 +221,8 @@ func readableName(v any) string {
 	switch t := v.(type) {
 	case bool:
 		return strconv.FormatBool(t)
+	case json.Number:
+		return t.String()
 	case float64:
 		format := byte('f')
 		if math.Abs(t) >= 1e21 {
@@ -240,8 +258,13 @@ func (fi *flagImporter) rule(n *nativeRule, attribute string) (flagfile.Rule, er
 		r.If.All = append(r.If.All, leaf)
 	}
 	if n.Served != nil {
-		if len(n.Percentages) > 0 {
-			fi.warn("a rule has both a value and percentages: only the value is kept, like in the Go SDK")
+		if n.Percentages != nil {
+			fi.warn("a rule has both a value and percentages: we serve the value, like the Go SDK, other SDKs return an error")
+			raw, err := json.Marshal(n.Percentages)
+			if err != nil {
+				return r, err
+			}
+			r.Extra = map[string]any{extraPercentages: string(raw)}
 		}
 		name, err := fi.variation(n.Served.Value, n.Served.VariationID)
 		r.Variation = &name
@@ -302,7 +325,9 @@ func (fi *flagImporter) condition(n *nativeCondition) (flagfile.Condition, error
 		if n.Segment.Comparator != 0 {
 			op = opNotInSegment
 		}
-		return flagfile.Condition{Op: op, Values: []any{segmentKey(n.Segment.Index)}}, nil
+		c := flagfile.Condition{Op: op, Values: []any{segmentKey(n.Segment.Index)}}
+		fi.keepComparator(&c, n.Segment.Comparator)
+		return c, nil
 	case n.Flag != nil:
 		return fi.flagCondition(n.Flag)
 	}
@@ -310,11 +335,24 @@ func (fi *flagImporter) condition(n *nativeCondition) (flagfile.Condition, error
 	return flagfile.Condition{Op: opInvalid}, nil
 }
 
+func (fi *flagImporter) keepComparator(c *flagfile.Condition, number uint8) {
+	if number < 2 {
+		return
+	}
+	fi.warn(fmt.Sprintf("comparator %d is unknown: we read it as \"not\", like the Go SDK, other SDKs return an error",
+		number))
+	if c.Extra == nil {
+		c.Extra = map[string]any{}
+	}
+	c.Extra[extraComparator] = float64(number)
+}
+
 func (fi *flagImporter) flagCondition(n *nativeFlagCondition) (flagfile.Condition, error) {
 	c := flagfile.Condition{Op: opFlagEquals, Attribute: n.Flag, Extra: map[string]any{}}
 	if n.Comparator != 0 {
 		c.Op = opFlagDiffers
 	}
+	fi.keepComparator(&c, n.Comparator)
 	if n.Value == nil {
 		return c, errNull
 	}
@@ -325,8 +363,14 @@ func (fi *flagImporter) flagCondition(n *nativeFlagCondition) (flagfile.Conditio
 		c.Extra[extraNoValue] = true
 		return c, nil
 	}
-	fi.checkWhole(value)
-	c.Values = []any{value.value}
+	setNumber(&c, value.value)
+	if n.Value.fields() > 1 {
+		raw, err := json.Marshal(n.Value)
+		if err != nil {
+			return c, err
+		}
+		c.Extra[extraValue] = string(raw)
+	}
 	parent := ""
 	if p := fi.native.Settings[n.Flag]; p != nil {
 		parent = settingType(p.Type)
@@ -351,7 +395,7 @@ func userCondition(n *nativeUserCondition, warn func(string)) flagfile.Condition
 	case op.operand == operandText && n.Text != nil:
 		c.Values = []any{*n.Text}
 	case op.operand == operandNumber && n.Number != nil:
-		c.Values = []any{*n.Number}
+		setNumber(&c, n.Number.exact)
 	case op.operand == operandList && n.List != nil:
 		c.Values = make([]any, len(*n.List))
 		for i, s := range *n.List {
@@ -362,6 +406,31 @@ func userCondition(n *nativeUserCondition, warn func(string)) flagfile.Condition
 		c.Extra = map[string]any{extraNoValue: true}
 	}
 	return c
+}
+
+// setNumber sets a value to compare to. The conditions of a flag file only have float64 numbers.
+func setNumber(c *flagfile.Condition, v any) {
+	c.Values = []any{flagfile.Rounded(v)}
+	if n, ok := v.(json.Number); ok {
+		if c.Extra == nil {
+			c.Extra = map[string]any{}
+		}
+		c.Extra[extraExact] = n.String()
+	}
+}
+
+// exactValue gives the value to compare to, with all its digits if it was not edited.
+func exactValue(c *flagfile.Condition) (any, error) {
+	v, err := one[any](c)
+	if err != nil {
+		return nil, err
+	}
+	if digits := text(c.Extra, extraExact); digits != "" {
+		if exact, err := flagfile.DecodeValue([]byte(digits)); err == nil && flagfile.Rounded(exact) == flagfile.Rounded(v) {
+			return exact, nil
+		}
+	}
+	return v, nil
 }
 
 func text(m map[string]any, key string) string {

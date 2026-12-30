@@ -1,9 +1,11 @@
 package growthbook
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // nativePayload is the answer of /api/features. Its fields accept and refuse the same documents as the Go SDK.
@@ -16,39 +18,69 @@ type nativePayload struct {
 }
 
 type nativeFeature struct {
-	Default  any             `json:"defaultValue"`
+	Default  json.RawMessage `json:"defaultValue"`
 	Rules    []nativeRule    `json:"rules,omitempty"`
 	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
 type nativeRule struct {
-	ID         string          `json:"id,omitempty"`
-	Parents    []nativeParent  `json:"parentConditions,omitempty"`
-	Filters    []nativeFilter  `json:"filters,omitempty"`
-	Condition  json.RawMessage `json:"condition,omitempty"`
-	Force      json.RawMessage `json:"force,omitempty"`
-	Variations []any           `json:"variations,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	Parents    []nativeParent    `json:"parentConditions,omitempty"`
+	Filters    []nativeFilter    `json:"filters,omitempty"`
+	Condition  json.RawMessage   `json:"condition,omitempty"`
+	Force      json.RawMessage   `json:"force,omitempty"`
+	Variations []json.RawMessage `json:"variations,omitempty"`
 	// Contextual replaces Variations in a contextual bandit, so that older SDKs skip the rule.
-	Contextual []any            `json:"contextualVariations,omitempty"`
-	Bandit     string           `json:"contextualBanditRef,omitempty"`
-	Coverage   *float64         `json:"coverage,omitempty"`
-	Weights    []float64        `json:"weights,omitempty"`
-	Range      *[2]float64      `json:"range,omitempty"`
-	Ranges     [][2]float64     `json:"ranges,omitempty"`
-	Namespace  *nativeNamespace `json:"namespace,omitempty"`
-	Meta       []nativeMeta     `json:"meta,omitempty"`
-	Attribute  string           `json:"hashAttribute,omitempty"`
-	Version    int              `json:"hashVersion,omitempty"`
-	Seed       string           `json:"seed,omitempty"`
-	Key        string           `json:"key,omitempty"`
-	Name       string           `json:"name,omitempty"`
-	Phase      string           `json:"phase,omitempty"`
-	Tracks     json.RawMessage  `json:"tracks,omitempty"`
+	Contextual []json.RawMessage `json:"contextualVariations,omitempty"`
+	Bandit     string            `json:"contextualBanditRef,omitempty"`
+	Coverage   *float64          `json:"coverage,omitempty"`
+	Weights    []float64         `json:"weights,omitempty"`
+	Range      *[2]float64       `json:"range,omitempty"`
+	Ranges     [][2]float64      `json:"ranges,omitempty"`
+	Namespace  *nativeNamespace  `json:"namespace,omitempty"`
+	Meta       []nativeMeta      `json:"meta,omitempty"`
+	Attribute  string            `json:"hashAttribute,omitempty"`
+	Version    int               `json:"hashVersion,omitempty"`
+	Seed       string            `json:"seed,omitempty"`
+	Key        string            `json:"key,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	Phase      string            `json:"phase,omitempty"`
+	Tracks     json.RawMessage   `json:"tracks,omitempty"`
 
 	Fallback         string `json:"fallbackAttribute,omitempty"`
 	NoSticky         bool   `json:"disableStickyBucketing,omitempty"`
 	BucketVersion    int    `json:"bucketVersion,omitempty"`
 	MinBucketVersion int    `json:"minBucketVersion,omitempty"`
+
+	// text is the rule as it was read, or as it must be written.
+	text json.RawMessage
+	// original comes from the field with the same name in Rule.Extra.
+	original any
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *nativeRule) UnmarshalJSON(data []byte) error {
+	type plain nativeRule
+	if err := json.Unmarshal(data, (*plain)(n)); err != nil {
+		return err
+	}
+	n.text = bytes.Clone(data)
+	// The values are read later, but the SDK refuses the document now.
+	for _, v := range slices.Concat(n.Variations, n.Contextual) {
+		if _, err := parse(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler.
+func (n nativeRule) MarshalJSON() ([]byte, error) {
+	if n.text != nil {
+		return n.text, nil
+	}
+	type plain nativeRule
+	return json.Marshal(plain(n))
 }
 
 type nativeParent struct {
@@ -59,7 +91,7 @@ type nativeParent struct {
 
 type nativeFilter struct {
 	Attribute string       `json:"attribute,omitempty"`
-	Seed      string       `json:"seed"`
+	Seed      *string      `json:"seed,omitempty"`
 	Version   int          `json:"hashVersion"`
 	Ranges    [][2]float64 `json:"ranges"`
 }
@@ -119,6 +151,14 @@ func parseNative(raw []byte) (*nativePayload, error) {
 	}
 	if p.Features == nil {
 		return nil, errors.New("there is no \"features\"")
+	}
+	for key, f := range p.Features {
+		if f == nil || len(f.Default) == 0 {
+			continue
+		}
+		if _, err := parse(f.Default); err != nil {
+			return nil, fmt.Errorf("feature %q: %w", key, err)
+		}
 	}
 	return &p, nil
 }

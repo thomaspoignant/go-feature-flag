@@ -1,15 +1,26 @@
 // Package configcat lets ConfigCat SDKs talk to this service. The format of the document and the bucketing follow the
 // public documentation and the open source SDKs; nothing here depends on ConfigCat packages.
 //
-// When the SDKs disagree, the Go SDK is followed. The JS SDK is different on these points, whatever server it uses:
+// What the Go SDK does not read, but another one does, is kept in the flag file and sent back: every SDK gets the same
+// answers as with ConfigCat. This service itself answers like the Go SDK. The JS SDK is different on these points,
+// whatever server it uses:
 //   - a custom attribute that is an empty text is missing for the conditions, the Go SDK compares it;
 //   - a boolean custom attribute is compared as "true" or "false", the Go SDK ignores the condition;
 //   - percentages that do not add up to 100, a rule that serves nothing and a value of the wrong type are errors, the
 //     Go SDK goes on with the next rule or serves the value;
 //   - with a cycle of prerequisites, the rules before the one in the cycle still work;
-//   - numbers of more than 15 digits are not written the same way when they are compared as text or used for bucketing;
-//   - "0x10" and "1_0" are not numbers the same way; versions are limited to 2^53 and can start with "v";
-//   - with an empty email or country, the percentage options use the empty text, the Go SDK ignores them.
+//   - an attribute that is an object, or a list with something else than texts, is compared as its JSON text, the Go
+//     SDK ignores the condition;
+//   - a list given as a JSON text is refused when it contains null, the Go SDK reads an empty text;
+//   - a "not in segment" condition, when a condition of the segment meets an invalid version: only
+//     one of the SDKs matches;
+//   - numbers of more than 15 digits, or below 0.0001, are not written the same way when they are compared as text or
+//     used for bucketing;
+//   - "0x10", "1_0", "inf", "nan" and "1e400" are not numbers the same way;
+//   - versions are limited to 2^53 and to 256 characters, and can start with "v";
+//   - with an empty email or country, the percentage options use the empty text, the Go SDK ignores them. With an empty
+//     name of attribute, they are ignored, the Go SDK uses the identifier;
+//   - a comparator that does not exist and a whole number above 2^53 are errors, the latter for the whole document.
 package configcat
 
 import (

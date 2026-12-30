@@ -1,6 +1,7 @@
 package growthbook
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,17 +13,28 @@ import (
 
 // conditionReader reads the conditions of GrowthBook, a language close to the queries of MongoDB. The order of the
 // result is the one of the evaluation by the Go SDK.
-type conditionReader struct{ warn func(string) }
+type conditionReader struct {
+	warn func(string)
+	// odd is set, if not nil, when a part is not a valid condition: the order of the keys may then matter.
+	odd *bool
+}
+
+func (r conditionReader) strange(message string) {
+	if r.odd != nil {
+		*r.odd = true
+	}
+	r.warn(message)
+}
 
 var errMalformed = errors.New("malformed condition")
 
 func (r conditionReader) broken() flagfile.Condition {
-	r.warn("a part of a condition is malformed: the condition fails for the users that reach it")
+	r.strange("a part of a condition is malformed: the condition fails for the users that reach it")
 	return flagfile.Condition{Op: opInvalid}
 }
 
 func (r conditionReader) never(what string) flagfile.Condition {
-	r.warn(what + " is invalid: it never matches")
+	r.strange(what + " is invalid: it never matches")
 	return flagfile.Condition{Op: opNever}
 }
 
@@ -31,10 +43,11 @@ var logic = []string{"$and", "$or", "$nor", "$not"} //nolint:gochecknoglobals
 
 // base reads a condition on several attributes.
 func (r conditionReader) base(v any) flagfile.Condition {
-	object, ok := v.(map[string]any)
+	o, ok := v.(*orderedObject)
 	if !ok {
 		return r.broken()
 	}
+	object := o.values
 	keys := slices.DeleteFunc(slices.Clone(logic), func(k string) bool { _, ok := object[k]; return !ok })
 	for _, k := range slices.Sorted(maps.Keys(object)) {
 		if !slices.Contains(logic, k) {
@@ -81,7 +94,7 @@ func (r conditionReader) entry(key string, arg any) (flagfile.Condition, error) 
 		}
 		return some, nil
 	case "$not":
-		if _, ok := arg.(map[string]any); !ok {
+		if _, ok := arg.(*orderedObject); !ok {
 			return flagfile.Condition{}, errMalformed
 		}
 		c := r.base(arg)
@@ -95,7 +108,10 @@ func (r conditionReader) entry(key string, arg any) (flagfile.Condition, error) 
 }
 
 func (r conditionReader) savedGroup(arg any) flagfile.Condition {
-	reference, _ := arg.(map[string]any)
+	var reference map[string]any
+	if o, ok := arg.(*orderedObject); ok {
+		reference = o.values
+	}
 	id, ok := reference["id"].(string)
 	if !ok {
 		return r.never(`"$savedGroup"`)
@@ -114,7 +130,21 @@ func (r conditionReader) savedGroup(arg any) flagfile.Condition {
 func setAttribute(c *flagfile.Condition, attribute string) {
 	c.Attribute = attribute
 	if attribute == "" {
-		c.Extra = map[string]any{extraEmptyAttribute: true}
+		addExtra(c, extraEmptyAttribute, true)
+	}
+}
+
+func addExtra(c *flagfile.Condition, name string, value any) {
+	if c.Extra == nil {
+		c.Extra = map[string]any{}
+	}
+	c.Extra[name] = value
+}
+
+// keepValue keeps the text of the value of a condition when the flag file loses a detail of it.
+func keepValue(c *flagfile.Condition, v any) {
+	if text := orderedText(v); text != orderedText(plain(unordered(v))) {
+		addExtra(c, extraOriginal, text)
 	}
 }
 
@@ -130,11 +160,12 @@ func isOperators(object map[string]any) bool {
 
 // value reads a condition on the value of an attribute, or on an element when attribute is nil.
 func (r conditionReader) value(v any, attribute *string, ignoreCase bool) (flagfile.Condition, error) {
-	object, ok := v.(map[string]any)
-	if ok && isOperators(object) {
-		return r.operators(object, attribute)
+	object, ok := v.(*orderedObject)
+	if ok && isOperators(object.values) {
+		return r.operators(object.values, attribute)
 	}
-	out := flagfile.Condition{Op: opIs, Values: []any{v}}
+	out := flagfile.Condition{Op: opIs, Values: []any{plain(unordered(v))}}
+	keepValue(&out, v)
 	if _, ok := v.(string); ok && ignoreCase {
 		out.Op = opIsIgnoreCase
 	}
@@ -162,23 +193,27 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 	if attribute != nil {
 		setAttribute(&out, *attribute)
 	}
-	text, isText := arg.(string)
+	plainArg := plain(unordered(arg))
+	text, isText := plainArg.(string)
 	list, isList := arg.([]any)
 	switch op {
 	case "$eq", "$ne":
-		if t := typeName(arg); t == "array" || t == "object" {
+		if t := typeName(plainArg); t == "array" || t == "object" {
 			r.warn(fmt.Sprintf("%q compares with a list or an object: they are never equal", op))
 		}
-		out.Values = []any{arg}
+		out.Values = []any{plainArg}
+		keepValue(&out, arg)
 	case "$lt", "$lte", "$gt", "$gte", "$veq", "$vne", "$vgt", "$vgte", "$vlt", "$vlte":
-		out.Values = []any{arg}
+		out.Values = []any{plainArg}
+		keepValue(&out, arg)
 	case "$in", "$nin", "$ini", "$nini":
 		if !isList {
 			return r.never(fmt.Sprintf("the list of %q", op)), nil
 		}
-		out.Values = list
+		out.Values, _ = plainArg.([]any)
+		keepValue(&out, arg)
 	case "$exists":
-		exists := arg != nil && arg != false && arg != 0.0 && arg != ""
+		exists := plainArg != nil && plainArg != false && plainArg != 0.0 && plainArg != ""
 		out.Values = []any{exists}
 	case "$type":
 		if !isText {
@@ -207,15 +242,15 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 			out.All = []flagfile.Condition{{}}
 		}
 	case "$elemMatch":
-		object, ok := arg.(map[string]any)
+		object, ok := arg.(*orderedObject)
 		if !ok {
 			return out, errMalformed
 		}
-		if !onElement(object) {
+		if !onElement(object.values) {
 			out.All = conjuncts(r.base(object))
 			return out, nil
 		}
-		c, err := r.operators(object, nil)
+		c, err := r.operators(object.values, nil)
 		if err != nil {
 			return out, err
 		}
@@ -241,8 +276,9 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 	case "$and", "$or", "$nor", "$savedGroup":
 		return r.never(fmt.Sprintf("%q on a value", op)), nil
 	default:
-		r.warn(fmt.Sprintf("the operator %q is unknown: the conditions that depend on it do not match", op))
-		out.Op, out.Values = op, []any{arg}
+		r.strange(fmt.Sprintf("the operator %q is unknown: the conditions that depend on it do not match", op))
+		out.Op, out.Values = op, []any{plainArg}
+		keepValue(&out, arg)
 	}
 	return out, nil
 }
@@ -262,12 +298,13 @@ func onElement(object map[string]any) bool {
 
 // writer writes the conditions of a file back.
 type writer struct {
+	file *flagfile.File
 	// broken are the segments with an invalid part.
 	broken map[string]bool
 }
 
 func newWriter(file *flagfile.File) writer {
-	w := writer{broken: map[string]bool{}}
+	w := writer{file: file, broken: map[string]bool{}}
 	// A segment can use another one: go on until nothing changes.
 	for changed := true; changed; {
 		changed = false
@@ -433,7 +470,7 @@ func (w writer) renderValue(c flagfile.Condition) (any, error) {
 	case len(c.Any) > 0:
 		return nil, errors.New(`"any" cannot be used on an element`)
 	}
-	out := map[string]any{}
+	out, never := map[string]any{}, false
 	for _, child := range c.All {
 		v, err := w.renderValue(child)
 		if err != nil {
@@ -442,13 +479,22 @@ func (w writer) renderValue(c flagfile.Condition) (any, error) {
 		if len(c.All) == 1 {
 			return v, nil
 		}
-		if child.Op == opNever && len(out) > 0 {
+		switch {
+		case child.Op == opNever && never:
+			continue
+		case child.Op == opNever:
 			// Its own key, not to hide a real list.
+			never = true
 			for _, op := range []string{"$in", "$nin", "$ini", "$nini"} {
-				if _, used := out[op]; !used {
+				if !slices.ContainsFunc(c.All, func(o flagfile.Condition) bool { return "$"+o.Op == op }) {
 					v = map[string]any{op: nil}
 					break
 				}
+			}
+		case child.Op == opAll && !slices.ContainsFunc(child.All, comparesText):
+			// Both operators do the same thing.
+			if _, used := out["$all"]; used {
+				v = map[string]any{"$alli": v.(map[string]any)["$all"]} //nolint:forcetypeassert,errcheck // see renderAll
 			}
 		}
 		if !separate(out, v) {
@@ -475,13 +521,13 @@ func (w writer) renderOperator(c flagfile.Condition) (any, error) {
 		if c.Op == opIsIgnoreCase {
 			return nil, fmt.Errorf("operator %q can only be used directly inside %q", c.Op, opAll)
 		}
-		return v, nil
+		return restore(v, c.Extra[extraOriginal], false), nil
 	case "in", "nin", "ini", "nini":
 		values := c.Values
 		if values == nil {
 			values = []any{}
 		}
-		return map[string]any{name: values}, nil
+		return map[string]any{name: restore(values, c.Extra[extraOriginal], false)}, nil
 	case opSize:
 		v, err := w.renderValue(flagfile.Condition{All: c.All})
 		return map[string]any{name: v}, err
@@ -494,7 +540,7 @@ func (w writer) renderOperator(c flagfile.Condition) (any, error) {
 	if strings.HasPrefix(c.Op, "$") {
 		name = c.Op
 	}
-	return map[string]any{name: v}, err
+	return map[string]any{name: restore(v, c.Extra[extraOriginal], false)}, err
 }
 
 func (w writer) renderElemMatch(c flagfile.Condition) (any, error) {
@@ -506,8 +552,9 @@ func (w writer) renderElemMatch(c flagfile.Condition) (any, error) {
 		object, ok := v.(map[string]any)
 		if !ok {
 			object = map[string]any{"$eq": v}
-			if _, isList := v.([]any); isList {
-				return nil, errors.New("an element cannot be compared with a list")
+			text, _ := v.(json.RawMessage)
+			if _, list := v.([]any); list || isList(text) || isObject(text) {
+				return nil, errors.New("an element cannot be compared with a list or an object")
 			}
 		} else if !onElement(object) {
 			return nil, errors.New("an element cannot be compared with an object")
@@ -535,6 +582,14 @@ func testsElement(c flagfile.Condition) bool {
 		return false
 	}
 	return attributePath(&c) == nil
+}
+
+func comparesText(c flagfile.Condition) bool {
+	if c.Op != opIs && c.Op != opIsIgnoreCase || len(c.Values) != 1 {
+		return false
+	}
+	_, isText := c.Values[0].(string)
+	return isText
 }
 
 func (w writer) renderAll(c flagfile.Condition) (any, error) {

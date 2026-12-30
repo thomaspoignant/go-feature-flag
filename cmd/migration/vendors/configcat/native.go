@@ -26,7 +26,7 @@ type nativePreferences struct {
 
 type nativeSetting struct {
 	Type                int8            `json:"t"`
-	PercentageAttribute string          `json:"a,omitempty"`
+	PercentageAttribute *string         `json:"a,omitempty"`
 	Rules               []*nativeRule   `json:"r,omitempty"`
 	Percentages         []*nativeOption `json:"p,omitempty"`
 	Value               *nativeValue    `json:"v"`
@@ -36,7 +36,7 @@ type nativeSetting struct {
 type nativeRule struct {
 	Conditions  []*nativeCondition `json:"c,omitempty"`
 	Served      *nativeServed      `json:"s,omitempty"`
-	Percentages []*nativeOption    `json:"p,omitempty"`
+	Percentages []*nativeOption    `json:"p,omitzero"`
 }
 
 type nativeServed struct {
@@ -66,7 +66,7 @@ type nativeUserCondition struct {
 	Attribute  string    `json:"a"`
 	Comparator uint8     `json:"c"`
 	Text       *string   `json:"s,omitempty"`
-	Number     *float64  `json:"d,omitempty"`
+	Number     *decimal  `json:"d,omitempty"`
 	List       *[]string `json:"l,omitempty"`
 }
 
@@ -86,7 +86,43 @@ type nativeValue struct {
 	Bool   *bool    `json:"b,omitempty"`
 	Text   *string  `json:"s,omitempty"`
 	Int    *int     `json:"i,omitempty"`
-	Double *float64 `json:"d,omitempty"`
+	Double *decimal `json:"d,omitempty"`
+}
+
+// decimal is a float64 that remembers how it was written when it has too many digits.
+type decimal struct {
+	float float64
+	exact any
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *decimal) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &d.float); err != nil {
+		return err
+	}
+	var err error
+	d.exact, err = flagfile.DecodeValue(data)
+	return err
+}
+
+// MarshalJSON implements json.Marshaler.
+func (d decimal) MarshalJSON() ([]byte, error) { return json.Marshal(d.exact) }
+
+func newDecimal(v any) (*decimal, error) {
+	f, ok := flagfile.Rounded(v).(float64)
+	if !ok {
+		return nil, fmt.Errorf("%v is not a number", v)
+	}
+	return &decimal{f, v}, nil
+}
+
+// whole gives a whole number like flagfile.DecodeValue.
+func whole(i int) any {
+	v, err := flagfile.DecodeValue([]byte(strconv.Itoa(i)))
+	if err != nil {
+		return float64(i)
+	}
+	return v
 }
 
 // Types of settings.
@@ -135,9 +171,9 @@ func (v *nativeValue) get() (typed, bool) {
 	case v.Bool != nil:
 		return typed{*v.Bool, typeBoolean}, true
 	case v.Int != nil:
-		return typed{float64(*v.Int), typeInt}, true
+		return typed{whole(*v.Int), typeInt}, true
 	case v.Double != nil:
-		return typed{*v.Double, typeDouble}, true
+		return typed{v.Double.exact, typeDouble}, true
 	case v.Text != nil:
 		return typed{*v.Text, typeText}, true
 	}
@@ -154,15 +190,30 @@ func (v *nativeValue) fields() int {
 	return n
 }
 
+// compared gives what the Go SDK compares: the whole numbers with every digit, the others as float64.
+func (t typed) compared() typed {
+	if t.kind != typeInt {
+		t.value = flagfile.Rounded(t.value)
+	}
+	return t
+}
+
 func (t typed) native() (*nativeValue, error) {
 	switch v := t.value.(type) {
 	case bool:
 		return &nativeValue{Bool: &v}, nil
 	case string:
 		return &nativeValue{Text: &v}, nil
+	case json.Number:
+		if t.kind == typeDouble {
+			d, err := newDecimal(v)
+			return &nativeValue{Double: d}, err
+		}
+		i, err := strconv.Atoi(v.String())
+		return &nativeValue{Int: &i}, err
 	case float64:
 		if t.kind == typeDouble {
-			return &nativeValue{Double: &v}, nil
+			return &nativeValue{Double: &decimal{v, v}}, nil
 		}
 		if v != float64(int(v)) {
 			return nil, fmt.Errorf("%v is not a whole number", v)

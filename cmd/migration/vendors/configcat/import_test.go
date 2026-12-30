@@ -71,7 +71,6 @@ func TestImportErrorsAndWarnings(t *testing.T) {
 		{"several types", `{"f":{"a":{"v":{"b":true,"s":"x"}}}}`, "", "several types"},
 		{"two results", `{"f":{"a":{"v":{"b":true},"r":[{"s":{"v":{"b":true}},"p":[{"p":100,"v":{"b":true}}]}]}}}`, "", "both"},
 		{"other type", `{"f":{"a":{"t":1,"v":{"b":true}}}}`, "", "is of type boolean"},
-		{"large number", `{"f":{"a":{"t":2,"v":{"i":9007199254740993}}}}`, "", "too large"},
 		{"unknown comparator", `{"f":{"a":{"v":{"b":true},"r":[{"c":[{"u":{"a":"x","c":99}}],"s":{"v":{"b":true}}}]}}}`, "", "comparator 99"},
 		{"no comparison value", `{"f":{"a":{"v":{"b":true},"r":[{"c":[{"u":{"a":"x","c":0}}],"s":{"v":{"b":true}}}]}}}`, "", "no comparison"},
 		{"incomplete percentages", `{"f":{"a":{"v":{"b":true},"p":[{"p":10,"v":{"b":true}}]}}}`, "", "do not add up"},
@@ -228,4 +227,61 @@ func TestFromOpenFeature(t *testing.T) {
 	assert.Nil(t, Vendor{}.FromOpenFeature(map[string]any{}))
 	assert.Equal(t, map[string]any{"Identifier": "a", "Email": "e", "Country": "FR", "Plan": 1.0},
 		Vendor{}.FromOpenFeature(map[string]any{"targetingKey": "a", "email": "e", "country": "FR", "Plan": 1.0}))
+}
+
+// TestKept checks what only some SDKs see: it must be sent as it was, unless it was edited.
+func TestKept(t *testing.T) {
+	const large = "9007199254740993"
+	rule := func(condition string) string {
+		return `{"f":{"g":{"t":2,"v":{"i":` + large + `}},"a":{"t":0,"r":[{"c":[` + condition +
+			`],"s":{"v":{"b":true}}}],"v":{"b":false}}}}`
+	}
+	tests := []struct{ name, raw string }{
+		{"whole number", `{"f":{"a":{"t":2,"v":{"i":` + large + `}}}}`},
+		{"decimal number", `{"f":{"a":{"t":3,"v":{"d":` + large + `}}}}`},
+		{"compared flag", rule(`{"p":{"f":"g","c":0,"v":{"i":` + large + `}}}`)},
+		{"compared number", rule(`{"u":{"a":"Age","c":10,"d":` + large + `}}`)},
+		{"empty attribute", `{"f":{"a":{"t":0,"a":"","v":{"b":true},"p":[{"p":100,"v":{"b":true}}]}}}`},
+		{"several types", `{"f":{"a":{"t":0,"v":{"b":true,"s":"x"}}}}`},
+		{"unknown comparator", rule(`{"p":{"f":"g","c":2,"v":{"i":1}}}`)},
+		{"compared with several types", rule(`{"p":{"f":"g","c":0,"v":{"i":1,"s":"x"}}}`)},
+		{"value and percentages", `{"f":{"a":{"t":0,"v":{"b":true},"r":[{"s":{"v":{"b":true}},"p":[{"p":100,"v":{"b":true}}]}]}}}`},
+		{"value and no percentage", `{"f":{"a":{"t":0,"v":{"b":true},"r":[{"s":{"v":{"b":true}},"p":[]}]}}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _, err := Vendor{}.Import([]byte(tt.raw))
+			require.NoError(t, err)
+			data, err := file.Marshal("yaml")
+			require.NoError(t, err)
+			file, err = flagfile.Parse(data)
+			require.NoError(t, err)
+			got, err := Vendor{}.Render(file)
+			require.NoError(t, err)
+			// Not JSONEq: it would round the numbers.
+			assert.Equal(t, exact(t, []byte(tt.raw)), exact(t, got))
+		})
+	}
+	t.Run("edited", func(t *testing.T) {
+		file, _, err := Vendor{}.Import([]byte(rule(`{"p":{"f":"g","c":0,"v":{"i":` + large + `}}}`)))
+		require.NoError(t, err)
+		file.Flags["a"].Targeting[0].If.All[0].Values[0] = 5.0
+		got, err := Vendor{}.Render(file)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `"c":0,"v":{"i":5}`)
+	})
+	t.Run("whole numbers are compared with every digit", func(t *testing.T) {
+		file, _, err := Vendor{}.Import([]byte(rule(`{"p":{"f":"g","c":0,"v":{"i":9007199254740992}}}`)))
+		require.NoError(t, err)
+		en, err := engine.New(file, Vendor{}.Dialect())
+		require.NoError(t, err)
+		assert.Equal(t, false, en.Evaluate("a", nil).Value)
+	})
+}
+
+func exact(t *testing.T, raw []byte) any {
+	t.Helper()
+	v, err := flagfile.DecodeValue(raw)
+	require.NoError(t, err)
+	return v
 }

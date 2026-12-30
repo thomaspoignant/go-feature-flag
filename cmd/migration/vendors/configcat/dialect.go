@@ -107,7 +107,7 @@ func flagMatcher(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, err
 	if flagged(c.Extra, extraNoValue) {
 		return broken(fmt.Errorf("prerequisite flag %q is compared to nothing", c.Attribute)), nil
 	}
-	value, err := one[any](c)
+	value, err := exactValue(c)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func flagMatcher(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, err
 			return false, fmt.Errorf("prerequisite flag %q: %w", c.Attribute, err)
 		}
 		got := typed{a.Value, variationType(parent, a.Variation)}
-		return (got == want) == (c.Op == opFlagEquals), nil
+		return (got.compared() == want.compared()) == (c.Op == opFlagEquals), nil
 	}, nil
 }
 

@@ -36,11 +36,12 @@ type generator struct {
 	types []int
 	names []string
 	sites int
+	large bool // whole numbers that a float64 cannot hold: the JS SDK refuses the whole document
 }
 
 // RandomEnvironment implements prove.Reference.
 func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
-	g := &generator{r: r, salt: fmt.Sprintf("%x=", r.Uint64())}
+	g := &generator{r: r, salt: fmt.Sprintf("%x=", r.Uint64()), large: r.IntN(20) == 0}
 	for i := range count {
 		g.flags = append(g.flags, fmt.Sprintf("flag-%d", i))
 		g.types = append(g.types, r.IntN(4))
@@ -90,9 +91,12 @@ func (g *generator) value(t int) obj {
 	case 1:
 		return obj{"s": pick(g, "red", "green", "a text with spaces", "", "true")}
 	case 2:
+		if g.large {
+			return obj{"i": pick(g, 1<<53-1, 1<<53, 1<<53+1)}
+		}
 		return obj{"i": pick(g, 1, 2, -3, 1<<53-1)}
 	}
-	return obj{"d": pick(g, 1, 2.5, -3, 1e21)}
+	return obj{"d": pick[any](g, 1, 2.5, -3, 1e21, 1<<53+1)}
 }
 
 func (g *generator) served(t int) obj {
@@ -114,7 +118,7 @@ func (g *generator) setting(i int, key string) obj {
 	if g.chance(2) {
 		s["a"] = pick(g, "Email", "Country", "Plan", "Age", "Tags", "Version", "Identifier")
 		if g.chance(12) {
-			s["a"] = pick(g, "Missing", "Vip")
+			s["a"] = pick(g, "Missing", "Vip", "")
 		}
 	}
 	var rules []any
@@ -129,6 +133,9 @@ func (g *generator) setting(i int, key string) obj {
 			rule["p"] = g.options(t)
 		default:
 			rule["s"] = g.served(t)
+			if g.chance(200) {
+				rule["p"] = g.options(t)
+			}
 		}
 		rules = append(rules, rule)
 	}
@@ -158,6 +165,13 @@ func (g *generator) options(t int) []any {
 	return out
 }
 
+func (g *generator) comparator() int {
+	if g.chance(200) {
+		return 2
+	}
+	return g.r.IntN(2)
+}
+
 func (g *generator) conditions(i int, key string) []any {
 	var out []any
 	for range 1 + g.r.IntN(2) {
@@ -165,13 +179,13 @@ func (g *generator) conditions(i int, key string) []any {
 		case g.chance(400):
 			out = append(out, obj{})
 		case g.chance(5):
-			out = append(out, obj{"s": obj{"s": g.r.IntN(len(g.names)), "c": g.r.IntN(2)}})
+			out = append(out, obj{"s": obj{"s": g.r.IntN(len(g.names)), "c": g.comparator()}})
 		case i > 0 && g.chance(4):
 			p := g.r.IntN(i) // no cycle, most of the time
 			if g.chance(20) {
 				p = g.r.IntN(len(g.flags))
 			}
-			c := obj{"f": g.flags[p], "c": g.r.IntN(2), "v": g.value(g.types[p])}
+			c := obj{"f": g.flags[p], "c": g.comparator(), "v": g.value(g.types[p])}
 			if g.chance(40) {
 				c["v"] = g.value(g.r.IntN(4))
 			}

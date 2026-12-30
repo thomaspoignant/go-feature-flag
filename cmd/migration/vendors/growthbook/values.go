@@ -2,6 +2,7 @@ package growthbook
 
 import (
 	"cmp"
+	"encoding/json"
 	"math"
 	"reflect"
 	"strconv"
@@ -41,6 +42,10 @@ func isPlain(v any) bool {
 }
 
 func plainReflect(r reflect.Value) any {
+	if n, ok := r.Interface().(json.Number); ok {
+		f, _ := n.Float64()
+		return f
+	}
 	switch {
 	case r.CanFloat():
 		return r.Float()

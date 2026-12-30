@@ -1,15 +1,23 @@
 // Package growthbook lets GrowthBook SDKs talk to this service. The format of the payload, the conditions and the
 // bucketing follow the public documentation and the open source SDKs; nothing here depends on GrowthBook packages.
 //
-// When the SDKs disagree, the Go SDK is followed. The JS SDK is different on these points, whatever server it uses:
-//   - a regex uses the syntax of the language: look-around only works in JS, and "\s" matches more spaces;
+// What the Go SDK does not read, but another one does, is kept in the flag file and sent back: every SDK gets the same
+// answers as with GrowthBook. This service itself answers like the Go SDK. The JS SDK is different on these points,
+// whatever server it uses:
+//   - a regex uses the syntax of the language. Look-around, back references and more than 1000 repeats only work in JS;
+//     "(?i)", "\pL" or "\p{L}", "\z" and "[]a]" only in Go. "\u0061" is an "a" in JS and an error in Go, "\s" matches
+//     more spaces in JS, and "." matches neither "\r" nor the whole of an emoji;
+//   - the version operators read a number with an exponent (1e21) in another way, and compare the versions with an emoji
+//     in the order of UTF-16;
 //   - "$ini", "$nini" and "$alli" compare with toLowerCase, the Go SDK uses the Unicode case folding ("ſ" is "s");
-//   - a missing attribute is not "$eq": null, and is in no list, even one containing null; in the Go SDK it is null;
 //   - an object is compared with its keys in the same order, the Go SDK ignores the order;
 //   - numbers of more than 21 digits, or very small, are hashed with an exponent, the Go SDK writes every digit;
 //   - when evaluating a malformed part of a condition is an error, JS and Go do not find it at the same moment;
-//   - a coverage of null, weights with a negative number, an empty list of filters or of ranges, and a list of "meta"
-//     shorter than the variations: this service writes what the Go SDK understands, so the JS SDK follows it;
+//   - with a coverage of null or an empty list of ranges, JS includes nobody, the Go SDK ignores them; with an empty
+//     list of filters, JS ignores the namespace; without seed, JS filters use the text "undefined";
+//   - negative weights whose sum is 1 are used by JS, the Go SDK uses equal weights;
+//   - a list of "meta" shorter than the variations is an error in JS;
+//   - JS only reads the exact names of the fields, the Go SDK reads "Force" like "force";
 //   - when the weights of a contextual bandit do not suit the experiment, JS uses equal weights, the Go SDK uses the
 //     weights of the experiment;
 //   - the option defaultHashVersion of the JS SDK still applies to the rules without version.

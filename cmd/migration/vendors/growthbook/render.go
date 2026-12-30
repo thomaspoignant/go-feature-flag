@@ -22,7 +22,8 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	p["features"], p["savedGroups"], p["contextualBandits"] = features, groups, bandits
 	for _, name := range []string{extraExperiments, extraInterleaving} {
 		if v, ok := file.Extra[name]; ok {
-			p[name] = v
+			texts, _ := file.Extra[extraOriginal].(map[string]any)
+			p[name] = restore(v, texts[name], false)
 		}
 	}
 	for id, s := range file.Segments {
@@ -33,6 +34,9 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 			}
 		}
 		v, err := w.renderSegment(s)
+		if err == nil {
+			v, err = w.restoreSegment(s, v)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", id, err)
 		}
@@ -50,6 +54,30 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	return json.Marshal(p)
 }
 
+func (w writer) restoreSegment(s *flagfile.Segment, written any) (any, error) {
+	return restoreText(written, s.Extra[extraOriginal], func(text json.RawMessage) (any, error) {
+		im := &importer{file: &flagfile.File{Segments: map[string]*flagfile.Segment{}}}
+		if s.Extra[extraType] != groupBandit {
+			im.savedGroup("", text)
+			return w.renderSegment(im.file.Segments[""])
+		}
+		definitions, err := json.Marshal(map[string]json.RawMessage{s.Name: text})
+		if err != nil {
+			return nil, err
+		}
+		im.bandits(definitions)
+		other := findBandit(im.file, s.Name)
+		if other == nil {
+			return nil, errors.New("not a contextual bandit")
+		}
+		// The contexts have their own text.
+		if len(other.Rules) == len(s.Rules) {
+			im.keepContexts(w, other, text)
+		}
+		return w.renderSegment(other)
+	})
+}
+
 func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 	kind, _ := s.Extra[extraType].(string)
 	switch kind {
@@ -65,9 +93,9 @@ func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 			values = []any{}
 		}
 		if kind == groupValues {
-			return values, nil
+			return restore(values, c.Extra[extraOriginal], false), nil
 		}
-		out := map[string]any{"type": groupList, "values": values}
+		out := map[string]any{"type": groupList, "values": restore(values, c.Extra[extraOriginal], false)}
 		if attributePath(c) != nil {
 			out["attributeKey"] = c.Attribute
 		}
@@ -100,28 +128,42 @@ func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 
 func (w writer) renderBandit(s *flagfile.Segment) (any, error) {
 	contexts := make([]any, 0, len(s.Rules))
-	for i, r := range s.Rules {
-		if r.Exclude {
-			return nil, fmt.Errorf(`rule %d: "exclude" does not exist in a contextual bandit`, i+1)
+	for i := range s.Rules {
+		c, err := w.renderContext(&s.Rules[i])
+		if err == nil {
+			c, err = restoreText(c, s.Rules[i].Extra[extraOriginal], func(text json.RawMessage) (any, error) {
+				other := leaf(text, func(string) {})
+				return w.renderContext(&other)
+			})
 		}
-		out := map[string]any{}
-		if r.If != nil {
-			v, err := w.renderBase([]flagfile.Condition{*r.If})
-			if err != nil {
-				return nil, fmt.Errorf("rule %d: %w", i+1, err)
-			}
-			out["condition"] = v
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
-		for _, name := range []string{extraLeaf, extraWeights} {
-			if v, ok := r.Extra[name]; ok {
-				out[name] = v
-			}
-		}
-		contexts = append(contexts, out)
+		contexts = append(contexts, c)
 	}
 	out := map[string]any{"contexts": contexts}
 	if v, ok := s.Extra[extraVersion]; ok {
 		out[extraVersion] = v
+	}
+	return out, nil
+}
+
+func (w writer) renderContext(r *flagfile.SegmentRule) (any, error) {
+	if r.Exclude {
+		return nil, errors.New(`"exclude" does not exist in a contextual bandit`)
+	}
+	out := map[string]any{}
+	if r.If != nil {
+		v, err := w.renderBase([]flagfile.Condition{*r.If})
+		if err != nil {
+			return nil, err
+		}
+		out["condition"] = v
+	}
+	for _, name := range []string{extraLeaf, extraWeights} {
+		if v, ok := r.Extra[name]; ok {
+			out[name] = v
+		}
 	}
 	return out, nil
 }
@@ -150,14 +192,14 @@ func (w writer) renderFlag(key string, f *flagfile.Flag) (*nativeFeature, error)
 		}
 		return out, nil
 	}
-	for i := range f.Targeting {
-		r, err := w.renderRule(key, f, &f.Targeting[i])
-		if err != nil {
+	if out.Rules, err = w.renderRules(key, f, f.Targeting); err != nil {
+		return nil, err
+	}
+	for i := range out.Rules {
+		if err := w.restoreRule(key, &out.Rules[i]); err != nil {
 			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
-		out.Rules = append(out.Rules, *r)
 	}
-	out.Rules = foldGates(out.Rules)
 	switch r := f.DefaultRule; {
 	case r == nil:
 	case r.If != nil:
@@ -178,6 +220,20 @@ func (w writer) renderFlag(key string, f *flagfile.Flag) (*nativeFeature, error)
 	return out, nil
 }
 
+// renderRules does not use the original texts of the rules.
+func (w writer) renderRules(key string, f *flagfile.Flag, rules []flagfile.Rule) ([]nativeRule, error) {
+	out := make([]nativeRule, 0, len(rules))
+	for i := range rules {
+		r, err := w.renderRule(key, f, &rules[i])
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		r.original = rules[i].Extra[extraOriginal]
+		out = append(out, *r)
+	}
+	return foldGates(out), nil
+}
+
 // foldGates puts the gates back in the rule that follows them. The answers are the same with separate rules, but the
 // SDKs would evaluate a prerequisite several times: applications see it with tracking and sticky buckets.
 func foldGates(rules []nativeRule) []nativeRule {
@@ -193,7 +249,7 @@ func foldGates(rules []nativeRule) []nativeRule {
 
 func foldGate(gate, next *nativeRule) bool {
 	last := len(gate.Parents) - 1
-	if last < 0 || !gate.Parents[last].Gate || gate.ID != next.ID || len(next.Parents) <= last {
+	if last < 0 || !gate.Parents[last].Gate || gate.original != nil || gate.ID != next.ID || len(next.Parents) <= last {
 		return false
 	}
 	for i, p := range gate.Parents {
@@ -205,12 +261,13 @@ func foldGate(gate, next *nativeRule) bool {
 	return true
 }
 
-func value(f *flagfile.Flag, name string) (any, error) {
+func value(f *flagfile.Flag, name string) (json.RawMessage, error) {
 	v, ok := f.Variations[name]
 	if !ok {
 		return nil, fmt.Errorf("variation %q does not exist", name)
 	}
-	return v, nil
+	texts, _ := f.Extra[extraOriginal].(map[string]any)
+	return json.Marshal(restore(v, texts[name], true))
 }
 
 func (w writer) renderRule(key string, f *flagfile.Flag, r *flagfile.Rule) (*nativeRule, error) {
@@ -288,7 +345,10 @@ func renderFilters(out *nativeRule, list []flagfile.Condition) error {
 		if _, err := compileInRange(&c); err != nil {
 			return err
 		}
-		filter := nativeFilter{Attribute: c.Split.Attribute, Seed: c.Split.Salt, Version: version(c.Split)}
+		filter := nativeFilter{Attribute: c.Split.Attribute, Version: version(c.Split), Ranges: [][2]float64{}}
+		if c.Split.Salt != "" || c.Split.Extra[extraNoSeed] != true {
+			filter.Seed = &c.Split.Salt
+		}
 		for _, v := range c.Values {
 			r, err := spanOf(v)
 			if err != nil {
@@ -301,7 +361,10 @@ func renderFilters(out *nativeRule, list []flagfile.Condition) error {
 	if len(filters) == 1 && len(out.Variations)+len(out.Contextual) > 0 {
 		// Written as a namespace when it is one: older SDKs do not know the filters.
 		f := filters[0]
-		id, ok := strings.CutPrefix(f.Seed, namespacePrefix)
+		id, ok := "", false
+		if f.Seed != nil {
+			id, ok = strings.CutPrefix(*f.Seed, namespacePrefix)
+		}
 		if ok && f.Version == 1 && f.Attribute == out.Attribute && len(f.Ranges) == 1 {
 			out.Namespace = &nativeNamespace{id, f.Ranges[0][0], f.Ranges[0][1]}
 			return nil
@@ -320,11 +383,8 @@ func version(s *flagfile.Split) int {
 
 func renderServed(out *nativeRule, key string, f *flagfile.Flag, r *flagfile.Rule) error {
 	force := func(name string) error {
-		v, err := value(f, name)
-		if err != nil {
-			return err
-		}
-		out.Force, err = json.Marshal(v)
+		var err error
+		out.Force, err = value(f, name)
 		return err
 	}
 	switch {
@@ -385,7 +445,7 @@ func renderExperiment(out *nativeRule, f *flagfile.Flag, s *flagfile.Split, c *s
 		coverage, _ := plain(v).(float64)
 		out.Coverage = &coverage
 	}
-	var variations []any
+	var variations []json.RawMessage
 	meta, hasMeta := make([]nativeMeta, c.served), false
 	for i, b := range s.Buckets {
 		if c.fixed {

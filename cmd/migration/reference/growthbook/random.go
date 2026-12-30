@@ -1,6 +1,7 @@
 package growthbook
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -22,7 +23,8 @@ var ( //nolint:gochecknoglobals
 	regexes = []any{
 		"@example\\.com$", "^ann", "[a-z]+@", "(?=x)", "(", "^é", "a.b", "", "/", "\\d+", "break$",
 	}
-	tags   = []any{"a", "b", "A", "beta", 1.0, 2.0, nil, true, "", object{"k": "v"}, []any{1.0}}
+	tags = []any{"a", "b", "A", "beta", 1.0, 2.0, nil, true, "", object{"k": "v", "a": 1.0}, []any{1.0},
+		[]any{object{"k": "v", "a": 1.0}}}
 	ids    = []any{"id", "id", "id", "", "deviceId", "deviceId", "company", "company"}
 	kinds  = []any{"string", "number", "boolean", "array", "object", "null", "undefined", "other"}
 	fields = []string{"country", "plan", "age", "version", "email", "tags", "nested.age", "nested.list.0", "tags.length", "items",
@@ -119,11 +121,31 @@ func (Reference) RandomEnvironment(r *rand.Rand, flags int) []byte {
 		}
 		doc["contextualBandits"] = bandits
 	}
-	raw, err := json.Marshal(doc)
+	return shuffled(r, doc)
+}
+
+// shuffled writes a value with the keys of the objects in any order: it matters for the JS SDK.
+func shuffled(r *rand.Rand, v any) []byte {
+	var out []byte
+	switch v := v.(type) {
+	case object:
+		keys := sortedKeys(v)
+		r.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+		for _, k := range keys {
+			out = append(append(append(append(out, ','), shuffled(r, k)...), ':'), shuffled(r, v[k])...)
+		}
+		return append(append([]byte("{"), bytes.TrimPrefix(out, []byte(","))...), '}')
+	case []any:
+		for _, x := range v {
+			out = append(append(out, ','), shuffled(r, x)...)
+		}
+		return append(append([]byte("["), bytes.TrimPrefix(out, []byte(","))...), ']')
+	}
+	out, err := json.Marshal(v)
 	if err != nil {
 		panic(err) // the document only contains JSON values
 	}
-	return raw
+	return out
 }
 
 func key(i int) string { return fmt.Sprintf("feature-%d", i) }
@@ -168,7 +190,11 @@ func (g *generator) feature(i int) object {
 	for j := range rules {
 		// A rule for everybody hides the next ones.
 		last := j == len(rules)-1 || chance(g.r, 4)
-		rules[j] = g.rule(i, fmt.Sprintf("fr_%d_%d", i, j), last)
+		rule := g.rule(i, fmt.Sprintf("fr_%d_%d", i, j), last)
+		if chance(g.r, 5) {
+			g.unusual(rule)
+		}
+		rules[j] = rule
 	}
 	out["rules"] = rules
 	return out
@@ -214,6 +240,40 @@ func (g *generator) rule(flag int, id string, last bool) object {
 	}
 	g.experiment(out, flag, id)
 	return out
+}
+
+// unusual adds what GrowthBook does not write itself. The SDKs read some of it in their own way.
+func (g *generator) unusual(rule object) {
+	malformed := []any{object{"$not": object{"id": object{"$all": "x"}}}, object{"$not": object{"id": object{"$type": 4}}},
+		object{"$or": 4}, object{"country": object{"$elemMatch": 4}}}
+	switch g.r.IntN(14) {
+	case 0:
+		rule["coverage"] = nil
+	case 1:
+		rule["ranges"] = []any{}
+	case 2:
+		rule["filters"], rule["namespace"] = []any{}, []any{"ns-1", 0, 0.5}
+	case 3:
+		rule["filters"] = []any{object{"hashVersion": 2, "ranges": []any{[]any{0, 0.6}}}}
+	case 4:
+		rule["filters"] = []any{object{"seed": "s", "hashVersion": 2, "ranges": pick(g.r, []any{nil, []any{}})}}
+	case 5:
+		rule["weights"] = []any{0.9, -0.4, 0.5}
+	case 6, 7:
+		rule["condition"] = pick(g.r, malformed)
+	case 8:
+		rule["parentConditions"] = []any{object{"id": key(0), "condition": object{"$not": object{"value": object{"$all": 4}}}}}
+	case 9:
+		rule["tracks"], rule["later"] = []any{}, object{"b": 1, "a": 2}
+	case 10:
+		rule["Condition"] = object{"country": "FR"}
+	case 11:
+		rule["meta"] = []any{object{"key": "only"}}
+	case 12:
+		rule["hashVersion"] = nil
+	case 13:
+		rule["namespace"] = nil
+	}
 }
 
 func (g *generator) coverage() float64 {
@@ -439,6 +499,9 @@ func (g *generator) bandit() any {
 		if !chance(g.r, 10) {
 			c["condition"] = g.useful(1)
 		}
+		if chance(g.r, 3) {
+			c["condition"] = object{"$not": object{"id": object{"$all": "x"}}}
+		}
 		switch g.r.IntN(25) {
 		case 0:
 			delete(c, "leafId")
@@ -515,7 +578,7 @@ func (g *generator) odd() any {
 func (g *generator) test(field string, depth int) any {
 	values := pool(field)
 	if chance(g.r, 20) {
-		return pick(g.r, append([]any{[]any{"a", "b"}, object{"k": "v"}}, values...))
+		return pick(g.r, append([]any{[]any{"a", "b"}, object{"k": "v", "a": 1.0}}, values...))
 	}
 	out := object{}
 	for range 1 + g.r.IntN(5)/4 {

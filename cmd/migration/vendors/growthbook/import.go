@@ -56,6 +56,10 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 		im.savedGroup(id, group)
 	}
 	im.bandits(p.Bandits)
+	w := newWriter(im.file)
+	if err := im.keepSegments(w, p); err != nil {
+		return nil, nil, err
+	}
 	for name, section := range map[string]json.RawMessage{
 		extraExperiments: p.Experiments, extraInterleaving: p.Interleaving,
 	} {
@@ -72,6 +76,14 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 			}
 		}
 		im.file.Extra[name] = decode(section)
+		if text, keep := textToKeep(section, false); keep {
+			original, _ := im.file.Extra[extraOriginal].(map[string]any)
+			if original == nil {
+				original = map[string]any{}
+				im.file.Extra[extraOriginal] = original
+			}
+			original[name] = text
+		}
 		im.warn(vendors.Warning{Message: fmt.Sprintf("%q are not feature flags: they are sent to the SDKs unchanged, and "+
 			"are not evaluated by this service", name)})
 	}
@@ -80,7 +92,9 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 			im.warn(vendors.Warning{Flag: key, Message: "the feature is null: the SDKs do not know it, it is not imported"})
 			continue
 		}
-		im.feature(key, f)
+		if err := im.feature(w, key, f); err != nil {
+			return nil, nil, fmt.Errorf("flag %q: %w", key, err)
+		}
 	}
 	slices.SortFunc(im.warnings, func(a, b vendors.Warning) int {
 		return strings.Compare(a.Segment+"\x00"+a.Flag+"\x00"+a.Message, b.Segment+"\x00"+b.Flag+"\x00"+b.Message)
@@ -105,7 +119,8 @@ func (im *importer) savedGroup(id string, raw json.RawMessage) {
 	im.file.Segments[id] = out
 	list := func(kind string, values any, attribute *string) {
 		in := flagfile.Condition{Op: "in"}
-		in.Values, _ = values.([]any)
+		in.Values, _ = plain(unordered(values)).([]any)
+		keepValue(&in, values)
 		if attribute != nil {
 			setAttribute(&in, *attribute)
 		}
@@ -113,7 +128,7 @@ func (im *importer) savedGroup(id string, raw json.RawMessage) {
 		out.Rules = []flagfile.SegmentRule{{If: &in}}
 	}
 	if isList(raw) {
-		list(groupValues, decode(raw), nil)
+		list(groupValues, read(raw), nil)
 		return
 	}
 	// Without rule, it is a group that contains nobody, whatever the operator.
@@ -133,16 +148,16 @@ func (im *importer) savedGroup(id string, raw json.RawMessage) {
 		attribute, ok := decode(entry["attributeKey"]).(string)
 		if !ok {
 			warn("the attribute is missing: only \"$inGroup\" and \"$notInGroup\" can use this saved group")
-			list(groupList, decode(entry["values"]), nil)
+			list(groupList, read(entry["values"]), nil)
 			return
 		}
-		list(groupList, decode(entry["values"]), &attribute)
+		list(groupList, read(entry["values"]), &attribute)
 	case groupCondition:
 		if !isObject(entry["condition"]) {
 			warn("the condition is invalid: no condition using this saved group matches")
 			return
 		}
-		c := conditionReader{warn}.base(decode(entry["condition"]))
+		c := conditionReader{warn: warn}.base(read(entry["condition"]))
 		out.Rules = []flagfile.SegmentRule{{If: &c}}
 	case groupRemote:
 		out.Extra[extraType] = groupRemote
@@ -235,8 +250,8 @@ func leaf(raw json.RawMessage, warn func(string)) flagfile.SegmentRule {
 		out.If = &flagfile.Condition{Op: opInvalid}
 		return out
 	}
-	if v := decode(c.Condition); v != nil {
-		condition := conditionReader{warn}.base(v)
+	if v := read(c.Condition); v != nil {
+		condition := conditionReader{warn: warn}.base(v)
 		out.If = &condition
 	}
 	if v, ok := wholeNumber(c.Leaf); ok {
@@ -262,12 +277,18 @@ type featureReader struct {
 	key   string
 	flag  *flagfile.Flag
 	names map[string][]string
+	// odd is set when the last rule has a condition that JS may read in another way.
+	odd bool
 }
 
-func (im *importer) feature(key string, n *nativeFeature) {
-	f := &featureReader{importer: im, key: key, names: map[string][]string{}, flag: &flagfile.Flag{
+func (im *importer) featureReader(key string) *featureReader {
+	return &featureReader{importer: im, key: key, names: map[string][]string{}, flag: &flagfile.Flag{
 		Variations: map[string]any{},
 	}}
+}
+
+func (im *importer) feature(w writer, key string, n *nativeFeature) error {
+	f := im.featureReader(key)
 	im.file.Flags[key] = f.flag
 	if metadata, ok := decode(n.Metadata).(map[string]any); ok && len(metadata) > 0 {
 		f.flag.Metadata = metadata
@@ -275,20 +296,26 @@ func (im *importer) feature(key string, n *nativeFeature) {
 	base := f.variation(n.Default, nil)
 	f.flag.DefaultRule = &flagfile.Rule{Variation: &base}
 	for i := range n.Rules {
+		start := len(f.flag.Targeting)
 		f.rule(i, &n.Rules[i])
+		if err := f.keepRule(w, f.flag.Targeting[start:], n.Rules[i].text); err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
 	}
+	return nil
 }
 
 // variation gives the name of a value. Two buckets of a split need two names even for the same value: used contains
 // the names that cannot be given again.
-func (f *featureReader) variation(value any, used []string) string {
-	id, _ := json.Marshal(value)
-	for _, name := range f.names[string(id)] {
+func (f *featureReader) variation(raw json.RawMessage, used []string) string {
+	value := unordered(read(raw))
+	id, keep := textToKeep(raw, true)
+	for _, name := range f.names[id] {
 		if !slices.Contains(used, name) {
 			return name
 		}
 	}
-	base := string(id)
+	base := id
 	switch v := value.(type) {
 	case string:
 		base = v
@@ -306,7 +333,13 @@ func (f *featureReader) variation(value any, used []string) string {
 		name = base + "-" + strconv.Itoa(i)
 	}
 	f.flag.Variations[name] = value
-	f.names[string(id)] = append(f.names[string(id)], name)
+	f.names[id] = append(f.names[id], name)
+	if keep {
+		if f.flag.Extra == nil {
+			f.flag.Extra = map[string]any{extraOriginal: map[string]any{}}
+		}
+		f.flag.Extra[extraOriginal].(map[string]any)[name] = id //nolint:forcetypeassert,errcheck // set above
+	}
 	return name
 }
 
@@ -315,11 +348,13 @@ func (f *featureReader) rule(index int, n *nativeRule) {
 	warn := func(message string) {
 		f.warn(vendors.Warning{Flag: f.key, Message: fmt.Sprintf("rule %d: %s", index+1, message)})
 	}
+	f.odd = false
+	reader := conditionReader{warn: warn, odd: &f.odd}
 	var before []flagfile.Condition
 	for _, p := range n.Parents {
 		parent := flagfile.Condition{Op: opPrerequisite, Attribute: p.ID}
-		if v := decode(p.Condition); v != nil {
-			parent.All = conjuncts(conditionReader{warn}.base(v))
+		if v := read(p.Condition); v != nil {
+			parent.All = conjuncts(reader.base(v))
 		}
 		if p.Gate {
 			f.flag.Targeting = append(f.flag.Targeting, flagfile.Rule{
@@ -331,8 +366,9 @@ func (f *featureReader) rule(index int, n *nativeRule) {
 	gates := len(n.Parents) > 0 && n.Parents[len(n.Parents)-1].Gate
 	never := func(why string) {
 		warn(why)
-		if len(before) > 0 && !gates {
-			// The prerequisites are still evaluated: a circular reference is an error.
+		if !gates {
+			// The prerequisites are still evaluated: a circular reference is an error. Without any, the rule is only
+			// there to send it back to the SDKs.
 			f.flag.Targeting = append(f.flag.Targeting, flagfile.Rule{
 				Name: n.ID, If: together(append(before, flagfile.Condition{Op: opNever})),
 			})
@@ -341,7 +377,7 @@ func (f *featureReader) rule(index int, n *nativeRule) {
 	variations := n.Variations
 	if n.Contextual != nil {
 		if variations != nil && n.Force == nil {
-			warn("it has two lists of variations: the one of the SDKs without contextual bandits is not imported")
+			warn("it has two lists of variations: the one of the SDKs without contextual bandits is only sent back to them")
 		}
 		variations = n.Contextual
 	}
@@ -371,13 +407,13 @@ func (f *featureReader) rule(index int, n *nativeRule) {
 		conditions = append(conditions, filterCondition(filter))
 	}
 	if n.Filters != nil && len(n.Filters) == 0 && n.Namespace != nil && n.Force == nil {
-		warn("with an empty list of filters the JS SDK ignores the namespace, the Go SDK does not: the namespace is kept")
+		warn("with an empty list of filters the JS SDK ignores the namespace, the Go SDK and this service do not")
 	}
 	if n.Ranges != nil && len(n.Ranges) == 0 && n.Force == nil {
-		warn("with an empty list of ranges the JS SDK includes nobody, the Go SDK uses the weights: the weights are kept")
+		warn("with an empty list of ranges the JS SDK includes nobody, the Go SDK and this service use the weights")
 	}
 	if n.Tracks != nil {
-		warn("\"tracks\" only exists in the answers of the remote evaluation: it is not imported")
+		warn("\"tracks\" only exists in the answers of the remote evaluation: it is sent to the SDKs unchanged")
 	}
 	if n.Fallback != "" && !n.NoSticky {
 		warn("the fallback attribute is only used with sticky buckets, by the SDKs that have them. This service does not")
@@ -391,14 +427,14 @@ func (f *featureReader) rule(index int, n *nativeRule) {
 	} else {
 		if n.Namespace != nil && len(n.Filters) == 0 {
 			conditions = append(conditions, filterCondition(nativeFilter{
-				Attribute: n.Attribute, Seed: namespacePrefix + n.Namespace.id, Version: 1,
+				Attribute: n.Attribute, Seed: flagfile.Ptr(namespacePrefix + n.Namespace.id), Version: 1,
 				Ranges: [][2]float64{{n.Namespace.start, n.Namespace.end}},
 			}))
 		}
 		f.experiment(&out, n, variations, warn)
 	}
-	if v := decode(n.Condition); v != nil {
-		conditions = append(conditions, conjuncts(conditionReader{warn}.base(v))...)
+	if v := read(n.Condition); v != nil {
+		conditions = append(conditions, conjuncts(reader.base(v))...)
 	}
 	out.If = together(conditions)
 	f.flag.Targeting = append(f.flag.Targeting, out)
@@ -412,7 +448,12 @@ func filterCondition(n nativeFilter) flagfile.Condition {
 	if n.Version == 1 {
 		method = methodV1
 	}
-	out := flagfile.Condition{Op: opInRange, Split: &flagfile.Split{Method: method, Attribute: n.Attribute, Salt: n.Seed}}
+	out := flagfile.Condition{Op: opInRange, Split: &flagfile.Split{Method: method, Attribute: n.Attribute}}
+	if n.Seed != nil {
+		out.Split.Salt = *n.Seed
+	} else {
+		out.Split.Extra = map[string]any{extraNoSeed: true}
+	}
 	for _, r := range n.Ranges {
 		out.Values = append(out.Values, pair(r))
 	}
@@ -440,7 +481,7 @@ func together(list []flagfile.Condition) *flagfile.Condition {
 }
 
 func (f *featureReader) force(out *flagfile.Rule, n *nativeRule) {
-	name := f.variation(decode(n.Force), nil)
+	name := f.variation(n.Force, nil)
 	if n.Range == nil && n.Coverage == nil {
 		out.Variation = &name
 		return
@@ -486,7 +527,7 @@ func (f *featureReader) split(n *nativeRule, seed string) *flagfile.Split {
 	return out
 }
 
-func (f *featureReader) experiment(out *flagfile.Rule, n *nativeRule, variations []any, warn func(string)) {
+func (f *featureReader) experiment(out *flagfile.Rule, n *nativeRule, variations []json.RawMessage, warn func(string)) {
 	out.Kind = kindExperiment
 	for name, v := range map[string]string{extraKey: n.Key, extraName: n.Name, extraPhase: n.Phase} {
 		if v != "" {
@@ -533,9 +574,9 @@ func (f *featureReader) experiment(out *flagfile.Rule, n *nativeRule, variations
 	}
 	switch {
 	case len(n.Meta) > len(variations):
-		warn("\"meta\" describes variations that do not exist: they are not imported")
+		warn("\"meta\" describes variations that do not exist: they are only sent back to the SDKs")
 	case len(n.Meta) > 0 && len(n.Meta) < len(variations):
-		warn("some variations have no \"meta\", which makes the JS SDK fail: it is added")
+		warn("some variations have no \"meta\", which makes the JS SDK fail")
 	}
 	var used []string
 	for i := range max(len(variations), len(n.Ranges)) {
