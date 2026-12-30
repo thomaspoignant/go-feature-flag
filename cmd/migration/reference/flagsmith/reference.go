@@ -152,9 +152,6 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 	}
 	if rule.Kind == "identity" {
 		reason = "TARGETING_MATCH; segment=identity_overrides"
-		if python() == "" {
-			value = goOverride(value)
-		}
 	}
 	if rule.Split != nil {
 		for _, b := range rule.Split.Buckets[:len(rule.Split.Buckets)-1] {
@@ -165,14 +162,6 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 		}
 	}
 	return outcome(enabled, value, variant, reason)
-}
-
-// goOverride is what the Go SDK makes of the value of an identity override in local evaluation: always a text.
-func goOverride(v any) any {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(flagfile.Rounded(v)) // it only knows numbers of 64 bits
 }
 
 //go:embed core.py

@@ -43,6 +43,8 @@ type EnvironmentConfig struct {
 type UpstreamConfig struct {
 	URL   string `yaml:"url"`
 	Token string `yaml:"token"`
+	// Version of the server, only for Flipt, whose answers depend on it. It is read from the server by default.
+	Version string `yaml:"version"`
 	// Backup is where the last known flags are saved, to restart while the upstream is down.
 	Backup string `yaml:"backup"`
 }
@@ -105,6 +107,9 @@ func (c *Config) prepare() error {
 		}
 		e.File = c.path(e.File)
 		if e.Upstream != nil {
+			if e.Upstream.Version != "" && e.Vendor != "flipt" {
+				return fmt.Errorf("environment %q: upstream.version is only used for flipt", e.Name)
+			}
 			e.Upstream.URL = os.ExpandEnv(e.Upstream.URL)
 			e.Upstream.Token = os.ExpandEnv(e.Upstream.Token)
 			e.Upstream.Backup = c.path(e.Upstream.Backup)

@@ -50,8 +50,9 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 	if v, ok := file.Extra[extraComposite].(bool); ok {
 		env.CompositeKey = &v
 	}
-	segments := map[string]*nativeSegment{}
-	for _, key := range segmentOrder(file) {
+	segments, places := map[string]*nativeSegment{}, map[string]int{}
+	for i, key := range segmentOrder(file) {
+		places[key] = i
 		s, err := renderSegment(key, file.Segments[key])
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", key, err)
@@ -62,7 +63,7 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 	ids := featureIDs(file)
 	identities := map[string]*nativeIdentity{}
 	for _, name := range flagOrder(file) {
-		r := renderer{flag: file.Flags[name], feature: &nativeFeature{
+		r := renderer{places: places, flag: file.Flags[name], feature: &nativeFeature{
 			ID: ids[name], Name: name, Type: text(file.Flags[name].Extra, "type"),
 		}}
 		if flagged(r.flag.Extra, extraServerOnly) {
@@ -150,6 +151,8 @@ func newIdentity(apiKey, id string) *nativeIdentity {
 }
 
 type renderer struct {
+	// places gives the place of each segment in the document.
+	places  map[string]int
 	flag    *flagfile.Flag
 	feature *nativeFeature
 }
@@ -168,7 +171,7 @@ func (r *renderer) run(
 	if err != nil {
 		return nil, fmt.Errorf("default rule: %w", err)
 	}
-	priority := 0.0
+	priority, before := 0.0, ""
 	for i := range f.Targeting {
 		rule := &f.Targeting[i]
 		o, err := r.state(rule)
@@ -184,12 +187,16 @@ func (r *renderer) run(
 			if s == nil || len(values) != 1 {
 				return nil, fmt.Errorf("rule %d: one existing segment is needed", i+1)
 			}
+			// The same priority as the rule before only gives the order of the file when their segments have this order.
+			if before != "" && (!flagged(rule.Extra, extraSamePriority) || r.places[before] > r.places[values[0]]) {
+				priority++
+			}
+			before = values[0]
 			o.Segment = &nativeFeatureSegment{Priority: flagfile.Ptr(priority)}
-			priority++
 			s.States = append(s.States, o)
 			continue
 		}
-		if priority > 0 || len(o.Options) > 0 {
+		if before != "" || len(o.Options) > 0 {
 			return nil, fmt.Errorf("rule %d: identities come before segments and get one variation", i+1)
 		}
 		for _, id := range values {
@@ -220,16 +227,36 @@ func conditionValues(c *flagfile.Condition) ([]string, error) {
 	return out, nil
 }
 
-func (r *renderer) variation(name string) (enabled bool, value any, err error) {
+func (r *renderer) variation(name string) (enabled bool, value nativeValue, err error) {
 	v, ok := r.flag.Variations[name].(map[string]any)
 	if !ok {
-		return false, nil, fmt.Errorf(`variation %q must exist and have the fields "enabled" and "value"`, name)
+		return false, value, fmt.Errorf(`variation %q must exist and have the fields "enabled" and "value"`, name)
 	}
 	enabled, ok = v["enabled"].(bool)
 	if !ok {
-		return false, nil, fmt.Errorf(`"enabled" of variation %q must be true or false`, name)
+		return false, value, fmt.Errorf(`"enabled" of variation %q must be true or false`, name)
 	}
-	return enabled, v["value"], nil
+	return enabled, valueOf(v), nil
+}
+
+// valueOf reads the value of a variation.
+func valueOf(v map[string]any) nativeValue {
+	return nativeValue{v: v[fieldValue], decimals: flagged(v, fieldDecimals)}
+}
+
+// stateKey identifies a feature state: the bucketing of its options starts from it.
+func stateKey(feature string, rule *flagfile.Rule) string {
+	if rule.Split != nil {
+		return rule.Split.Salt
+	}
+	if key := text(rule.Extra, extraStateKey); key != "" {
+		return key
+	}
+	variation := ""
+	if rule.Variation != nil {
+		variation = *rule.Variation
+	}
+	return uuid("state", feature, variation)
 }
 
 func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
@@ -245,23 +272,16 @@ func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
 		if rule.Variation == nil {
 			return nil, errors.New("a variation is needed")
 		}
-		fs.UUID = uuid("state", r.feature.Name, *rule.Variation)
-		fs.Enabled, fs.Value.v, err = r.variation(*rule.Variation)
+		r.identify(fs, stateKey(r.feature.Name, rule))
+		fs.Enabled, fs.Value, err = r.variation(*rule.Variation)
 		return fs, err
 	}
 	if rule.Split.Method != methodSplit || len(rule.Split.Buckets) == 0 || rule.Split.Salt == "" {
 		return nil, fmt.Errorf("a split needs the method %q, a salt and buckets", methodSplit)
 	}
-	if id, err := strconv.Atoi(rule.Split.Salt); err == nil && id > 0 && strconv.Itoa(id) == rule.Split.Salt {
-		fs.ID.v = id
-	}
-	if fs.ID.v == nil {
-		fs.UUID = rule.Split.Salt
-	} else {
-		fs.UUID = uuid("state", r.feature.Name, rule.Split.Salt)
-	}
+	r.identify(fs, rule.Split.Salt)
 	buckets := rule.Split.Buckets
-	if fs.Enabled, fs.Value.v, err = r.variation(buckets[len(buckets)-1].Variation); err != nil {
+	if fs.Enabled, fs.Value, err = r.variation(buckets[len(buckets)-1].Variation); err != nil {
 		return nil, err
 	}
 	for i, b := range buckets[:len(buckets)-1] {
@@ -279,10 +299,18 @@ func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
 		fs.Options = append(fs.Options, nativeOption{
 			ID: flagfile.Ptr(i + 1), Weight: weight(b.Weight), UUID: uuid("option", r.feature.Name, rule.Split.Salt,
 				strconv.Itoa(i)),
-			Option: &nativeOptionValue{ID: i + 1, Value: nativeValue{v: value}, Key: key},
+			Option: &nativeOptionValue{ID: i + 1, Value: value, Key: key},
 		})
 	}
 	return fs, nil
+}
+
+// identify writes the key of a state: a number is the id of Flagsmith, anything else is the UUID.
+func (r *renderer) identify(fs *nativeState, key string) {
+	fs.UUID = key
+	if id, err := strconv.Atoi(key); err == nil && id > 0 && strconv.Itoa(id) == key {
+		fs.ID.v, fs.UUID = id, uuid("state", r.feature.Name, key)
+	}
 }
 
 func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {

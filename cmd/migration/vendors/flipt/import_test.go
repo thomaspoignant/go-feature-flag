@@ -1,6 +1,7 @@
 package flipt_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -39,6 +40,11 @@ func checkout(segments, operator, distributions string) []byte {
 
 const all = `{"variantKey":"blue","variantAttachment":"{\"c\":1}","rollout":100}`
 
+// from says which version of Flipt a document comes from.
+func from(version string, raw []byte) []byte {
+	return bytes.Replace(raw, []byte("{"), []byte(`{"serverVersion":"`+version+`",`), 1)
+}
+
 func evaluator(t *testing.T, raw []byte) *engine.Engine {
 	t.Helper()
 	file, _, err := flipt.Vendor{}.Import(raw)
@@ -55,36 +61,41 @@ func user(id, x, engine string) map[string]any {
 func TestConditions(t *testing.T) {
 	tests := []struct {
 		kind, operator, value, x string
-		server, client           string // yes, no or error
+		first, server, client    string // yes, no or error; first is the server of Flipt 1.38
 	}{
-		{"STRING", "eq", "a", "a", "yes", "yes"},
-		{"STRING", "prefix", "a", " ab", "yes", "no"},
-		{"STRING", "notempty", "", " ", "no", "yes"},
-		{"STRING", "neq", "a", "", "no", "no"},
-		{"STRING", "contains", "b", "abc", "yes", "yes"},
-		{"STRING", "notcontains", "b", "abc", "no", "no"},
-		{"STRING", "isoneof", `["a","b"]`, "b", "yes", "yes"},
-		{"STRING", "isnotoneof", `a,b`, "c", "no", "yes"},
-		{"STRING", "matches", "a", "a", "no", "no"},
-		{"NUMBER", "eq", "1", "1.0", "yes", "no"},
-		{"NUMBER", "lt", "5", "4", "yes", "yes"},
-		{"NUMBER", "gt", "5", "old", "error", "no"},
-		{"NUMBER", "gt", "5", "", "no", "no"},
-		{"NUMBER", "isnotoneof", "[1,2]", "3", "yes", "yes"},
-		{"NUMBER", "isoneof", "1,2", "1", "error", "no"},
-		{"BOOLEAN", "true", "", "1", "yes", "no"},
-		{"BOOLEAN", "false", "", "false", "yes", "yes"},
-		{"BOOLEAN", "present", "", " ", "no", "yes"},
-		{"DATETIME", "lte", "2024-01-01", "2024-01-01T00:00:00Z", "yes", "no"},
-		{"DATETIME", "eq", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00.5Z", "no", "yes"},
-		{"ENTITY_ID", "prefix", "us", "", "yes", "yes"},
-		{"OTHER", "eq", "a", "a", "no", "no"},
+		{"STRING", "eq", "a", "a", "yes", "yes", "yes"},
+		{"STRING", "prefix", "a", " ab", "yes", "yes", "no"},
+		{"STRING", "notempty", "", " ", "no", "no", "yes"},
+		{"STRING", "neq", "a", "", "no", "no", "no"},
+		{"STRING", "contains", "b", "abc", "yes", "yes", "yes"},
+		{"STRING", "notcontains", "b", "abc", "no", "no", "no"},
+		{"STRING", "isoneof", `["a","b"]`, "b", "yes", "yes", "yes"},
+		{"STRING", "isnotoneof", `a,b`, "c", "no", "no", "yes"},
+		{"STRING", "matches", "a", "a", "no", "no", "no"},
+		{"NUMBER", "eq", "1", "1.0", "yes", "yes", "no"},
+		{"NUMBER", "lt", "5", "4", "yes", "yes", "yes"},
+		{"NUMBER", "gt", "5", "old", "error", "no", "no"},
+		{"NUMBER", "gt", "5", "", "no", "no", "no"},
+		{"NUMBER", "isnotoneof", "[1,2]", "3", "no", "yes", "yes"},
+		{"NUMBER", "isoneof", "1,2", "1", "error", "no", "no"},
+		{"BOOLEAN", "true", "", "1", "yes", "yes", "no"},
+		{"BOOLEAN", "false", "", "false", "yes", "yes", "yes"},
+		{"BOOLEAN", "present", "", " ", "no", "no", "yes"},
+		{"DATETIME", "lte", "2024-01-01", "2024-01-01T00:00:00Z", "yes", "yes", "no"},
+		{"DATETIME", "eq", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00.5Z", "no", "no", "yes"},
+		{"ENTITY_ID", "prefix", "us", "", "yes", "yes", "yes"},
+		{"OTHER", "eq", "a", "a", "no", "no", "no"},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join([]string{tt.kind, tt.operator, tt.value, tt.x}, " "), func(t *testing.T) {
 			e := evaluator(t, checkout(segment("s", "ALL", condition(tt.kind, tt.operator, tt.value)), "OR", all))
-			for engineName, want := range map[string]string{"": tt.server, flipt.EngineClient: tt.client} {
+			first := evaluator(t, from("1.38.0", checkout(segment("s", "ALL", condition(tt.kind, tt.operator, tt.value)), "OR",
+				all)))
+			for engineName, want := range map[string]string{"": tt.server, "1.38": tt.first, flipt.EngineClient: tt.client} {
 				a := e.Evaluate("checkout", user("user", tt.x, engineName))
+				if engineName == "1.38" {
+					a = first.Evaluate("checkout", user("user", tt.x, ""))
+				}
 				got := "no"
 				switch a.Reason {
 				case engine.ReasonRule:
@@ -99,20 +110,44 @@ func TestConditions(t *testing.T) {
 }
 
 func TestShares(t *testing.T) {
-	// The shares are 10% and 30%: the SDKs that evaluate locally stretch them to 100%, the server leaves 60% out.
-	e := evaluator(t, checkout(segment("s", "ALL", ""), "OR",
-		`{"variantKey":"a","rollout":10},{"variantKey":"b","rollout":30}`))
-	for engineName, want := range map[string]map[string]float64{
-		"": {"a": .1, "b": .3, "": .6}, flipt.EngineClient: {"a": .25, "b": .75},
-	} {
-		count := map[string]float64{}
-		for i := range 20000 {
-			count[e.Evaluate("checkout", user(fmt.Sprint(i), "", engineName)).Variation] += 1.0 / 20000
-		}
-		assert.Len(t, count, len(want))
-		for k, v := range want {
-			assert.InDelta(t, v, count[k], 0.02, k)
-		}
+	// The shares are 10% and 30%: the SDKs that evaluate locally and Flipt 2 stretch them to 100%, Flipt 1 leaves 60% out.
+	// The snapshots of Flipt 1 repeat them for each segment.
+	once := `{"variantKey":"a","rollout":10},{"variantKey":"b","rollout":30}`
+	one, two := segment("s", "ALL", ""), segment("s", "ALL", "")+","+segment("t", "ANY", "")
+	left, stretched := map[string]float64{"a": .1, "b": .3, "": .6}, map[string]float64{"a": .25, "b": .75}
+	tests := []struct {
+		name, version, segments, shares, engine string
+		want                                    map[string]float64
+	}{
+		{"unknown", "", one, once, "", stretched},
+		{"2", "2.14.3", one, once, "", stretched},
+		{"2, several segments", "2.14.3", two, once, "", stretched},
+		{"1", "v1.62.2", one, once, "", left},
+		{"1, several segments", "1.62.2", two, once + "," + once, "", left},
+		{"1.38, several segments", "1.38.0", two, once + "," + once, "", left},
+		{"repeated shares only come from Flipt 1", "", two, once + "," + once, "", left},
+		{"local", "1.62.2", one, once, flipt.EngineClient, stretched},
+		{"local, several segments", "1.62.2", two, once + "," + once, flipt.EngineClient, stretched},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := checkout(tt.segments, "OR", tt.shares)
+			if tt.version != "" {
+				raw = from(tt.version, raw)
+			}
+			e := evaluator(t, raw)
+			count := map[string]float64{}
+			for i := range 20000 {
+				count[e.Evaluate("checkout", user(fmt.Sprint(i), "", tt.engine)).Variation] += 1.0 / 20000
+			}
+			assert.Len(t, count, len(tt.want))
+			for k, v := range tt.want {
+				assert.InDelta(t, v, count[k], 0.02, k)
+			}
+			sent, err := flipt.Vendor{}.Render(e.File)
+			require.NoError(t, err)
+			assert.Equal(t, strings.Count(tt.shares, "variantKey"), strings.Count(string(sent), "variantKey"))
+		})
 	}
 }
 
@@ -129,9 +164,16 @@ func TestWarnings(t *testing.T) {
 		{"unknown operator", bad("STRING", "matches"), "matches nobody"},
 		{"unknown type", bad("OTHER", "eq"), "unknown type"},
 		{"lost type", bad("UNKNOWN", "eq"), "entityId.eq"},
-		{"numbers", bad("NUMBER", "isnotoneof"), "did the opposite"},
-		{"no share", checkout(segment("s", "ALL", ""), "OR", ""), "no distribution"},
-		{"repeated share", checkout(segment("s", "ALL", ""), "OR", all+","+all), "several times"},
+		{"numbers", bad("NUMBER", "isnotoneof"), "cannot be read (s); isnotoneof on numbers (s)"},
+		{"numbers of a known version", from("1.38.0", bad("NUMBER", "isnotoneof")), ""},
+		{"dates", bad("DATETIME", "gt"), "dates and booleans that cannot be read (s)"},
+		{"dates of Flipt 2", bytes.Replace(bad("DATETIME", "gt"), []byte("{"), []byte(`{"digest":"d",`), 1), ""},
+		{"shares", checkout(segment("s", "ALL", ""), "OR", `{"variantKey":"a","rollout":30}`), "100% (checkout)"},
+		{"shares of a known version", from("2.14.3", checkout(segment("s", "ALL", ""), "OR",
+			`{"variantKey":"a","rollout":30}`)), ""},
+		{"disabled", document(`{"key":"f","name":"f","enabled":false,"type":"BOOLEAN_FLAG_TYPE"}`), "boolean flag (f)"},
+		{"no share", from("1.38.0", checkout(segment("s", "ALL", ""), "OR", "")), "no distribution"},
+		{"no share, newer version", checkout(segment("s", "ALL", ""), "OR", ""), ""},
 		{"lost segment", checkout(segment("", "ALL", ""), "OR", all), "matches everybody"},
 		{"segments with the same key", checkout(segment("s", "ALL", "")+","+segment("s", "ANY", ""), "OR", all), "last one"},
 		{"unknown segment operator", checkout(segment("s", "ALL", ""), "XOR", all), "read as OR"},
@@ -233,11 +275,19 @@ func TestRefusedFiles(t *testing.T) {
 	raw := checkout(segment("fr", "ALL", condition("STRING", "eq", "fr")), "OR", all)
 	tests := map[string]func(f *flagfile.File){
 		"disable without offVariation": func(f *flagfile.File) { f.Flags["checkout"].Disable = true },
-		"requires":                     func(f *flagfile.File) { f.Flags["checkout"].Requires = []flagfile.Requirement{{Flag: "banner"}} },
-		"direct target":                func(f *flagfile.File) { f.Flags["checkout"].Targeting[0].If = &flagfile.Condition{Op: "string.eq"} },
-		"unknown segment":              func(f *flagfile.File) { delete(f.Segments, "fr") },
-		"not a key":                    func(f *flagfile.File) { f.Flags["checkout"].Variations["blue"] = 5 },
-		"salt":                         func(f *flagfile.File) { f.Flags["banner"].Targeting[0].Split.Salt = "x" },
+		"requires": func(f *flagfile.File) {
+			f.Flags["checkout"].Requires = []flagfile.Requirement{{Flag: "banner"}}
+		},
+		"direct target": func(f *flagfile.File) {
+			f.Flags["checkout"].Targeting[0].If = &flagfile.Condition{Op: "string.eq"}
+		},
+		"unknown segment": func(f *flagfile.File) { delete(f.Segments, "fr") },
+		"not a key":       func(f *flagfile.File) { f.Flags["checkout"].Variations["blue"] = 5 },
+		"version":         func(f *flagfile.File) { f.Source.Version = "latest" },
+		"repeat": func(f *flagfile.File) {
+			f.Flags["checkout"].Targeting[0].Split.Extra = map[string]any{"repeat": 0.5}
+		},
+		"salt": func(f *flagfile.File) { f.Flags["banner"].Targeting[0].Split.Salt = "x" },
 		"nested": func(f *flagfile.File) {
 			f.Segments["fr"].Rules[0].If.All[0] = flagfile.Condition{Any: []flagfile.Condition{{Op: "string.eq"}}}
 		},

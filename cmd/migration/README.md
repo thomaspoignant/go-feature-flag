@@ -176,7 +176,9 @@ OpenFeature providers do not know these fields.
   `"engine": "client"` next to `entityId` and `context`, because the comparison uses the engine of the SDKs. An
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
   `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
-  their token must be in `serverKeys`. The evaluation API was compared with Flipt 1.38.0 only.
+  their token must be in `serverKeys`. A `<namespace>/no-token` in
+  `clientKeys` opens only the evaluation API. That API answers like the version of Flipt in `source.version`, which the
+  import reads or `--server-version` gives. It was compared with Flipt 1.38.0, 1.62.2 and the 2.x development branch.
 - GrowthBook: the document has the same fields as the original one; only `dateUpdated` changes, with the time of the flag
   file. When GrowthBook encrypts the features, set `decryptionKey: ${NAME}` in the environment to encrypt them again.
   Without it they are sent in clear, which the SDKs accept; the import prints a warning.

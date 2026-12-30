@@ -3,7 +3,9 @@ package flagsmith
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -38,22 +40,43 @@ var (
 		"12345678901234567890", 1e15, 1e16, 1e21, 1e-5, 0.1, 9007199254740993.0, "red",
 	}
 	values = []any{"red", "blue", "", 5, 0, true, false, nil, `{"a": 1}`, "5", 12.5, 1000000,
-		json.Number("9007199254740993")}
+		json.Number("9007199254740993"), json.Number("5.0"), json.Number("1e3"), "next line\u0085", "\u0085"}
+	// rareNames are the names of features and traits that need care in a path.
+	rareNames = []string{"", "7", "10", "it's", `say "yes"`, `back\slash`, "line\nfeed", "with.dot", "été", "a\u0085"}
 )
+
+// inPath writes a name in a path.
+func (g *generator) inPath(name string) string {
+	data, err := json.Marshal(name)
+	if err != nil {
+		return ""
+	}
+	if g.chance(2) || strings.Contains(name, `"`) {
+		return "[" + string(data) + "]"
+	}
+	return "['" + strings.ReplaceAll(strings.Trim(string(data), `"`), "'", `\'`) + "']"
+}
 
 // RandomEnvironment implements prove.Reference.
 func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 	g := &generator{r: r, goSDK: python() == ""}
-	features := make([]obj, count)
+	features, first := make([]obj, count), g.r.IntN(len(rareNames))
 	states := make([]any, count)
 	for i := range features {
 		features[i] = obj{"id": 100 + i, "name": fmt.Sprintf("feature-%d", i), "type": "STANDARD"}
 		if g.chance(6) {
 			features[i]["name"] = fmt.Sprintf("feature_%d", i)
 		}
+		if g.chance(12) && i < len(rareNames) {
+			features[i]["name"] = rareNames[(i+first)%len(rareNames)]
+		}
 		states[i] = g.state(features[i])
 	}
 	var segments []any
+	ids := g.r.Perm(1 + count)
+	if !g.chance(4) {
+		slices.Sort(ids)
+	}
 	for i := range 1 + count {
 		// The segment reads the features before floor, and overrides the next ones: there is no circular reference.
 		floor := g.r.IntN(count)
@@ -73,8 +96,12 @@ func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 			rules = []any{}
 		}
 		segments = append(segments, obj{
-			"id": 1 + i*7, "name": fmt.Sprintf("segment %d", i), "rules": rules, "feature_states": overrides,
+			"id": 1 + ids[i]*7, "name": fmt.Sprintf("segment %d", i), "rules": rules, "feature_states": overrides,
 		})
+	}
+	if g.chance(20) { // defined twice
+		segments = append(segments, maps.Clone(segments[g.r.IntN(len(segments))].(obj)))
+		segments[len(segments)-1].(obj)["name"] = "again"
 	}
 	var identities []any
 	for i := range g.r.IntN(8) {
@@ -130,6 +157,9 @@ func (g *generator) state(feature obj) obj {
 	if g.chance(4) {
 		fs["django_id"] = nil
 	}
+	if g.chance(10) {
+		fs["metadata"] = obj{"experiment": obj{"id": 4, "name": "exp", "in_experiment": g.chance(2)}}
+	}
 	if !g.chance(2) {
 		return fs
 	}
@@ -148,6 +178,9 @@ func (g *generator) state(feature obj) obj {
 		}
 		if byUUID {
 			o["id"] = nil
+		}
+		if g.goSDK && g.chance(40) { // the Python SDK refuses it
+			o["id"], o["mv_fs_value_uuid"] = nil, ""
 		}
 		if g.chance(2) {
 			o["multivariate_feature_option"] = obj{"id": i + 1, "value": pick(g, values...), "key": fmt.Sprintf("variant-%d",
@@ -193,7 +226,8 @@ func (g *generator) rule(depth int, readable []obj) obj {
 func (g *generator) condition(readable []obj) obj {
 	property := pick(g, traitNames...)
 	if g.chance(6) {
-		property = pick(g, "$.identity.traits."+property, "$.identity.traits['"+property+"']", "$.identity.identifier",
+		property = pick(g, "$.identity.traits."+property, "$.identity.traits"+g.inPath(pick(g, rareNames...)),
+			"$.identity.traits"+g.inPath(pick(g, rareNames...)), "$.identity.traits['"+property+"']", "$.identity.identifier",
 			"$.identity.key", "$.environment.name", "$.environment.key", "$.environment['name']", "$.identity.traits",
 			"$.environment.missing")
 	}
@@ -202,13 +236,19 @@ func (g *generator) condition(readable []obj) obj {
 	}
 	if len(readable) > 0 && g.chance(5) {
 		name := pick(g, readable...)["name"].(string)
-		field := pick(g, "enabled", "value", "variant", "reason", "name", "nothing")
-		property = pick(g, "$.flags['"+name+"']."+field, "$.features['"+name+"'].enabled")
+		field := pick(g, "enabled", "value", "value", "variant", "reason", "name", "nothing", "metadata.id",
+			"metadata.experiment.name")
+		state := pick(g, "enabled", "value", "name", "key", "metadata.id", "metadata.feature_id", "metadata.experiment.name")
+		property = pick(g, "$.flags"+g.inPath(name)+"."+field, "$.features"+g.inPath(name)+"."+state)
 		if g.chance(30) {
 			property = "$.flags.missing.enabled"
 		}
-		return c(pick(g, "EQUAL", "EQUAL", "NOT_EQUAL", "IS_SET", "IS_NOT_SET", "IN", "CONTAINS"),
-			pick(g, "true", "false", "red", "variant-0", "5", "", "1000000", "9007199254740993", "DEFAULT",
+		if g.chance(4) {
+			return c("PERCENTAGE_SPLIT", pick(g, "20", "50", "80"))
+		}
+		return c(pick(g, "EQUAL", "EQUAL", "NOT_EQUAL", "IS_SET", "IS_NOT_SET", "IN", "CONTAINS", "GREATER_THAN", "REGEX"),
+			pick(g, "5.0", "exp", "101", "1000.0", "0", "true", "false", "red", "variant-0", "5", "", "1000000",
+				"9007199254740993", "DEFAULT",
 				"STATIC", "SPLIT; weight=50.0", name))
 	}
 	switch g.r.IntN(9) {

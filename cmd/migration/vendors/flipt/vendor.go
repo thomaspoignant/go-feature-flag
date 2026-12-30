@@ -11,6 +11,7 @@
 package flipt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,7 +60,8 @@ const (
 // environment/namespace.
 func (Vendor) Fetch(ctx context.Context, o vendors.FetchOptions) ([]vendors.Environment, error) {
 	if len(o.Snapshot) > 0 {
-		return []vendors.Environment{{Project: o.Project, Name: "snapshot", Raw: o.Snapshot}}, nil
+		raw, err := withVersion(o.Snapshot, o.Version)
+		return []vendors.Environment{{Project: o.Project, Name: "snapshot", Raw: raw}}, err
 	}
 	c := client{http: o.Client, base: strings.TrimSuffix(o.URL, "/")}
 	if c.http == nil {
@@ -97,9 +100,19 @@ func (Vendor) Fetch(ctx context.Context, o vendors.FetchOptions) ([]vendors.Envi
 	}
 	out := make([]vendors.Environment, 0, len(targets))
 	for _, t := range targets {
+		version := o.Version
+		if version == "" {
+			var err error
+			if version, err = c.version(ctx, t.token); err != nil {
+				return nil, fmt.Errorf("version of the server: %w", err)
+			}
+		}
 		raw, err := c.get(ctx, snapshotPath+url.PathEscape(t.namespace), t.token)
 		if err != nil {
 			return nil, fmt.Errorf("namespace %q: %w", t.namespace, err)
+		}
+		if raw, err = withVersion(raw, version); err != nil {
+			return nil, err
 		}
 		out = append(out, vendors.Environment{Project: c.environment, Name: t.namespace, Raw: raw})
 	}
@@ -121,6 +134,10 @@ func (c client) namespaces(ctx context.Context, token string) ([]string, error) 
 			path += "?pageToken=" + url.QueryEscape(page)
 		}
 		data, err := c.get(ctx, path, token)
+		var refused *statusError
+		if page == "" && errors.As(err, &refused) && refused.code == http.StatusNotFound {
+			return c.namespaces2(ctx, token)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -150,6 +167,52 @@ func (c client) namespaces(ctx context.Context, token string) ([]string, error) 
 	return nil, errors.New("the list never ends")
 }
 
+// namespaces2 is namespaces for Flipt 2.
+func (c client) namespaces2(ctx context.Context, token string) ([]string, error) {
+	environment := url.PathEscape(cmp.Or(c.environment, defaultNamespace))
+	data, err := c.get(ctx, "/api/v2/environments/"+environment+"/namespaces", token)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Key string `json:"key"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, err
+	}
+	if len(list.Items) == 0 {
+		return nil, errors.New("there is none")
+	}
+	out := make([]string, len(list.Items))
+	for i, ns := range list.Items {
+		out[i] = ns.Key
+	}
+	return out, nil
+}
+
+// version is empty when the server does not say it.
+func (c client) version(ctx context.Context, token string) (string, error) {
+	data, err := c.get(ctx, "/meta/info", token)
+	var refused *statusError
+	switch {
+	case errors.As(err, &refused) && slices.Contains(
+		[]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, refused.code):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return versionOf(data), nil
+}
+
+type statusError struct {
+	code   int
+	status string
+}
+
+func (e *statusError) Error() string { return "the server of Flipt answered " + e.status }
+
 func (c client) get(ctx context.Context, path, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
@@ -168,7 +231,7 @@ func (c client) get(ctx context.Context, path, token string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the server of Flipt answered %s", resp.Status)
+		return nil, &statusError{resp.StatusCode, resp.Status}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxDocument))
 }

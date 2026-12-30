@@ -1,11 +1,14 @@
 package flagsmith_test
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -127,11 +130,16 @@ func TestWarnings(t *testing.T) {
 		{"division by zero", oneCondition("MODULO", "x", "0|1"), "divides by zero"},
 		{"unknown operator", oneCondition("NEW_ONE", "x", "a"), "unknown operator"},
 		{"wildcard", oneCondition("EQUAL", "$.identity.traits.*", "a"), "not supported"},
+		{"options of a feature", oneCondition("EQUAL", "$.features.checkout.variants[0].value", "a"), "not supported"},
+		{"priority of a feature", oneCondition("EQUAL", "$.features.checkout.priority", "a"), "not supported"},
+		{"number in a condition", bytes.Replace(oneCondition("EQUAL", "x", "ONE"), []byte(`"ONE"`), []byte("1"), 1),
+			"that is not a text"},
+		{"half of a character", oneCondition("EQUAL", "x", "HALF"), "half of a character"},
 		{"loop", oneCondition("EQUAL", "$.flags.checkout.enabled", "true"), "depends on itself"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, warnings, err := flagsmith.Vendor{}.Import(tt.raw)
+			_, warnings, err := flagsmith.Vendor{}.Import(bytes.Replace(tt.raw, []byte("HALF"), []byte(`\ud83d`), 1))
 			require.NoError(t, err)
 			var all []string
 			for _, w := range warnings {
@@ -384,11 +392,92 @@ func TestSameDocument(t *testing.T) {
 	require.Len(t, env.Identities, 1)
 	assert.JSONEq(t, `[{"trait_key":"n","trait_value":5}]`, string(env.Identities[0].Traits))
 
+	assert.Contains(t, string(roundTrip(t, raw)), `"value":5.0`)
+
 	_, warnings, err := flagsmith.Vendor{}.Import(raw)
 	require.NoError(t, err)
-	assert.Contains(t, fmt.Sprint(warnings), "5.0 is served without decimals")
 	assert.NotContains(t, fmt.Sprint(warnings), "malformed document")
 	_, warnings, err = flagsmith.Vendor{}.Import([]byte(strings.Replace(string(raw), `"name":"s",`, "", 1)))
 	require.NoError(t, err)
 	assert.Contains(t, fmt.Sprint(warnings), `malformed document: segment without "name" (1 times)`)
+}
+
+// TestUnusualDocuments covers documents that the SDKs accept, with the answers of the Python core and of the Go SDK.
+func TestUnusualDocuments(t *testing.T) {
+	feature := func(name, value, more string) string {
+		id := map[string]string{`"f"`: "101"}[name]
+		return `{"feature":{"id":` + cmp.Or(id, "100") + `,"name":` + name + `},"enabled":true,"django_id":44,
+			"feature_state_value":` + value + more + `}`
+	}
+	segment := func(id, conditions, state string) string {
+		return `{"id":` + id + `,"name":"s` + id + `","rules":[{"type":"ALL","rules":[],"conditions":[` + conditions +
+			`]}],"feature_states":[` + state + `]}`
+	}
+	reads := func(property, operator, value string) string {
+		return `{"operator":"` + operator + `","property_":` + strconv.Quote(property) + `,"value":"` + value + `"}`
+	}
+	environment := func(segments, states string) string {
+		return `{"id":1,"name":"e","api_key":"k","updated_at":"2024-01-01T00:00:00Z","project":{"id":1,"name":"p",
+			"organisation":{"id":1,"name":"o"},"segments":[` + segments + `]},"feature_states":[` + states + `],
+			"identity_overrides":[{"identifier":"boss","identity_features":[` + feature(`"f"`, "5", "") + `]}]}`
+	}
+	priority := `,"feature_segment":{"priority":1}`
+	options := `,"multivariate_feature_state_values":[
+		{"percentage_allocation":100.0,"multivariate_feature_option":{"value":"a"}},
+		{"percentage_allocation":100.0,"multivariate_feature_option":{"value":"b"}}]`
+	when := func(property, operator, value string) string {
+		return environment(segment("7", reads(property, operator, value), feature(`"f"`, `"yes"`, priority)),
+			feature(`"f"`, `"no"`, "")+`,`+feature(`"it's"`, "5.0", ""))
+	}
+	tests := []struct {
+		name, raw     string
+		server, goSDK any
+		document      string // must be in our document
+	}{
+		{"feature without a name", environment("", feature(`""`, "1", "")), nil, nil, `"name":""`},
+		{"options without id", environment("", feature(`"f"`, `"no"`, options)), "a", "a", `"value":"b"`},
+		{"segment defined twice", environment(segment("7", "", feature(`"f"`, `"first"`, priority))+`,`+
+			segment("7", "", feature(`"f"`, `"last"`, priority)), feature(`"f"`, `"no"`, "")), "last", "last", ""},
+		{"same priority, the higher id first", environment(segment("9", "", feature(`"f"`, `"nine"`, priority))+`,`+
+			segment("7", "", feature(`"f"`, `"seven"`, priority)), feature(`"f"`, `"no"`, "")), "nine", "nine", ""},
+		{"key of a feature", when("$.features.f.key", "EQUAL", "44"), "yes", "yes", `"django_id":44`},
+		{"id of a feature in a flag", when(`$.flags["it's"].metadata.id`, "EQUAL", "100"), "yes", "no", ""},
+		{"id of a feature", when(`$.features['it\'s'].metadata.id`, "EQUAL", "100"), "yes", "no", ""},
+		{"id of a feature, in Go", when(`$.Features["it's"].Metadata.FeatureID`, "EQUAL", "100"), "no", "yes", ""},
+		{"decimals", when(`$.flags["it's"].value`, "REGEX", `^5\\.0$`), "yes", "no", `"feature_state_value":5.0`},
+		{"escaped trait", when(`$.identity.traits["\u00e9\n"]`, "EQUAL", "1"), "yes", "yes", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ours := string(roundTrip(t, []byte(tt.raw)))
+			assert.Contains(t, ours, tt.document)
+			for _, raw := range []string{tt.raw, ours} {
+				for name, want := range map[string]any{"": tt.server, flagsmith.EngineGo: tt.goSDK} {
+					user := map[string]any{"identifier": "u", "traits": map[string]any{"é\n": "1"}, "engine": name}
+					value, _ := evaluator(t, []byte(raw)).Evaluate("f", user).Value.(map[string]any)
+					assert.Equal(t, want, value["value"], "engine %q", name)
+				}
+			}
+		})
+	}
+	t.Run("identity override", func(t *testing.T) {
+		e := evaluator(t, []byte(when("x", "IS_SET", "")))
+		for name, want := range map[string]any{"": 5.0, flagsmith.EngineGo: "5"} { // the Go SDK makes a text of it
+			a := e.Evaluate("f", map[string]any{"identifier": "boss", "engine": name})
+			assert.Equal(t, want, a.Value.(map[string]any)["value"], "engine %q", name)
+		}
+	})
+	t.Run("priorities", func(t *testing.T) {
+		file, _, err := flagsmith.Vendor{}.Import([]byte(tests[3].raw))
+		require.NoError(t, err)
+		ours, err := flagsmith.Vendor{}.Render(file)
+		require.NoError(t, err)
+		assert.Equal(t, 2, strings.Count(string(ours), `"priority":0`))
+		rules := file.Flags["f"].Targeting // the segments keep their order, so the priorities must say it
+		rules[1], rules[2] = rules[2], rules[1]
+		rules[1].Extra, rules[2].Extra = nil, rules[1].Extra
+		ours, err = flagsmith.Vendor{}.Render(file)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(ours), `"priority":0`))
+	})
 }

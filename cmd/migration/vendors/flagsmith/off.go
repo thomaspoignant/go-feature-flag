@@ -16,26 +16,31 @@ var _ engine.Resolver = dialect{}
 // and of the identities are left out. Its value is the one of offVariation, or else of the default rule.
 func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
 	return file.ResolveOff(func(f *flagfile.Flag) error {
-		var value any
+		var state map[string]any
 		if f.OffVariation == nil {
-			value = defaultState(f)["value"]
+			state = defaultState(f)
 		} else {
 			v, ok := f.Variations[*f.OffVariation].(map[string]any)
 			if !ok {
 				return fmt.Errorf(`offVariation %q must exist and have the fields "enabled" and "value"`, *f.OffVariation)
 			}
-			value = v["value"]
+			state = v
 		}
+		value := valueOf(state)
 		off := ""
 		for _, name := range slices.Sorted(maps.Keys(f.Variations)) {
 			v, ok := f.Variations[name].(map[string]any)
-			if ok && v["enabled"] == false && reflect.DeepEqual(v["value"], value) &&
+			if ok && v["enabled"] == false && reflect.DeepEqual(valueOf(v), value) &&
 				(off == "" || f.OffVariation != nil && name == *f.OffVariation) {
 				off = name
 			}
 		}
 		if off == "" {
-			off = f.AddVariation("off", map[string]any{"enabled": false, "value": value})
+			disabled := map[string]any{"enabled": false, fieldValue: value.v}
+			if value.decimals {
+				disabled[fieldDecimals] = true
+			}
+			off = f.AddVariation("off", disabled)
 		}
 		f.OffVariation, f.DefaultRule = &off, &flagfile.Rule{Variation: &off}
 		f.Targeting, f.Requires = nil, nil

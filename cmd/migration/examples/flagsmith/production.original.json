@@ -70,7 +70,7 @@
     {
      "id": 1040,
      "mv_fs_value_uuid": "00000000-0000-4000-8000-000000000006",
-     "percentage_allocation": 30,
+     "percentage_allocation": 30.0,
      "multivariate_feature_option": {
       "id": 1,
       "value": "green"
@@ -79,7 +79,7 @@
     {
      "id": 1041,
      "mv_fs_value_uuid": "00000000-0000-4000-8000-000000000007",
-     "percentage_allocation": 20,
+     "percentage_allocation": 20.0,
      "multivariate_feature_option": {
       "id": 2,
       "value": "red"

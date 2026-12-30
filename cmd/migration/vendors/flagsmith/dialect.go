@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -278,36 +279,46 @@ func (st *state) answer(e *engine.Eval, name string) *engine.Answer {
 func (st *state) lookup(e *engine.Eval, p *path) any {
 	names, file := p.names, e.Engine.File
 	var v any
-	switch names[0] {
+	switch st.field(names[0]) {
 	case "environment":
-		v = map[string]any{"key": text(file.Extra, extraAPIKey), "name": file.Source.Environment}[names[1]]
+		switch st.field(names[1]) {
+		case "key":
+			v = text(file.Extra, extraAPIKey)
+		case "name":
+			v = file.Source.Environment
+		}
 		names = names[2:]
 	case "identity":
 		if !st.hasIdentity {
 			return nil
 		}
-		switch names[1] {
+		switch st.field(names[1]) {
 		case "identifier":
 			v = st.identifier
 		case "key":
 			v = st.identityKey(file)
-		case "traits":
+		case contextTraits:
 			v = st.traits
 		}
 		names = names[2:]
-	case "flags", "features":
-		if len(names) != 3 {
+	case "features":
+		if len(names) < 3 {
 			return nil
 		}
-		if names[0] == "features" {
-			v = featureField(file, names[1], names[2])
-			if st.goSDK {
-				v = flagfile.Rounded(v)
-			}
-		} else if a := st.answer(e, names[1]); a != nil {
+		v = st.featureField(file, names[1], st.field(names[2]))
+		if st.goSDK {
+			v = flagfile.Rounded(v)
+		}
+		names = st.fields(names[3:])
+	case rootFlags:
+		// The Go SDK reads no deeper, and wants the exact name.
+		if len(names) < 3 || st.goSDK && (len(names) > 3 || names[0] != rootFlags) {
+			return nil
+		}
+		if a := st.answer(e, names[1]); a != nil {
 			v = st.flagField(file, names[1], names[2], *a)
 		}
-		names = nil
+		names = names[3:]
 	}
 	for _, name := range names {
 		object, ok := v.(map[string]any)
@@ -323,19 +334,82 @@ func (st *state) lookup(e *engine.Eval, p *path) any {
 	return nil
 }
 
+const rootFlags = "flags"
+
+// field gives the name of a field of the evaluation context: the Go SDK accepts it with any case.
+func (st *state) field(name string) string {
+	if st.goSDK {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+func (st *state) fields(names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = st.field(name)
+	}
+	return out
+}
+
+// Fields of the metadata of a feature.
+const (
+	fieldMetadata = "metadata"
+	fieldID       = "id"
+)
+
 // featureField reads the default state of a feature.
-func featureField(file *flagfile.File, name, field string) any {
+func (st *state) featureField(file *flagfile.File, name, field string) any {
 	f := file.Flags[name]
 	if f == nil || f.DefaultRule == nil {
 		return nil
 	}
 	switch field {
-	case "enabled", "value":
+	case "enabled":
 		return defaultState(f)[field]
+	case fieldValue:
+		return st.value(defaultState(f))
 	case "name":
 		return name
+	case "key":
+		return stateKey(name, f.DefaultRule)
+	case fieldMetadata:
+		return st.metadata(file, name, f.DefaultRule)
 	}
 	return nil
+}
+
+const fieldValue = "value"
+
+// value reads the value of a state. For the Python core, 5.0 is not a whole number.
+func (st *state) value(v map[string]any) any {
+	if f, ok := v[fieldValue].(float64); ok && v[fieldDecimals] == true && !st.goSDK {
+		data, err := json.Marshal(nativeValue{v: f, decimals: true})
+		if err == nil {
+			return json.Number(data)
+		}
+	}
+	return v[fieldValue]
+}
+
+// metadata is what the evaluators know about a feature. The Go SDK has its own names.
+func (st *state) metadata(file *flagfile.File, name string, rule *flagfile.Rule) map[string]any {
+	id := integer(file.Flags[name].Extra, extraID)
+	if id == 0 {
+		id = featureIDs(file)[name]
+	}
+	experiment, _ := rule.Extra[extraExperiment].(map[string]any)
+	if !st.goSDK {
+		return map[string]any{fieldID: id, extraExperiment: experiment}
+	}
+	out := map[string]any{"feature_id": id, "featureid": id}
+	if experiment != nil {
+		in, label := flagged(experiment, "in_experiment"), text(experiment, "name")
+		out[extraExperiment] = map[string]any{
+			fieldID: integer(experiment, fieldID), "name": label, "in_experiment": in, "inexperiment": in,
+		}
+	}
+	return out
 }
 
 // defaultState is what the environment gives when nothing is chosen for a user.
@@ -356,15 +430,8 @@ func defaultState(f *flagfile.Flag) map[string]any {
 func (st *state) flagField(file *flagfile.File, name, field string, a engine.Answer) any {
 	v, _ := a.Value.(map[string]any)
 	switch field {
-	case "value":
-		if st.goSDK {
-			value := flagfile.Rounded(v[field])
-			if a.Reason == engine.ReasonRule && targetsIdentities(&file.Flags[name].Targeting[a.Rule]) {
-				return goOverride(value)
-			}
-			return value
-		}
-		return v[field]
+	case fieldValue:
+		return st.value(v)
 	case "enabled":
 		return v[field]
 	case "name":
@@ -376,8 +443,36 @@ func (st *state) flagField(file *flagfile.File, name, field string, a engine.Ans
 		if _, variant := st.describe(file, name, a); variant != "" {
 			return variant
 		}
+	case fieldMetadata:
+		if st.goSDK {
+			return nil
+		}
+		rule := file.Flags[name].DefaultRule
+		if a.Reason == engine.ReasonRule {
+			rule = &file.Flags[name].Targeting[a.Rule]
+		}
+		if targetsIdentities(rule) {
+			rule = &flagfile.Rule{} // the evaluators do not keep the experiment of an identity override
+		}
+		return st.metadata(file, name, rule)
 	}
 	return nil
+}
+
+// Finish implements engine.Finisher. The Go SDK reads every number in 64 bits, and makes a text of the value of an
+// identity override.
+func (dialect) Finish(e *engine.Eval, a engine.Answer) engine.Answer {
+	st, _ := e.Prepared.(*state)
+	v, ok := a.Value.(map[string]any)
+	if st == nil || !st.goSDK || !ok {
+		return a
+	}
+	value := flagfile.Rounded(v[fieldValue])
+	if a.Reason == engine.ReasonRule && targetsIdentities(&e.FlagDef(e.FlagKey).Targeting[a.Rule]) {
+		value = goOverride(value)
+	}
+	a.Value = map[string]any{"enabled": v["enabled"], fieldValue: value}
+	return a
 }
 
 func targetsIdentities(rule *flagfile.Rule) bool {
@@ -486,12 +581,25 @@ func checkCondition(c *flagfile.Condition) []string {
 	if !strings.HasPrefix(c.Attribute, "$.") {
 		return out
 	}
-	p := parsePath(c.Attribute, false)
-	switch {
-	case p == nil && strings.ContainsAny(c.Attribute, "[*?") || strings.Contains(c.Attribute, ".."):
-		add("the path %q is not supported: it is read as the name of a trait", c.Attribute)
-	case p != nil && !slices.Contains([]string{"identity", "environment", "flags", "features"}, p.names[0]):
-		add("the path %q is not supported: it is seen as missing", c.Attribute)
+	for _, goSDK := range []bool{false, true} {
+		p, st := parsePath(c.Attribute, goSDK), &state{goSDK: goSDK}
+		if p == nil {
+			if strings.ContainsAny(c.Attribute, "[*?") || strings.Contains(c.Attribute, "..") {
+				add("the path %q is not supported: it is read as the name of a trait", c.Attribute)
+				break
+			}
+			continue
+		}
+		root, field := st.field(p.names[0]), ""
+		if len(p.names) > 2 {
+			field = st.field(p.names[2])
+		}
+		// The SDKs in local evaluation get the same path, but the order of the segments and of the options is ours.
+		if root == "segments" || root == "targetedfeaturenames" || root == "features" &&
+			slices.Contains([]string{"variants", "priority"}, field) {
+			add("the path %q is not supported: it is seen as missing", c.Attribute)
+			break
+		}
 	}
 	return out
 }
@@ -579,9 +687,9 @@ func (l *leaf) textValue() string {
 func serverList(s string) []string {
 	if strings.HasPrefix(s, "[") {
 		var list []any
-		dec := json.NewDecoder(strings.NewReader(s))
+		dec := json.NewDecoder(strings.NewReader(withoutConstants(s)))
 		dec.UseNumber()
-		if dec.Decode(&list) == nil && !dec.More() {
+		if dec.Decode(&list) == nil && !hasMore(dec) {
 			out := make([]string, len(list))
 			for i, v := range list {
 				out[i] = pythonText(v)
@@ -590,6 +698,24 @@ func serverList(s string) []string {
 		}
 	}
 	return strings.Split(s, ",")
+}
+
+func hasMore(dec *json.Decoder) bool {
+	_, err := dec.Token()
+	return !errors.Is(err, io.EOF)
+}
+
+// pythonConstants finds the numbers that Python accepts in JSON and Go does not, and the texts to skip them there.
+var pythonConstants = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|NaN|-?Infinity`) //nolint:gochecknoglobals
+
+// withoutConstants writes them as texts.
+func withoutConstants(s string) string {
+	return pythonConstants.ReplaceAllStringFunc(s, func(m string) string {
+		if text, ok := map[string]string{"NaN": `"nan"`, "Infinity": `"inf"`, "-Infinity": `"-inf"`}[m]; ok {
+			return text
+		}
+		return m
+	})
 }
 
 func (l *leaf) serverModulo(v value) bool {

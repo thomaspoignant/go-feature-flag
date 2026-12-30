@@ -44,7 +44,15 @@ const (
 	extraSegmentOrder = "segmentOrder"
 	// The traits of the document, by identity. Only the Node.js SDK reads them: it adds the ones of the application.
 	extraIdentityTraits = "identityTraits"
+	// On a segment rule: its priority in Flagsmith is the one of the rule before. The Python core and the Go SDK then use
+	// the first segment of the list, and the Node.js SDK the one of lowest id.
+	extraSamePriority = "samePriority"
+	// On a default rule without split: the id of the feature state, kept when a condition reads $.features.<name>.key.
+	extraStateKey = "stateKey"
 )
+
+// fieldDecimals is in the variations: the whole number "value" is written with decimals, like 5.0.
+const fieldDecimals = "decimals"
 
 // Import implements vendors.Vendor.
 func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
@@ -95,6 +103,7 @@ type importer struct {
 	file       *flagfile.File
 	warnings   []vendors.Warning
 	usesTraits bool
+	readsKeys  bool
 }
 
 // override is a feature state that replaces the one of the environment.
@@ -111,11 +120,9 @@ func (im *importer) warn(flag, segment, message string) {
 
 func (im *importer) run() error {
 	segments := map[string][]override{}
+	im.sameSegments()
 	for _, s := range im.env.Project.Segments {
 		key := strconv.Itoa(s.ID)
-		if im.file.Segments[key] != nil {
-			return fmt.Errorf("two segments have the id %d", s.ID)
-		}
 		im.file.Segments[key] = im.segment(key, s)
 		for _, fs := range s.States {
 			o := override{state: fs, segment: s, priority: math.Inf(1)}
@@ -156,6 +163,23 @@ func (im *importer) run() error {
 	im.environmentWarnings()
 	im.cycles()
 	return nil
+}
+
+// sameSegments keeps the last definition of the segments having the same id, at the place of the first one.
+func (im *importer) sameSegments() {
+	places := map[int]int{}
+	var list []*nativeSegment
+	for _, s := range im.env.Project.Segments {
+		i, ok := places[s.ID]
+		if !ok {
+			places[s.ID] = len(list)
+			list = append(list, s)
+			continue
+		}
+		im.warn("", strconv.Itoa(s.ID), "defined twice: like in Flagsmith, the last definition is used")
+		list[i] = s
+	}
+	im.env.Project.Segments = list
 }
 
 // keepOrder remembers the order of the document.
@@ -263,6 +287,13 @@ func (im *importer) flag(name string, fs *nativeState, overrides []override) (*f
 		return nil, err
 	}
 	f.DefaultRule = &def
+	if key := fs.hashKey(); im.readsKeys && def.Split == nil && key != "" {
+		if def.Extra == nil {
+			def.Extra = map[string]any{}
+		}
+		def.Extra[extraStateKey] = key
+	}
+	same := samePriority(overrides)
 	for i, o := range overrides {
 		if id := o.state.Feature.ID; id != fs.Feature.ID {
 			im.warn(name, "", fmt.Sprintf("malformed document: the feature has two ids, %d is used and not %d", fs.Feature.ID,
@@ -279,6 +310,12 @@ func (im *importer) flag(name string, fs *nativeState, overrides []override) (*f
 			r, err = im.serve(name, f, "segment-"+key, "segment-"+key+"-", o.state)
 			r.Kind, r.Name = kindSegment, o.segment.Name
 			r.If = &flagfile.Condition{Op: opSegment, Values: []any{key}}
+			if same[i] && err == nil {
+				if r.Extra == nil {
+					r.Extra = map[string]any{}
+				}
+				r.Extra[extraSamePriority] = true
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -286,6 +323,23 @@ func (im *importer) flag(name string, fs *nativeState, overrides []override) (*f
 		f.Targeting = append(f.Targeting, r)
 	}
 	return f, nil
+}
+
+// samePriority finds the overrides having the priority of the one before, when the order of their ids is not the one of
+// the document.
+func samePriority(list []override) []bool {
+	out := make([]bool, len(list))
+	for start := 0; start < len(list); {
+		end, sorted := start+1, true
+		for ; end < len(list) && list[start].segment != nil && list[end].priority == list[start].priority; end++ {
+			sorted = sorted && list[end-1].segment.ID <= list[end].segment.ID
+		}
+		for i := start + 1; i < end && !sorted; i++ {
+			out[i] = true
+		}
+		start = end
+	}
+	return out
 }
 
 // add registers a variation: in Flagsmith an answer is a state and a value.
@@ -300,10 +354,6 @@ func (im *importer) add(flag string, f *flagfile.Flag, name string, enabled bool
 				"last digits, one in YAML loses them", n))
 		}
 	}
-	if value.decimals != "" {
-		im.warn(flag, "", fmt.Sprintf("the value %s is served without decimals: Python, Java and other languages that "+
-			"tell whole numbers from the others get an integer", value.decimals))
-	}
 	unique := name
 	for i := 2; ; i++ {
 		if _, ok := f.Variations[unique]; !ok {
@@ -311,7 +361,11 @@ func (im *importer) add(flag string, f *flagfile.Flag, name string, enabled bool
 		}
 		unique = fmt.Sprintf("%s-%d", name, i)
 	}
-	f.Variations[unique] = map[string]any{"enabled": enabled, "value": value.v}
+	state := map[string]any{"enabled": enabled, fieldValue: value.v}
+	if value.decimals {
+		state[fieldDecimals] = true
+	}
+	f.Variations[unique] = state
 	f.VariationOrder = append(f.VariationOrder, unique)
 	return unique
 }
@@ -332,16 +386,13 @@ func (im *importer) serve(
 	if split.Salt == "" {
 		return r, errors.New("a multivariate feature state has no id")
 	}
-	options, err := sortOptions(fs.Options)
-	if err != nil {
-		return r, err
-	}
+	options := sortOptions(fs.Options)
 	switch fs.ID.v.(type) {
 	case nil, float64, json.Number:
 	default:
 		im.warn(flag, "", "malformed document: a django_id is not a number, the SDKs do not agree on the split")
 	}
-	if fs.ID.decimals != "" || fs.ID.v == 0.0 {
+	if fs.ID.decimals || fs.ID.v == 0.0 {
 		im.warn(flag, "", "malformed document: a django_id is 0 or has decimals, the SDKs do not agree on the split")
 	}
 	total := 0.0
@@ -374,8 +425,9 @@ func (im *importer) serve(
 	return r, nil
 }
 
-// sortOptions puts the options in the order Flagsmith goes through them: by id, or by UUID read as a number.
-func sortOptions(list []nativeOption) ([]nativeOption, error) {
+// sortOptions puts the options in the order Flagsmith goes through them: by id, or by UUID read as a number. The ones
+// without id are the last ones, like in the Go SDK; the others refuse the document.
+func sortOptions(list []nativeOption) []nativeOption {
 	type ranked struct {
 		nativeOption
 		rank *big.Int
@@ -389,7 +441,8 @@ func sortOptions(list []nativeOption) ([]nativeOption, error) {
 		}
 		digits := strings.ReplaceAll(o.UUID, "-", "")
 		if digits == "" || !isHex(digits) {
-			return nil, errors.New("a multivariate option has no id")
+			all[i].rank.SetInt64(math.MaxInt64)
+			continue
 		}
 		all[i].rank.SetString(digits, 16)
 	}
@@ -398,7 +451,7 @@ func sortOptions(list []nativeOption) ([]nativeOption, error) {
 	for i := range all {
 		out[i] = all[i].nativeOption
 	}
-	return out, nil
+	return out
 }
 
 func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {
@@ -464,6 +517,10 @@ func (im *importer) condition(segment string, n nativeCondition) flagfile.Condit
 		c.Values = []any{string(data)}
 		im.warn("", segment, fmt.Sprintf("malformed document: the value %s of a condition is not a text; it is read "+
 			"as one, but the SDKs do not agree", data))
+	}
+	if lower := strings.ToLower(c.Attribute); strings.HasPrefix(lower, "$.") && strings.Contains(lower, "key") &&
+		(strings.Contains(lower, "features") || strings.ContainsAny(lower, "*?") || strings.Contains(lower, "..")) {
+		im.readsKeys = true
 	}
 	for _, problem := range checkCondition(&c) {
 		im.warn("", segment, problem)

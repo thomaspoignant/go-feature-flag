@@ -25,16 +25,22 @@ type (
 	nativeSnapshot struct {
 		Namespace *nativeNamespace `json:"namespace"`
 		Flags     []*nativeFlag    `json:"flags"`
+		// Version is written by Fetch, Flipt does not send it.
+		Version string `json:"serverVersion,omitempty"`
+		// Digest identifies the content. Some applications refuse a snapshot without it.
+		Digest string `json:"digest,omitempty"`
 	}
 	nativeNamespace struct {
 		Key string `json:"key"`
 	}
 	nativeFlag struct {
-		Key         string           `json:"key"`
+		Key         *string          `json:"key"`
 		Name        *string          `json:"name"`
 		Description *string          `json:"description,omitempty"`
 		Enabled     *bool            `json:"enabled"`
 		Type        string           `json:"type"`
+		CreatedAt   lax              `json:"createdAt,omitempty"` // when the file was written, like Flipt with its files
+		UpdatedAt   lax              `json:"updatedAt,omitempty"`
 		Rules       []nativeRule     `json:"rules"`
 		Rollouts    []*nativeRollout `json:"rollouts"`
 		Default     *nativeVariant   `json:"defaultVariant,omitempty"`
@@ -122,11 +128,11 @@ func parseNative(raw []byte) (*nativeSnapshot, error) {
 		return nil, errors.New(`the field "flags" is missing`)
 	}
 	for i, f := range doc.Flags {
-		if f == nil || f.Key == "" || f.Enabled == nil || f.Name == nil {
+		if f == nil || f.Key == nil || f.Enabled == nil || f.Name == nil {
 			return nil, fmt.Errorf(`flag %d: the fields "key", "name" and "enabled" are needed`, i+1)
 		}
 		if err := f.check(); err != nil {
-			return nil, fmt.Errorf("flag %q: %w", f.Key, err)
+			return nil, fmt.Errorf("flag %q: %w", *f.Key, err)
 		}
 	}
 	return doc, nil

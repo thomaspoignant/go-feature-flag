@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
@@ -59,12 +60,22 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 		Segments:      map[string]*flagfile.Segment{},
 		Flags:         map[string]*flagfile.Flag{},
 	}}
-	for _, f := range doc.Flags {
-		if im.file.Flags[f.Key] != nil {
-			im.warn(f.Key, "", "defined twice: like in Flipt, the last definition is used")
-		}
-		im.file.Flags[f.Key] = im.flag(f)
+	known := doc.Version != ""
+	if _, err := behaviourOf(doc.Version); err != nil {
+		return nil, nil, fmt.Errorf("invalid Flipt snapshot: %w", err)
 	}
+	im.file.Source.Version = strings.TrimPrefix(doc.Version, "v")
+	if !known {
+		im.file.Source.Version = formatVersion(raw)
+	}
+	im.api = answersOf(im.file)
+	for _, f := range doc.Flags {
+		if im.file.Flags[*f.Key] != nil {
+			im.warn(*f.Key, "", "defined twice: like in Flipt, the last definition is used")
+		}
+		im.file.Flags[*f.Key] = im.flag(f)
+	}
+	im.checkVersion(known)
 	slices.SortStableFunc(im.warnings, func(a, b vendors.Warning) int {
 		return cmp.Compare(a.Segment+a.Flag+a.Message, b.Segment+b.Flag+b.Message)
 	})
@@ -73,6 +84,7 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 
 type importer struct {
 	file     *flagfile.File
+	api      behaviour
 	segments map[string]string // key in the file, by definition
 	warnings []vendors.Warning
 	warned   map[string]bool
@@ -88,7 +100,7 @@ func (im *importer) warn(flag, segment, message string) {
 
 func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 	f := &flagfile.Flag{Variations: map[string]any{}, Extra: map[string]any{extraType: n.Type}}
-	if *n.Name != n.Key {
+	if *n.Name != *n.Key {
 		f.Extra[extraName] = *n.Name
 	}
 	if n.Description == nil {
@@ -101,10 +113,10 @@ func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 		return f
 	}
 	if n.Type != typeVariant {
-		im.warn(n.Key, "", fmt.Sprintf("unknown type %q, read as a variant flag", n.Type))
+		im.warn(*n.Key, "", fmt.Sprintf("unknown type %q, read as a variant flag", n.Type))
 	}
 	if len(n.Rollouts) > 0 {
-		im.warn(n.Key, "", "a variant flag has rollouts: like in Flipt, they are ignored")
+		im.warn(*n.Key, "", "a variant flag has rollouts: like in Flipt, they are ignored")
 	}
 	f.DefaultRule = &flagfile.Rule{}
 	if n.Default != nil {
@@ -118,7 +130,7 @@ func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 	}
 	for i := range n.Rules {
 		r := &n.Rules[i]
-		f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindRule, If: im.audience(n.Key, *r.Operator, r.Segments)})
+		f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindRule, If: im.audience(*n.Key, *r.Operator, r.Segments)})
 		im.distribute(n, f, r, &f.Targeting[i])
 	}
 	return f
@@ -127,28 +139,24 @@ func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 // distribute sets what a rule serves. When it has no share, everybody gets the default variant.
 func (im *importer) distribute(n *nativeFlag, f *flagfile.Flag, r *nativeRule, out *flagfile.Rule) {
 	split := &flagfile.Split{Method: methodVariant}
+	shares := make([]share, 0, len(r.Distributions))
 	positive := false
-	for i, d := range r.Distributions {
-		if slices.ContainsFunc(r.Distributions[:i],
-			func(p nativeDistribution) bool {
-				return *p.VariantKey == *d.VariantKey
-			}) {
-			im.warn(n.Key, "", "a rule gives the same variant several times. The snapshots of Flipt 1.38 repeat the shares of "+
-				"the rules with several segments: the SDKs that evaluate locally keep the same answers, but the evaluation API of "+
-				"Flipt used the shares once. Remove the copies from the file if your SDKs call this API")
-		}
+	for _, d := range r.Distributions {
 		positive = positive || *d.Rollout > 0
-		split.Buckets = append(split.Buckets, flagfile.Bucket{
-			Variation: variant(f, *d.VariantKey, d.Attachment), Weight: *d.Rollout,
-		})
+		b := flagfile.Bucket{Variation: variant(f, *d.VariantKey, d.Attachment), Weight: *d.Rollout}
+		split.Buckets, shares = append(split.Buckets, b), append(shares, share{b.Variation, b.Weight})
 	}
 	if positive {
+		if n := len(r.Segments); !im.api.second && repeated(shares, n) {
+			split.Buckets = split.Buckets[:len(shares)/n]
+			split.Extra = map[string]any{extraRepeat: n}
+		}
 		out.Split, out.OnMiss = split, flagfile.OnMissDefault
 		return
 	}
-	if len(r.Distributions) == 0 {
-		im.warn(n.Key, "", "a rule has no distribution: the users match without a variant, like for the SDKs that evaluate "+
-			"locally. The server of Flipt 1.38, with its flags in files, answered an error instead")
+	if len(r.Distributions) == 0 && im.api.needsShare {
+		im.warn(*n.Key, "", "a rule has no distribution: the users match without a variant, like for the SDKs that evaluate "+
+			"locally. The server of Flipt before 1.41.2, with its flags in files, answered an error instead")
 	}
 	out.Variation = f.DefaultRule.Variation
 }
@@ -192,7 +200,7 @@ func variant(f *flagfile.Flag, key string, attachment *string) string {
 
 func (im *importer) boolean(n *nativeFlag, f *flagfile.Flag) {
 	if len(n.Rules) > 0 {
-		im.warn(n.Key, "", "a boolean flag has rules: like in Flipt, they are ignored")
+		im.warn(*n.Key, "", "a boolean flag has rules: like in Flipt, they are ignored")
 	}
 	f.Variations = map[string]any{variationOn: true, variationOff: false}
 	f.VariationOrder = []string{variationOn, variationOff}
@@ -210,12 +218,12 @@ func (im *importer) boolean(n *nativeFlag, f *flagfile.Flag) {
 				operator = *r.Segment.Operator
 			}
 			f.Targeting = append(f.Targeting, flagfile.Rule{
-				Kind: kindSegment, If: im.audience(n.Key, operator, r.Segment.Segments),
+				Kind: kindSegment, If: im.audience(*n.Key, operator, r.Segment.Segments),
 				Variation: flagfile.Ptr(boolean(*r.Segment.Value)),
 			})
 		default:
 			// It must stay: a disabled flag gives another reason when it has no rollout at all.
-			im.warn(n.Key, "", fmt.Sprintf("a rollout of type %q is empty: like in Flipt, it is ignored. It is kept as a "+
+			im.warn(*n.Key, "", fmt.Sprintf("a rollout of type %q is empty: like in Flipt, it is ignored. It is kept as a "+
 				"threshold of 0%%", r.Type))
 			f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindThreshold, Split: &flagfile.Split{
 				Method: methodThreshold, Buckets: []flagfile.Bucket{{Variation: boolean(*n.Enabled)}},

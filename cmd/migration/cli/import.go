@@ -40,6 +40,8 @@ document of the vendor that the prove command compares with. Vendors: ` + string
 	f.StringVar(&o.fetch.Token, "token", "", "API token, to list every environment of the project")
 	f.StringVar(&o.fetch.Project, "project", "", "project to import with --token")
 	f.StringVar(&o.fetch.URL, "url", "", "URL of the vendor, when it is not the public one")
+	f.StringVar(&o.fetch.Version, "server-version", "",
+		"version of the server of the vendor, when its answers depend on it and it cannot be read (Flipt)")
 	f.StringVar(&o.input, "input", "", "document already downloaded, to use instead of the network")
 	f.StringVarP(&o.out, "out", "o", ".", "directory of the flag files")
 	f.BoolVar(&o.force, "force", false, "replace the files that exist")
@@ -50,6 +52,9 @@ func runImport(cmd *cobra.Command, name string, o importOptions) error {
 	v, err := vendors.Get(name)
 	if err != nil {
 		return err
+	}
+	if o.fetch.Version != "" && name != "flipt" {
+		return errors.New("--server-version is only used for flipt")
 	}
 	envs, err := download(cmd, v, o)
 	if err != nil {
@@ -83,6 +88,14 @@ func download(cmd *cobra.Command, v vendors.Vendor, o importOptions) ([]vendors.
 	raw, err := os.ReadFile(o.input)
 	if err != nil {
 		return nil, err
+	}
+	if o.fetch.Version != "" { // the vendor writes it in the document
+		o.fetch.Snapshot = raw
+		envs, err := v.Fetch(contextOf(cmd), o.fetch)
+		if err != nil {
+			return nil, err
+		}
+		raw = envs[0].Raw
 	}
 	name := strings.TrimSuffix(filepath.Base(o.input), filepath.Ext(o.input))
 	return []vendors.Environment{{Name: strings.TrimSuffix(name, ".original"), Raw: raw}}, nil

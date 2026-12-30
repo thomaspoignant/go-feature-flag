@@ -329,6 +329,7 @@ func (e *environment) onRaw(raw []byte) {
 func (e *environment) watchUpstream(ctx context.Context, every time.Duration) {
 	opts := vendors.FetchOptions{
 		URL: e.cfg.Upstream.URL, Keys: []string{e.cfg.Upstream.Token}, Client: e.client,
+		Version: e.cfg.Upstream.Version,
 	}
 	onError := func(err error) { e.log.Warn("upstream unavailable, the previous flags stay in use", "error", err) }
 	if w, ok := e.vendor.(Watcher); ok {

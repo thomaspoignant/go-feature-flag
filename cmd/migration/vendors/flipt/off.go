@@ -9,6 +9,9 @@ var _ engine.Resolver = dialect{}
 
 // Resolve implements engine.Resolver. Flipt goes on with the rollouts of a disabled boolean flag: they are left out.
 func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
+	if _, err := behaviourOf(file.Source.Version); err != nil {
+		return nil, err
+	}
 	return file.ResolveOff(func(f *flagfile.Flag) error {
 		if err := f.SetOff(); err != nil {
 			return err

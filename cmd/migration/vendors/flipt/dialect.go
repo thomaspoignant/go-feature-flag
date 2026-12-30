@@ -88,10 +88,10 @@ func (d dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Ma
 }
 
 // CompileCondition implements engine.ConditionCompiler. Every constraint of every segment is evaluated, even when the
-// result is already known: for the server, one invalid value anywhere makes the evaluation fail.
+// result is already known: for the first servers, one invalid value anywhere makes the evaluation fail.
 func (dialect) CompileCondition(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
 	if scope.Segment != "" {
-		m, err := compileSegment(c)
+		m, err := compileSegment(c, answersOf(scope.File))
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +117,7 @@ func (dialect) CompileCondition(c *flagfile.Condition, scope engine.Scope) (engi
 		if _, _, err := constraints(s); err != nil {
 			return nil, fmt.Errorf("segment %q: %w", key, err)
 		}
-		m, err := compileSegment(s.Rules[0].If)
+		m, err := compileSegment(s.Rules[0].If, answersOf(scope.File))
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", key, err)
 		}
@@ -156,14 +156,14 @@ func (dialect) CompileCondition(c *flagfile.Condition, scope engine.Scope) (engi
 
 type matcher func(st *state) (bool, error)
 
-func compileSegment(c *flagfile.Condition) (matcher, error) {
+func compileSegment(c *flagfile.Condition, b behaviour) (matcher, error) {
 	list, one, err := flat(c)
 	if err != nil {
 		return nil, err
 	}
 	leaves := make([]*constraint, len(list))
 	for i := range list {
-		if leaves[i], err = newConstraint(&list[i]); err != nil {
+		if leaves[i], err = newConstraint(&list[i], b); err != nil {
 			return nil, err
 		}
 	}
@@ -186,7 +186,7 @@ func compileSegment(c *flagfile.Condition) (matcher, error) {
 }
 
 // CompileSplit implements engine.Dialect.
-func (dialect) CompileSplit(s *flagfile.Split, _ engine.Scope) (engine.Splitter, error) {
+func (dialect) CompileSplit(s *flagfile.Split, scope engine.Scope) (engine.Splitter, error) {
 	if s.Salt != "" || len(s.Buckets) == 0 {
 		return nil, errors.New("a split of Flipt has buckets and no salt: it always uses the key of the flag")
 	}
@@ -206,7 +206,14 @@ func (dialect) CompileSplit(s *flagfile.Split, _ engine.Scope) (engine.Splitter,
 	default:
 		return nil, fmt.Errorf("unknown split method %q, expected %q or %q", s.Method, methodVariant, methodThreshold)
 	}
-	client, server := newShares(s.Buckets, clientLimits), newShares(s.Buckets, serverLimits)
+	repeat, err := repeatOf(s)
+	if err != nil {
+		return nil, err
+	}
+	client, server := newShares(slices.Repeat(s.Buckets, repeat), clientLimits), newShares(s.Buckets, serverLimits)
+	if answersOf(scope.File).second {
+		server = newShares(s.Buckets, secondLimits)
+	}
 	return func(e *engine.Eval) (engine.Outcome, bool, error) {
 		st := e.Prepared.(*state) //nolint:forcetypeassert // set by Prepare
 		place := int(crc32.ChecksumIEEE([]byte(e.FlagKey+st.entity)) % 1000)
@@ -240,9 +247,21 @@ func newShares(buckets []flagfile.Bucket, limits func(weights []float32) []int) 
 	return out
 }
 
-// clientLimits makes the shares add up to 100% and rounds the limits. The order of the operations, on 32 bits, matters:
-// it decides on which side of a limit some users are.
-func clientLimits(weights []float32) []int {
+// clientLimits makes the shares add up to 100% and rounds the limits.
+func clientLimits(weights []float32) []int { return scaledLimits(weights, 0.5) }
+
+// secondLimits is for the evaluation API of Flipt 2: it cuts the limits instead, and the last share goes to the end.
+func secondLimits(weights []float32) []int {
+	out := scaledLimits(weights, 0)
+	if len(out) > 0 {
+		out[len(out)-1] = 1000
+	}
+	return out
+}
+
+// scaledLimits makes the shares add up to 100%. The order of the operations, on 32 bits, matters: it decides on which
+// side of a limit some users are.
+func scaledLimits(weights []float32, rounding float32) []int {
 	var total, sum float32
 	for _, w := range weights {
 		total += w
@@ -252,12 +271,13 @@ func clientLimits(weights []float32) []int {
 		share := float32(w/total) * 100
 		sum = float32(sum + float32(share))
 		scaled := float32(sum * 10)
-		out[i] = int(scaled + 0.5)
+		out[i] = int(float32(scaled + rounding))
 	}
 	return out
 }
 
-// serverLimits cuts each share to one decimal. When they do not add up to 100%, the last users are in no bucket.
+// serverLimits cuts each share to one decimal, for the evaluation API of Flipt 1. When they do not add up to 100%, the
+// last users are in no bucket.
 func serverLimits(weights []float32) []int {
 	sum := 0
 	out := make([]int, len(weights))
@@ -291,6 +311,7 @@ func (s shares) last(place int) (string, bool) {
 // constraint is a condition of a segment.
 type constraint struct {
 	kind, operator, property, value string
+	behaviour                       behaviour
 
 	clientTexts, serverTexts      []string
 	clientTextsOK, serverTextsOK  bool
@@ -315,7 +336,7 @@ func constraintValue(c *flagfile.Condition) (string, error) {
 	return v, nil
 }
 
-func newConstraint(c *flagfile.Condition) (*constraint, error) {
+func newConstraint(c *flagfile.Condition, b behaviour) (*constraint, error) {
 	kind, operator, ok := strings.Cut(c.Op, ".")
 	if !ok || c.Negate || c.Split != nil {
 		return nil, fmt.Errorf("condition %q: an operator is written <type>.<operator>, like string.eq", c.Op)
@@ -324,7 +345,7 @@ func newConstraint(c *flagfile.Condition) (*constraint, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &constraint{kind: kind, operator: operator, property: c.Attribute, value: value}
+	l := &constraint{kind: kind, operator: operator, property: c.Attribute, value: value, behaviour: b}
 	list := operator == opOneOf || operator == opNotOneOf
 	switch {
 	case (kind == typeString || kind == typeEntity) && list:
@@ -369,7 +390,11 @@ func (l *constraint) match(st *state) (bool, error) {
 	case st.client:
 		return l.matchClient(v), nil
 	}
-	return l.matchServer(v)
+	ok, err := l.matchServer(v)
+	if !l.behaviour.refuses {
+		return ok && err == nil, nil
+	}
+	return ok, err
 }
 
 func (l *constraint) matchText(v string, client bool) bool {
@@ -458,7 +483,7 @@ func (l *constraint) matchServer(v string) (bool, error) {
 		if !l.serverFloatsOK {
 			return false, fmt.Errorf("Invalid value for constraint %q", l.value) //nolint:staticcheck // text of Flipt
 		}
-		return slices.Contains(l.serverFloats, f) == (l.operator == opOneOf), nil
+		return slices.Contains(l.serverFloats, f) == (l.operator == opOneOf || l.behaviour.reversed), nil
 	}
 	if l.serverFloatErr != nil {
 		return false, l.serverFloatErr

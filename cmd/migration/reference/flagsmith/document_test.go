@@ -3,15 +3,20 @@ package flagsmith_test
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	client "github.com/Flagsmith/flagsmith-go-client/v5"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/environments"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 	reference "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/flagsmith"
@@ -57,20 +62,80 @@ func startSDK(t *testing.T, command string, args ...string) func(documents []str
 	}
 }
 
-// TestSameDocument gives the original document and ours to the same official SDK: every answer must be the same text,
-// with the same reasons and in the same order. One document in two is damaged first. The number of documents is
-// MIGRATION_DOCUMENTS, and the first one MIGRATION_FIRST.
-func TestSameDocument(t *testing.T) {
-	sdks := map[string]func([]string, []any) []sdkAnswers{}
+// startSDKs gives the official SDKs that are installed. The one for Go always is.
+func startSDKs(t *testing.T) map[string]func([]string, []any) []sdkAnswers {
+	t.Helper()
+	sdks := map[string]func([]string, []any) []sdkAnswers{"go": func(documents []string, users []any) []sdkAnswers {
+		out := make([]sdkAnswers, len(documents))
+		for i, d := range documents {
+			out[i] = goAnswers(t, d, users)
+		}
+		return out
+	}}
 	if p := os.Getenv(reference.PythonEnv); p != "" {
 		sdks["python"] = startSDK(t, p, "-I", "-W", "ignore", "testdata/sdk.py")
 	}
 	if p := os.Getenv(nodeEnv); p != "" {
 		sdks["node"] = startSDK(t, "node", "testdata/sdk.cjs", p)
 	}
-	if len(sdks) == 0 {
-		t.Skipf("set %s or %s to compare the official SDKs", reference.PythonEnv, nodeEnv)
+	return sdks
+}
+
+type offline struct{ env environments.EnvironmentModel }
+
+func (o *offline) GetEnvironment() *environments.EnvironmentModel { return &o.env }
+
+// goAnswers does the same as the scripts of testdata with the official Go SDK. It gives the flags in any order.
+func goAnswers(t *testing.T, document string, users []any) (out sdkAnswers) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil { // the SDK does not check everything
+			out = sdkAnswers{Error: fmt.Sprint(r)}
+		}
+	}()
+	var o offline
+	if err := json.Unmarshal([]byte(document), &o.env); err != nil {
+		return sdkAnswers{Error: err.Error()}
 	}
+	c := client.NewClient("", client.WithOfflineMode(), client.WithOfflineHandler(&o),
+		client.WithSlogLogger(slog.New(slog.DiscardHandler)))
+	for _, u := range users {
+		user := reflect.ValueOf(u).Convert(reflect.TypeFor[map[string]any]()).Interface().(map[string]any)
+		id, known := user["identifier"].(string)
+		var flags client.Flags
+		var err error
+		answer := ""
+		if known {
+			var traits []*client.Trait
+			given := reflect.ValueOf(user["traits"])
+			for _, k := range given.MapKeys() {
+				traits = append(traits, &client.Trait{TraitKey: k.String(), TraitValue: given.MapIndex(k).Interface()})
+			}
+			segments, failure := c.GetIdentitySegments(id, traits)
+			for _, s := range segments {
+				answer += fmt.Sprintf("segment %d %q\n", s.ID, s.Name)
+			}
+			answer += fmt.Sprintln(failure)
+			flags, err = c.GetIdentityFlags(t.Context(), id, traits)
+		} else {
+			flags, err = c.GetEnvironmentFlags(t.Context()) //nolint:staticcheck // applications still use it
+		}
+		list := flags.AllFlags()
+		sort.Slice(list, func(i, j int) bool { return list[i].FeatureName < list[j].FeatureName })
+		for _, f := range list {
+			answer += fmt.Sprintf("%q %v %#v %q %q %d %+v\n", f.FeatureName, f.Enabled, f.Value, f.Reason, f.Variant,
+				f.FeatureID, f.Experiment)
+		}
+		out.Answers = append(out.Answers, answer+fmt.Sprint(err))
+	}
+	return out
+}
+
+// TestSameDocument gives the original document and ours to the same official SDK: every answer must be the same text,
+// with the same reasons and in the same order. One document in two is damaged first. The number of documents is
+// MIGRATION_DOCUMENTS, and the first one MIGRATION_FIRST.
+func TestSameDocument(t *testing.T) {
+	sdks := startSDKs(t)
 	count := map[string]int{}
 	first := size("MIGRATION_FIRST", 0)
 	for i := first; i < first+size("MIGRATION_DOCUMENTS", 100); i++ {
@@ -108,9 +173,10 @@ func TestSameDocument(t *testing.T) {
 			users[j] = contexts(r)
 		}
 		announced := slices.ContainsFunc(warnings, func(w vendors.Warning) bool {
-			return strings.HasPrefix(w.Message, "malformed document") || strings.Contains(w.Message, "without decimals")
+			return strings.HasPrefix(w.Message, "malformed document")
 		})
-		if announced && change == "" {
+		// Only the Go SDK accepts the options without id, of the random documents made for it.
+		if announced && change == "" && !strings.Contains(fmt.Sprint(warnings), "mv_fs_value_uuid") {
 			t.Errorf("document %d is not malformed: %v", i, warnings)
 		}
 		for name, ask := range sdks {

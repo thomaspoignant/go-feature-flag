@@ -125,6 +125,9 @@ func (u *users) set(g *generator, ctx, traits obj, c condition, match bool) {
 	name := c.Property
 	if rest, ok := strings.CutPrefix(name, "$.identity.traits"); ok {
 		name = strings.Trim(rest, ".[]'\"")
+		if json.Unmarshal([]byte(`"`+strings.ReplaceAll(strings.ReplaceAll(name, `\'`, "'"), `\"`, `"`)+`"`), &name) != nil {
+			name = strings.ReplaceAll(name, `\"`, `"`)
+		}
 	} else if name == "$.identity.identifier" && c.Value != nil && match && g.chance(3) {
 		ctx["identifier"] = pick(g, strings.Split(*c.Value, ",")...)
 		return

@@ -23,8 +23,12 @@ import (
 // maxBody bounds the size of what an SDK sends.
 const maxBody = 10 << 20
 
-// noToken is what to write in a key for the SDKs of a Flipt server without authentication: <namespace>/no-token.
+// noToken is what to write in a key for the SDKs of a Flipt server without authentication: <namespace>/no-token. The
+// environment is then open to everybody, whatever the token. In clientKeys, only the evaluation API is.
 const noToken = "no-token"
+
+// clientPath starts the paths of Flipt 2 for the SDKs that evaluate locally.
+const clientPath = "/client/v2/environments/{environment}/namespaces/{namespace}/"
 
 // heartbeat keeps the streams open through proxies. An empty line is not a message.
 const heartbeat = 25 * time.Second
@@ -74,14 +78,15 @@ func (Vendor) Routes(mux *http.ServeMux, envs vendors.Environments) {
 		})
 	}
 	route("GET "+snapshotPath+"{namespace}", document)
-	route("GET /client/v2/environments/{environment}/namespaces/{namespace}/stream", stream)
+	route("GET "+clientPath+"snapshot", document)
+	route("GET "+clientPath+"stream", stream)
 	route("POST /evaluate/v1/variant", evaluateVariant)
 	route("POST /evaluate/v1/boolean", evaluateBoolean)
 	route("POST /evaluate/v1/batch", evaluateBatch)
 	route("GET /api/v1/namespaces/{namespace}/flags", listFlags)
 	route("GET /api/v1/namespaces/{namespace}/flags/{flag}", getFlag)
 	for _, path := range []string{
-		snapshotPath + "{namespace}", "/client/v2/environments/{environment}/namespaces/{namespace}/stream",
+		snapshotPath + "{namespace}", clientPath + "snapshot", clientPath + "stream",
 		"/evaluate/v1/variant", "/evaluate/v1/boolean", "/evaluate/v1/batch",
 		"/api/v1/namespaces/{namespace}/flags", "/api/v1/namespaces/{namespace}/flags/{flag}",
 	} {
@@ -151,9 +156,12 @@ func (q *request) served(environment, namespace string, kinds ...vendors.KeyKind
 		return nil
 	}
 	all := []vendors.KeyKind{vendors.ServerKey, vendors.ClientKey}
-	keys := []string{environment + "/" + namespace + "/" + token}
-	if environment == defaultNamespace {
-		keys = append(keys, namespace+"/"+token, token)
+	var keys []string
+	for _, t := range slices.Compact([]string{token, noToken}) { // without authentication, Flipt accepts any token
+		keys = append(keys, environment+"/"+namespace+"/"+t)
+		if environment == defaultNamespace {
+			keys = append(keys, namespace+"/"+t, t)
+		}
 	}
 	for _, key := range keys {
 		if env := lookup(key, kinds); env != nil {
@@ -195,14 +203,16 @@ func document(q *request) *failure {
 	if f := checkReference(q.r.URL.Query().Get("reference")); f != nil {
 		return f
 	}
-	snap, f := q.find(q.environment(), q.r.PathValue("namespace"), vendors.ServerKey)
+	environment := cmp.Or(q.r.PathValue("environment"), q.environment())
+	snap, f := q.find(environment, q.r.PathValue("namespace"), vendors.ServerKey)
 	if f != nil {
 		return f
 	}
 	h := q.w.Header()
-	h.Set("ETag", snap.ETag)
+	digest := digestOf(snap)
+	h.Set("ETag", digest) // without quotes, like Flipt
 	h.Set("Content-Type", "application/json")
-	if q.r.Header.Get("If-None-Match") == snap.ETag {
+	if strings.Trim(strings.TrimPrefix(q.r.Header.Get("If-None-Match"), "W/"), `"`) == digest {
 		q.w.WriteHeader(http.StatusNotModified)
 		return nil
 	}
@@ -225,8 +235,10 @@ func stream(q *request) *failure {
 		return f
 	}
 	if strings.Contains(q.r.Header.Get("Accept"), "text/event-stream") {
-		refetch := func(*vendors.Snapshot) []byte {
-			return vendors.Event("", "", []byte(`{"type":"refetchEvaluation"}`))
+		refetch := func(snap *vendors.Snapshot) []byte {
+			digest := digestOf(snap)
+			return vendors.Event("", digest[:min(9, len(digest))],
+				[]byte(`{"etag":"`+digest+`","type":"refetchEvaluation"}`))
 		}
 		vendors.Stream(q.w, q.r, env, refetch, refetch)
 		return nil
@@ -274,6 +286,8 @@ type evaluation struct {
 	Entity    string            `json:"entityId"`
 	Context   map[string]string `json:"context"`
 	Reference string            `json:"reference"`
+
+	second bool // the answer is the one of Flipt 2
 }
 
 // UnmarshalJSON also accepts the names of the Protocol Buffers definition, like Flipt.
@@ -343,6 +357,10 @@ func (q *request) evaluate(e *evaluation, asked string) (*booleanAnswer, *varian
 		return nil, nil, f
 	}
 	file := snap.Engine.File
+	e.second = answersOf(file).second
+	if e.Flag == "" { // a flag can have an empty key in a document, but no question can reach it
+		return nil, nil, notFound("flag %q not found", e.Namespace)
+	}
 	def := file.Flags[e.Flag]
 	if def == nil {
 		return nil, nil, notFound("flag %q not found", e.Namespace+"/"+e.Flag)
@@ -361,11 +379,11 @@ func (q *request) evaluate(e *evaluation, asked string) (*booleanAnswer, *varian
 	duration := float64(time.Since(q.start).Microseconds()) / 1000
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if kind == typeBoolean {
-		out := toBoolean(answer, tr)
+		out := toBoolean(def, answer, tr, answersOf(file))
 		out.RequestID, out.Duration, out.Timestamp, out.Flag = e.RequestID, duration, now, e.Flag
 		return out, nil, nil
 	}
-	out := toVariant(def, answer, tr)
+	out := toVariant(def, answer, tr, answersOf(file))
 	out.RequestID, out.Duration, out.Timestamp, out.Flag = e.RequestID, duration, now, e.Flag
 	return nil, out, nil
 }
@@ -376,9 +394,12 @@ func evaluate(en *engine.Engine, flag string, ctx map[string]any) (engine.Answer
 	return en.Evaluate(flag, ctx), tr
 }
 
-func toBoolean(a engine.Answer, tr *trace) *booleanAnswer {
+func toBoolean(def *flagfile.Flag, a engine.Answer, tr *trace, b behaviour) *booleanAnswer {
 	out := &booleanAnswer{Segments: []string{}, Reason: reasonDefault}
 	out.Enabled, _ = a.Value.(bool)
+	if b.second && !out.Enabled && len(def.Targeting) == 0 {
+		out.Reason = reasonDisabled
+	}
 	if a.Reason == engine.ReasonRule {
 		out.Reason = reasonMatch
 		out.Segments = append(out.Segments, tr.segments...)
@@ -386,7 +407,7 @@ func toBoolean(a engine.Answer, tr *trace) *booleanAnswer {
 	return out
 }
 
-func toVariant(def *flagfile.Flag, a engine.Answer, tr *trace) *variantAnswer {
+func toVariant(def *flagfile.Flag, a engine.Answer, tr *trace, b behaviour) *variantAnswer {
 	out := &variantAnswer{Segments: []string{}, Reason: reasonUnknown}
 	switch {
 	case a.Reason == engine.ReasonOff:
@@ -402,6 +423,9 @@ func toVariant(def *flagfile.Flag, a engine.Answer, tr *trace) *variantAnswer {
 			out.Reason = reasonDefault
 		}
 		out.Variant, out.Attachment, _ = variantOf(def, a.Variation)
+		if b.second {
+			out.Attachment = plainJSON(out.Attachment)
+		}
 	}
 	return out
 }
@@ -468,6 +492,9 @@ func evaluateBatch(q *request) *failure {
 		e := &in.Requests[i]
 		namespace := e.Namespace
 		b, v, f := q.evaluate(e, "")
+		if e.second {
+			namespace = e.Namespace
+		}
 		switch {
 		case f != nil && f.status == http.StatusNotFound:
 			out[i] = batchItem{Type: "ERROR_EVALUATION_RESPONSE_TYPE", Error: &errorAnswer{e.Flag, namespace,

@@ -142,7 +142,8 @@ func TestUpdates(t *testing.T) {
 	browser := events(t, url)
 	require.False(t, enabled(polling))
 	require.False(t, enabled(streaming))
-	require.Equal(t, `data: {"type":"refetchEvaluation"}`, <-browser)
+	first := <-browser
+	require.Regexp(t, `^data: {"etag":"[0-9a-f]{40}","type":"refetchEvaluation"}$`, first)
 	file, err := flagfile.Load(path)
 	require.NoError(t, err)
 	file.Flags["banner"].Targeting[0].Split.Buckets[0].Weight = 100
@@ -151,7 +152,8 @@ func TestUpdates(t *testing.T) {
 		20*time.Millisecond)
 	select {
 	case line := <-browser:
-		require.Equal(t, `data: {"type":"refetchEvaluation"}`, line)
+		require.Regexp(t, `^data: {"etag":"[0-9a-f]{40}","type":"refetchEvaluation"}$`, line)
+		require.NotEqual(t, first, line)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no event for the browser")
 	}
@@ -238,7 +240,7 @@ func TestKeys(t *testing.T) {
 		{"variant with a server key", "POST", variant, server, question, 200, `"MATCH_EVALUATION_REASON"`},
 		{"variant without key", "POST", variant, "", question, 401, ""},
 		{"wrong type", "POST", boolean, browser, question, 400, "VARIANT_FLAG_TYPE invalid"},
-		{"invalid attribute", "POST", variant, browser, strings.Replace(question, `"1"`, `"a"`, 1), 400, "parsing number"},
+		{"invalid attribute", "POST", variant, browser, strings.Replace(question, `"1"`, `"a"`, 1), 200, `"match":false`},
 		{"attribute that is not a text", "POST", variant, browser, strings.Replace(question, `"1"`, `1`, 1), 400,
 			"json body"},
 		{"unknown flag", "POST", boolean, browser, `{"flagKey":"nope"}`, 404, "default/nope"},
@@ -266,7 +268,16 @@ func TestKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	etag := resp.Header.Get("ETag")
-	require.NotEmpty(t, etag)
+	_, sent := call(t, "GET", url+snapshot, server, "")
+	assert.Regexp(t, `^[0-9a-f]{40}$`, etag)
+	assert.Contains(t, sent, `"digest":"`+etag+`"`)
+	assert.Regexp(t, `"createdAt":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z"`, sent)
+	_, second := call(t, "GET", url+"/client/v2/environments/default/namespaces/default/snapshot", server, "")
+	assert.Equal(t, sent, second)
+	for _, same := range []string{`"` + etag + `"`, `W/"` + etag + `"`} { // written by a proxy
+		status, _ := call(t, "GET", url+snapshot, server, "", "If-None-Match", same)
+		assert.Equal(t, 304, status)
+	}
 	status, body := call(t, "GET", url+snapshot, server, "", "If-None-Match", etag)
 	assert.Equal(t, 304, status)
 	assert.Empty(t, body)
@@ -300,6 +311,8 @@ func TestSharedToken(t *testing.T) {
 		{"mobile", "mobile", "one", "default", 200, `"b"`},
 		{"environment", "default", "one", "staging", 200, `"c"`},
 		{"no token", "default", "", "default", 200, `"a"`},
+		{"unknown token, open namespace", "default", "other", "default", 200, `"a"`},
+		{"unknown token, closed namespace", "mobile", "other", "default", 401, ""},
 		{"no token, closed namespace", "mobile", "", "default", 401, ""},
 		{"unknown namespace", "nope", "one", "default", 401, ""},
 	}
@@ -313,6 +326,109 @@ func TestSharedToken(t *testing.T) {
 				"x-flipt-environment", tt.environment)
 			assert.Equal(t, tt.status, status, body)
 			assert.Contains(t, body, tt.want)
+		})
+	}
+}
+
+// TestVersions checks what the evaluation API answers for each version of Flipt.
+func TestVersions(t *testing.T) {
+	doc := `"namespace":{"key":"default"},"flags":[
+		{"key":"off","name":"","enabled":false,"type":"BOOLEAN_FLAG_TYPE"},
+		{"key":"","name":"","enabled":true,"type":"BOOLEAN_FLAG_TYPE"},
+		{"key":"age","name":"","enabled":true,"type":"VARIANT_FLAG_TYPE","defaultVariant":{"id":"d","key":"d",
+			"attachment":"{\"b\":\"\\u003c\\u2028\\\\u2028\",\"a\":1.0}"},"rules":[{"segmentOperator":"OR_SEGMENT_OPERATOR",
+			"segments":[` + segment("s", "ALL", condition("NUMBER", "isnotoneof", "[1]")) + `],
+			"distributions":[` + all + `]}]}]}`
+	const plain, escaped = `{\"a\":1,\"b\":\"\u003c\u2028\\\\u2028\"}`, `{\"b\":\"\\u003c\\u2028\\\\u2028\",\"a\":1.0}`
+	tests := []struct {
+		version, reason, missing, attachment string
+		invalid                              int
+		one                                  bool // the number 1 matches
+	}{
+		{"1.38.0", "DEFAULT_EVALUATION_REASON", "", escaped, 400, true},
+		{"1.62.2", "DEFAULT_EVALUATION_REASON", "", escaped, 200, false},
+		{"2.14.3", "FLAG_DISABLED_EVALUATION_REASON", "default", plain, 200, false},
+		{"", "FLAG_DISABLED_EVALUATION_REASON", "default", plain, 200, false},
+	}
+	for _, tt := range tests {
+		t.Run("version "+tt.version, func(t *testing.T) {
+			raw := []byte("{" + doc)
+			if tt.version != "" {
+				raw = from(tt.version, raw)
+			}
+			url, _ := service(t, raw)
+			ask := func(path, body string) (int, string) {
+				return call(t, "POST", url+"/evaluate/v1/"+path, "Bearer "+clientKey, body)
+			}
+			_, body := ask("boolean", `{"flagKey":"off"}`)
+			assert.Contains(t, body, `"reason":"`+tt.reason+`"`)
+			_, body = ask("batch", `{"requests":[{"flagKey":"nope"}]}`)
+			assert.Contains(t, body, `"namespaceKey":"`+tt.missing+`"`)
+			status, _ := ask("variant", `{"flagKey":"age","context":{"x":"old"}}`)
+			assert.Equal(t, tt.invalid, status)
+			_, body = ask("variant", `{"flagKey":"age","context":{"x":"1"}}`)
+			assert.Equal(t, tt.one, strings.Contains(body, `"match":true`), body)
+			_, body = ask("variant", `{"flagKey":"age"}`)
+			assert.Contains(t, body, `"variantAttachment":"`+tt.attachment+`"`)
+			status, body = ask("boolean", `{"flagKey":""}`)
+			assert.Equal(t, 404, status)
+			assert.Contains(t, body, `flag \"default\" not found`)
+			_, body = call(t, "GET", url+"/internal/v1/evaluation/snapshot/namespace/default", "Bearer "+serverKey, "")
+			assert.Contains(t, body, `{"key":"","name":""`)
+		})
+	}
+}
+
+// TestFetchVersion reads the version of the server, from its information or the format of the snapshot.
+func TestFetchVersion(t *testing.T) {
+	first := `{"namespace":{"key":"default"},"flags":[{"key":"f","name":"","enabled":true,"type":"VARIANT_FLAG_TYPE",
+		"rules":[{"segmentOperator":"OR_SEGMENT_OPERATOR","segments":[],"distributions":[
+		{"variantId":"1","variantKey":"a","rollout":9}]}]}]}`
+	second := `{"namespace":{"key":"default"},"flags":[],"digest":"abc"}`
+	tests := []struct {
+		name, info, raw, option string
+		status                  int
+		want                    string
+		warnings                int
+	}{
+		{"1", `{"version":"v1.62.2","isRelease":true}`, first, "", 200, "1.62.2", 0},
+		{"2", `{"build":{"version":"v2.14.3"},"product":"oss"}`, second, "", 200, "2.14.3", 0},
+		{"2, built by hand", `{"build":{"version":"v2.0.0-dev"}}`, second, "", 200, "2", 0},
+		{"1, built by hand", `{"version":"dev"}`, first, "", 200, "1", 0},
+		{"format of 1", `{}`, first, "", 404, "1", 0},
+		{"format of 2", `{}`, second, "", 401, "2", 0},
+		{"not json", `<html>`, second, "", 200, "2", 0},
+		{"nothing says it", `{}`, `{"namespace":{"key":"default"},"flags":[{"key":"f","name":"","enabled":false,
+			"type":"BOOLEAN_FLAG_TYPE"}]}`, "", 404, "", 1},
+		{"option", `{"version":"v1.62.2"}`, first, "1.38.0", 200, "1.38.0", 0},
+		{"invalid option", `{}`, first, "latest", 200, "error", 0},
+		{"down", `{}`, first, "", 503, "error", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := http.NewServeMux()
+			api.HandleFunc("GET /api/v2/environments/default/namespaces", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"items":[{"key":"default"}]}`)
+			})
+			api.HandleFunc("GET /meta/info", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.info)
+			})
+			api.HandleFunc("GET /internal/v1/evaluation/snapshot/namespace/default",
+				func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tt.raw) })
+			srv := httptest.NewServer(api)
+			t.Cleanup(srv.Close)
+			envs, err := flipt.Vendor{}.Fetch(t.Context(), vendors.FetchOptions{URL: srv.URL, Version: tt.option})
+			if tt.want == "error" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, envs, 1)
+			file, warnings, err := flipt.Vendor{}.Import(envs[0].Raw)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, file.Source.Version)
+			assert.Len(t, warnings, tt.warnings, warnings)
 		})
 	}
 }

@@ -61,6 +61,9 @@ func (Reference) RandomEnvironment(r *rand.Rand, flags int) []byte {
 		list[i] = g.flag("flag-"+strconv.Itoa(i+1), segments)
 	}
 	doc := obj{"namespace": obj{"key": pick(g, "default", "default", "mobile")}, "flags": list}
+	if version := pick(g, "", "1.38.0", "1.62.2", "2.14.3"); version != "" {
+		doc["serverVersion"] = version // added by the import
+	}
 	data, _ := json.Marshal(doc) // only plain values
 	return data
 }

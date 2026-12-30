@@ -35,10 +35,12 @@ type File struct {
 
 // Source says where the flags come from. Vendor selects the dialect used to evaluate the file.
 type Source struct {
-	Vendor      string    `json:"vendor" yaml:"vendor"`
-	Project     string    `json:"project,omitempty" yaml:"project,omitempty"`
-	Environment string    `json:"environment,omitempty" yaml:"environment,omitempty"`
-	ImportedAt  time.Time `json:"importedAt,omitzero" yaml:"importedAt,omitempty"`
+	Vendor      string `json:"vendor" yaml:"vendor"`
+	Project     string `json:"project,omitempty" yaml:"project,omitempty"`
+	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
+	// Version is the version of the vendor's server, when the answers of its API depend on it.
+	Version    string    `json:"version,omitempty" yaml:"version,omitempty"`
+	ImportedAt time.Time `json:"importedAt,omitzero" yaml:"importedAt,omitempty"`
 }
 
 // Flag is a feature flag. Evaluation order: disable, requires, targeting (first match wins), defaultRule.

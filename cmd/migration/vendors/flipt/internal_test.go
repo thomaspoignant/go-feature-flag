@@ -52,14 +52,14 @@ func TestSegmentKeys(t *testing.T) {
 				for _, a := range answers.Responses {
 					if b := a.BooleanEvaluationResponse; b != nil {
 						got, tr := evaluate(en, b.FlagKey, user)
-						out := toBoolean(got, tr)
+						out := toBoolean(file.Flags[b.FlagKey], got, tr, newest)
 						require.Equal(t, b.Enabled, out.Enabled)
 						require.Equal(t, slices.Sorted(slices.Values(b.SegmentKeys)), slices.Sorted(slices.Values(out.Segments)))
 						continue
 					}
 					v := a.VariantEvaluationResponse
 					got, tr := evaluate(en, v.FlagKey, user)
-					out := toVariant(file.Flags[v.FlagKey], got, tr)
+					out := toVariant(file.Flags[v.FlagKey], got, tr, behaviour{})
 					require.Equal(t, []any{v.Match, v.VariantKey, v.VariantAttachment, v.Reason},
 						[]any{out.Match, out.Variant, out.Attachment, out.Reason})
 					require.Equal(t, slices.Sorted(slices.Values(v.SegmentKeys)), slices.Sorted(slices.Values(out.Segments)))
@@ -75,6 +75,25 @@ func TestServerLimits(t *testing.T) {
 	// Checked with the server of Flipt 1.38, for users exactly on the limits.
 	for share, want := range map[float32]int{0.7: 7, 1.3: 13, 1.4: 14, 33.3: 333, 33.33: 333, 0.09: 0, 99.99: 999} {
 		require.Equal(t, []int{want}, serverLimits([]float32{share}), share)
+	}
+}
+
+func TestSecondLimits(t *testing.T) {
+	// Checked with the server of Flipt 2, for users on every place.
+	tests := []struct {
+		weights []float32
+		want    []int
+	}{
+		{[]float32{49, 33}, []int{597, 1000}},
+		{[]float32{53, 47}, []int{529, 1000}}, // on 32 bits, 53% is a little less
+		{[]float32{33.33, 1. / 3, 21.4, 33.33}, []int{377, 380, 622, 1000}},
+		{[]float32{92.96553, 58.13}, []int{615, 1000}},
+		{[]float32{0.05, 0.05, 0.05}, []int{333, 666, 1000}},
+		{[]float32{34}, []int{1000}},
+		{nil, []int{}},
+	}
+	for _, tt := range tests {
+		require.Equal(t, tt.want, secondLimits(tt.weights), tt.weights)
 	}
 }
 
@@ -118,7 +137,7 @@ func TestClientLimits(t *testing.T) {
 			}
 		}
 		doc.Flags = append(doc.Flags, &nativeFlag{
-			Key: key, Name: &key, Enabled: flagfile.Ptr(true), Type: typeVariant, Rules: []nativeRule{rule},
+			Key: &key, Name: &key, Enabled: flagfile.Ptr(true), Type: typeVariant, Rules: []nativeRule{rule},
 		})
 	}
 	raw, err := json.Marshal(doc)
@@ -133,5 +152,35 @@ func TestClientLimits(t *testing.T) {
 	for key, id := range users {
 		user := map[string]any{contextEntity: id, contextContext: map[string]string{}, contextEngine: EngineClient}
 		require.Equal(t, want.Evaluate(key, user).Variation, en.Evaluate(key, user).Variation, key)
+	}
+}
+
+// TestBehaviours checks the first version of each change, seen on the servers.
+func TestBehaviours(t *testing.T) {
+	tests := map[string]behaviour{
+		"":           {second: true},
+		"2":          {second: true},
+		"v2.14.3":    {second: true},
+		"1":          {},
+		"1.62.2":     {},
+		"1.41":       {},
+		"1.41.2":     {},
+		"1.41.1":     {needsShare: true},
+		"1.40.2":     {needsShare: true},
+		"1.40.0":     {needsShare: true},
+		"1.39":       {needsShare: true, refuses: true},
+		"1.39.2":     {needsShare: true, refuses: true},
+		"1.39.1":     {needsShare: true, refuses: true, reversed: true},
+		"1.38.0-rc1": {needsShare: true, refuses: true, reversed: true},
+		"0.9":        {needsShare: true, refuses: true, reversed: true},
+	}
+	for version, want := range tests {
+		got, err := behaviourOf(version)
+		require.NoError(t, err)
+		require.Equal(t, want, got, version)
+	}
+	for _, version := range []string{"x", "1.x", "latest", "-1", "1..2"} {
+		_, err := behaviourOf(version)
+		require.Error(t, err, version)
 	}
 }

@@ -75,6 +75,8 @@ func TestErrors(t *testing.T) {
 		want string
 	}{
 		{"unknown vendor", []string{"import", "nobody", "--input", sample}, "nobody"},
+		{"version of a vendor that has one", []string{"import", "launchdarkly", "--input", sample, "--server-version", "1"},
+			"--server-version"},
 		{"missing document", []string{"import", "launchdarkly", "--input", "missing"}, "missing"},
 		{"nothing to import", []string{"import", "launchdarkly"}, "key"},
 		{"no flag file", []string{"prove", "--original", sample, "--file", "missing"}, "missing"},

@@ -156,7 +156,7 @@ type sentFeature struct {
 type sentFlag struct {
 	Feature sentFeature `json:"feature"`
 	Enabled bool        `json:"enabled"`
-	Value   any         `json:"feature_state_value"`
+	Value   nativeValue `json:"feature_state_value"`
 	Reason  string      `json:"reason,omitempty"`
 	Variant *string     `json:"variant"`
 	// Metadata is only sent for the flags of an experiment.
@@ -191,7 +191,7 @@ func (q *request) flags(ctx map[string]any) ([]sentFlag, error) {
 			continue
 		}
 		f := sentFlag{
-			Feature: sentFeature{ID: ids[name], Name: name, Type: text(def.Extra, "type")}, Enabled: enabled, Value: v["value"],
+			Feature: sentFeature{ID: ids[name], Name: name, Type: text(def.Extra, "type")}, Enabled: enabled, Value: valueOf(v),
 		}
 		var variant string
 		if f.Reason, variant = st.describe(file, name, a); variant != "" {

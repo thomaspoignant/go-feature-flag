@@ -2,7 +2,10 @@ package flagsmith
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
@@ -10,19 +13,16 @@ import (
 // path is a property like $.identity.identifier: Flagsmith reads it in the evaluation context, not in the traits.
 type path struct{ names []string }
 
-const (
-	quoted = `\[\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s*\]`
-	// The two languages do not accept the same names without quotes.
-	serverName = `[A-Za-z_\x{80}-\x{10FFFF}][A-Za-z0-9_\x{80}-\x{10FFFF}-]*`
-	goName     = `[A-Za-z0-9_$\x{80}-\x{10FFFF}]+`
-)
-
+// The evaluators do not accept the same names without quotes.
+//
 //nolint:gochecknoglobals
 var (
-	serverStep = regexp.MustCompile(`^\s*(?:\.(` + serverName + `)|` + quoted + `)`)
-	goStep     = regexp.MustCompile(`^\s*(?:\.(` + goName + `)|` + quoted + `)`)
-	unescape   = strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\"`, `"`)
+	serverName = regexp.MustCompile(`^[A-Za-z_\x{80}-\x{FFFF}][A-Za-z0-9_\x{80}-\x{FFFF}-]*`)
+	goName     = regexp.MustCompile(`^[A-Za-z0-9_#%;?^{}~\x{80}-\x{10FFFF}]+`)
 )
+
+// pathSpaces can be written before a step, and inside brackets.
+const pathSpaces = " \t\n\r"
 
 // parsePath returns nil when the property is the name of a trait. Wildcards, filters and indexes are not supported.
 func parsePath(property string, goSDK bool) *path {
@@ -30,23 +30,112 @@ func parsePath(property string, goSDK bool) *path {
 	if !ok || !strings.HasPrefix(rest, ".") {
 		return nil
 	}
-	step := serverStep
-	if goSDK {
-		step = goStep
-	}
 	p := &path{}
 	for rest != "" {
-		m := step.FindStringSubmatch(rest)
-		if m == nil {
+		rest = strings.TrimLeft(rest, pathSpaces)
+		var name string
+		switch {
+		case strings.HasPrefix(rest, "."):
+			pattern := serverName
+			if goSDK {
+				pattern = goName
+			}
+			if name = pattern.FindString(rest[1:]); name == "" {
+				return nil
+			}
+			rest = rest[1+len(name):]
+		case strings.HasPrefix(rest, "["):
+			rest = strings.TrimLeft(rest[1:], pathSpaces)
+			if name, rest, ok = quotedName(rest, goSDK); !ok {
+				return nil
+			}
+			if rest, ok = strings.CutPrefix(strings.TrimLeft(rest, pathSpaces), "]"); !ok {
+				return nil
+			}
+		default:
 			return nil
 		}
-		p.names = append(p.names, m[1]+unescape.Replace(m[2]+m[3]))
-		rest = rest[len(m[0]):]
+		p.names = append(p.names, name)
 	}
 	if len(p.names) < 2 {
 		return nil
 	}
 	return p
+}
+
+// quotedName reads a name between quotes, and gives what follows.
+func quotedName(s string, goSDK bool) (name, rest string, ok bool) {
+	if s == "" || s[0] != '\'' && s[0] != '"' {
+		return "", "", false
+	}
+	quote, out := s[0], []byte{}
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == quote:
+			return string(out), s[i+1:], true
+		case c < ' ':
+			return "", "", false
+		case c != '\\':
+			out = append(out, c)
+		default:
+			read, n := escaped(s[i+1:], quote, goSDK)
+			if n == 0 {
+				return "", "", false
+			}
+			out = append(out, read...)
+			i += n
+		}
+	}
+	return "", "", false
+}
+
+// escaped reads what follows a backslash, and tells how many bytes it takes: 0 when it is not valid.
+func escaped(s string, quote byte, goSDK bool) (string, int) {
+	if s == "" {
+		return "", 0
+	}
+	switch c := s[0]; c {
+	case 'b', 'f', 'n', 'r', 't':
+		return string("\b\f\n\r\t"[strings.IndexByte("bfnrt", c)]), 1
+	case '/', '\\':
+		return string(c), 1
+	case '\'', '"':
+		if c == quote || goSDK {
+			return string(c), 1
+		}
+	case 'x':
+		if n, ok := hexadecimal(s[1:], 2); ok && goSDK {
+			return string([]byte{byte(n)}), 3
+		}
+	case 'u', 'U':
+		if c == 'U' && !goSDK {
+			return "", 0
+		}
+		r, ok := hexadecimal(s[1:], 4)
+		if !ok || !goSDK && r < ' ' {
+			return "", 0
+		}
+		if !utf16.IsSurrogate(r) {
+			return string(r), 5
+		}
+		if len(s) < 11 || s[5] != '\\' || s[6] != 'u' && (s[6] != 'U' || !goSDK) {
+			return "", 0
+		}
+		low, ok := hexadecimal(s[7:], 4)
+		if r = utf16.DecodeRune(r, low); !ok || r == utf8.RuneError {
+			return "", 0
+		}
+		return string(r), 11
+	}
+	return "", 0
+}
+
+func hexadecimal(s string, size int) (rune, bool) {
+	if len(s) < size || !isHex(s[:size]) {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s[:size], 16, 32)
+	return rune(n), err == nil
 }
 
 // leaves calls visit for each condition having an operator.
@@ -76,7 +165,7 @@ func segmentLeaves(s *flagfile.Segment, visit func(*flagfile.Condition)) {
 func flagsRead(s *flagfile.Segment) []string {
 	var out []string
 	segmentLeaves(s, func(c *flagfile.Condition) {
-		if p := parsePath(c.Attribute, false); p != nil && p.names[0] == "flags" {
+		if p := parsePath(c.Attribute, false); p != nil && p.names[0] == rootFlags {
 			out = append(out, p.names[1])
 		}
 	})

@@ -190,8 +190,6 @@ func pythonRepr(v any) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`, "\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(s) + "'"
 }
 
-func isPythonSpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
-
 // trimNumber removes the spaces around a number and writes it with ASCII digits: Python reads the ones of any script.
 func trimNumber(s string) string {
 	return strings.Map(func(r rune) rune {
@@ -209,7 +207,7 @@ func trimNumber(s string) string {
 			}
 		}
 		return r
-	}, strings.TrimFunc(s, isPythonSpace))
+	}, strings.TrimSpace(s))
 }
 
 func readInt(s string) (*big.Int, bool) {

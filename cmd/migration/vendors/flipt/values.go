@@ -99,9 +99,6 @@ func checkConstraint(c *flagfile.Condition) []string {
 		return []string{fmt.Sprintf("unknown type of constraint %q: it stops the evaluation of the segment", kind)}
 	case !slices.Contains(known, operator):
 		return []string{fmt.Sprintf("the operator %q does not exist for the type %q: it matches nobody", operator, kind)}
-	case kind == typeNumber && operator == opNotOneOf:
-		return []string{"isnotoneof on numbers: it matches the numbers that are not in the list, like in the SDKs that " +
-			"evaluate locally. The server of Flipt 1.38 did the opposite; check the version you leave if SDKs call its API"}
 	}
 	return nil
 }

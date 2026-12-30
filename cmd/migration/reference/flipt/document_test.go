@@ -77,11 +77,10 @@ func TestSameDocument(t *testing.T) {
 		file, _, err := flipt.Vendor{}.Import(raw)
 		if err != nil {
 			count["refused"]++
-			// The engine reads a list as an object without names, and accepts empty keys: refusing is safer.
+			// The engine reads a list as an object without names, and accepts a namespace without key: refusing is safer.
 			if a := ask([]string{string(raw)}, []string{}, []any{}); a[0].Error == "" {
 				count["refused, but the SDK loads it"]++
-				if !strings.Contains(change, "= [") && !strings.Contains(change, `.flags[].key = ""`) &&
-					!strings.Contains(change, `.namespace.key = ""`) {
+				if !strings.Contains(change, "= [") && !strings.Contains(change, `.namespace.key = ""`) {
 					t.Errorf("document %d (%s): refused, but the SDK loads it: %v", i, change, err)
 				}
 			}
@@ -197,6 +196,9 @@ func damage(t *testing.T, r *rand.Rand, raw []byte) ([]byte, string) {
 		}
 		kind := kinds[r.IntN(len(kinds))]
 		places = slices.DeleteFunc(places, func(p place) bool { return p.path != kind })
+		if kind == ".serverVersion" {
+			continue // written by the import, not by Flipt
+		}
 		p := places[r.IntN(len(places))]
 		switch r.IntN(4) {
 		case 0:

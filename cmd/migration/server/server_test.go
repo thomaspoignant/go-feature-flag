@@ -214,6 +214,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"empty key", `- {name: a, vendor: fake, file: f, serverKeys: ["${NOT_SET_ANYWHERE}"]}`, "a key is empty"},
 		{"same key", "- {name: a, vendor: fake, file: f, serverKeys: [k]}\n- {name: b, vendor: fake, file: f, serverKeys: [k]}",
 			"same key"},
+		{"version without use", "- {name: a, vendor: fake, serverKeys: [k], upstream: {url: u, version: 1.0.0}}", "only used for flipt"},
 		{"empty decryption key", `- {name: a, vendor: fake, file: f, serverKeys: [k], decryptionKey: "${NOT_SET_ANYWHERE}"}`,
 			"decryptionKey is empty"},
 		{"not yaml", "[", "invalid configuration"},

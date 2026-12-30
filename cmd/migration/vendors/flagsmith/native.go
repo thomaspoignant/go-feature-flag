@@ -2,6 +2,7 @@ package flagsmith
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -60,6 +61,23 @@ type nativeFeature struct {
 	Type string `json:"type"`
 }
 
+// UnmarshalJSON implements json.Unmarshaler. A name can be empty, but not missing.
+func (f *nativeFeature) UnmarshalJSON(data []byte) error {
+	var doc struct {
+		ID   int     `json:"id"`
+		Name *string `json:"name"`
+		Type string  `json:"type"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("feature: %w", err)
+	}
+	if doc.Name == nil {
+		return errors.New("a feature has no name")
+	}
+	f.ID, f.Name, f.Type = doc.ID, *doc.Name, doc.Type
+	return nil
+}
+
 type nativeFeatureSegment struct {
 	Priority *float64 `json:"priority"`
 }
@@ -92,24 +110,28 @@ type nativeOptionValue struct {
 // nativeValue is the value of a feature. It keeps every digit of the large whole numbers.
 type nativeValue struct {
 	v any
-	// decimals is the original text of a whole number written with decimals, like 5.0.
-	decimals string
+	// decimals says that a whole number is written with decimals, like 5.0: some languages give it another type.
+	decimals bool
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (n *nativeValue) UnmarshalJSON(data []byte) (err error) {
-	n.decimals = ""
 	if n.v, err = flagfile.DecodeValue(data); err != nil {
 		return err
 	}
-	if f, ok := n.v.(float64); ok && f == math.Trunc(f) && math.Abs(f) < 1e21 && strings.ContainsAny(string(data), ".eE") {
-		n.decimals = string(data)
-	}
+	f, ok := n.v.(float64)
+	n.decimals = ok && f == math.Trunc(f) && math.Abs(f) < 1e21 && strings.ContainsAny(string(data), ".eE")
 	return nil
 }
 
 // MarshalJSON implements json.Marshaler.
-func (n nativeValue) MarshalJSON() ([]byte, error) { return json.Marshal(n.v) }
+func (n nativeValue) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(n.v)
+	if _, ok := n.v.(float64); ok && n.decimals && err == nil && !strings.ContainsAny(string(data), ".e") {
+		data = append(data, ".0"...)
+	}
+	return data, err
+}
 
 type nativeSegment struct {
 	ID     int            `json:"id"`
@@ -158,7 +180,7 @@ func parseNative(raw []byte) (*nativeEnvironment, error) {
 	}
 	states := func(where string, list []*nativeState) error {
 		for i, s := range list {
-			if s == nil || s.Feature == nil || s.Feature.Name == "" {
+			if s == nil || s.Feature == nil {
 				return fmt.Errorf("%s: feature state %d has no feature", where, i)
 			}
 			for _, o := range s.Options {

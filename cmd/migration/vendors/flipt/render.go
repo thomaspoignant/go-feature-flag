@@ -1,6 +1,8 @@
 package flipt
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
 
 // Render implements vendors.Vendor. The document is the snapshot of the namespace.
@@ -27,7 +30,36 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 		}
 		doc.Flags = append(doc.Flags, n)
 	}
+	// The dates are not part of the digest: every copy of this service gives the same one.
+	content, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(content)
+	doc.Digest = hex.EncodeToString(sum[:20]) // same length as the one of Flipt
+	written := file.ModifiedAt
+	if written.IsZero() {
+		written = file.Source.ImportedAt
+	}
+	if !written.IsZero() {
+		for _, f := range doc.Flags {
+			f.CreatedAt = lax(written.UTC().Format("2006-01-02T15:04:05.000000Z"))
+			f.UpdatedAt = f.CreatedAt
+		}
+	}
 	return json.Marshal(doc)
+}
+
+// digestOf reads the digest of a rendered snapshot.
+func digestOf(snap *vendors.Snapshot) string {
+	digest, _ := snap.Derived("flipt-digest", func() any {
+		var doc struct {
+			Digest string `json:"digest"`
+		}
+		_ = json.Unmarshal(snap.Payload, &doc) // made by Render
+		return doc.Digest
+	}).(string)
+	return digest
 }
 
 func namespaceOf(file *flagfile.File) string {
@@ -50,7 +82,7 @@ func renderFlag(file *flagfile.File, key string) (*nativeFlag, error) {
 		return nil, errors.New("the definition is empty")
 	}
 	n := &nativeFlag{
-		Key: key, Name: flagfile.Ptr(text(f.Extra, extraName)), Type: typeVariant,
+		Key: &key, Name: flagfile.Ptr(text(f.Extra, extraName)), Type: typeVariant,
 		Rules: []nativeRule{}, Rollouts: []*nativeRollout{},
 	}
 	if _, ok := f.Extra[extraName].(string); !ok {
@@ -130,7 +162,11 @@ func renderRule(file *flagfile.File, f *flagfile.Flag, r *flagfile.Rule, id stri
 		if r.Split.Method != methodVariant || r.Split.Salt != "" || r.OnMiss != flagfile.OnMissDefault {
 			return out, fmt.Errorf("a split needs the method %q, no salt and onMiss: %s", methodVariant, flagfile.OnMissDefault)
 		}
-		buckets = r.Split.Buckets
+		repeat, err := repeatOf(r.Split)
+		if err != nil {
+			return out, err
+		}
+		buckets = slices.Repeat(r.Split.Buckets, repeat)
 	case r.Variation != nil:
 		buckets = []flagfile.Bucket{{Variation: *r.Variation, Weight: 100}}
 	}
