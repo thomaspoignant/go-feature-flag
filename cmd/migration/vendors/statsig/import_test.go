@@ -1,0 +1,346 @@
+package statsig_test
+
+import (
+	"encoding/json"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	reference "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/statsig"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/statsig"
+)
+
+var (
+	_ server.Watcher          = statsig.Vendor{}
+	_ server.ContextConverter = statsig.Vendor{}
+)
+
+// gate builds a document with the gate "g" that has one rule for everybody who meets the condition.
+func gate(condition string) string {
+	return `{"has_updates":true,"time":1,"feature_gates":[{"name":"g","type":"feature_gate","salt":"s","enabled":true,
+		"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[{"name":"r","id":"r","salt":"r",
+		"passPercentage":100,"returnValue":true,"idType":"userID","conditions":[` + condition + `]}]}]}`
+}
+
+func config(spec string) string {
+	return `{"has_updates":true,"time":1,"dynamic_configs":[{"name":"c","type":"dynamic_config","salt":"s",
+		"enabled":true,"idType":"userID","entity":"experiment",` + spec + `}]}`
+}
+
+func TestImportConditions(t *testing.T) {
+	tests := []struct {
+		name, condition string
+		want            *flagfile.Condition
+		warning         string
+	}{
+		{"public", `{"type":"public"}`, nil, ""},
+		{
+			"user field", `{"type":"user_field","field":"email","operator":"any","targetValue":["a","b"]}`,
+			&flagfile.Condition{Op: "any", Attribute: "email", Values: []any{"a", "b"}}, "",
+		},
+		{
+			"gate", `{"type":"pass_gate","targetValue":"other"}`,
+			&flagfile.Condition{Op: "pass_gate", Values: []any{"other"}}, "",
+		},
+		{
+			"bucket", `{"type":"user_bucket","operator":"any","targetValue":[1,2],"idType":"stableID",
+				"additionalValues":{"salt":"x"}}`,
+			&flagfile.Condition{
+				Op: "any", Kind: "user_bucket", Values: []any{1.0, 2.0},
+				Split: &flagfile.Split{Method: "statsig-user-bucket", Attribute: "stableID", Salt: "x"},
+			}, "",
+		},
+		{
+			"id list", `{"type":"unit_id","operator":"in_segment_list","targetValue":"vip","idType":"userID"}`,
+			&flagfile.Condition{Op: "in_segment_list", Kind: "unit_id", Attribute: "userID", Values: []any{"vip"}}, "",
+		},
+		{
+			"country of the address", `{"type":"ip_based","field":"country","operator":"any","targetValue":["FR"]}`,
+			&flagfile.Condition{Op: "any", Kind: "ip_based", Attribute: "country", Values: []any{"FR"}}, "own table",
+		},
+		{
+			"one value instead of a list", `{"type":"user_field","field":"email","operator":"any","targetValue":"a"}`,
+			&flagfile.Condition{Op: "any", Attribute: "email", Values: []any{"a"}, Extra: map[string]any{"notAList": true}}, "",
+		},
+		{
+			"several gates", `{"type":"multi_pass_gate","operator":"any","targetValue":["a"]}`,
+			&flagfile.Condition{Op: "any", Kind: "multi_pass_gate", Values: []any{"a"}}, `"multi_pass_gate" is not supported`,
+		},
+		{
+			"unknown operator", `{"type":"user_field","field":"a","operator":"sounds_like","targetValue":"a"}`,
+			&flagfile.Condition{Op: "sounds_like", Attribute: "a", Values: []any{"a"}}, `"sounds_like" is not supported`,
+		},
+		{
+			"day", `{"type":"user_field","field":"a","operator":"on","targetValue":5}`,
+			&flagfile.Condition{Op: "on", Attribute: "a", Values: []any{5.0}}, "time zone",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, warnings, err := statsig.Vendor{}.Import([]byte(gate(tt.condition)))
+			require.NoError(t, err)
+			rule := file.Flags["gate:g"].Targeting[0]
+			assert.Equal(t, tt.want, rule.If)
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0].Message, tt.warning)
+			assert.Equal(t, "gate:g", warnings[0].Flag)
+		})
+	}
+}
+
+func TestImportWarnings(t *testing.T) {
+	loop := func(next int) string {
+		return `{"type":"pass_gate","targetValue":"g` + string(rune('0'+next)) + `"}`
+	}
+	tests := []struct {
+		name, document, want string
+	}{
+		{"unknown field", `{"has_updates":true,"param_stores":{}}`, `"param_stores"`},
+		{"unknown field of a rule", config(`"rules":[{"id":"r","new_field":1}]`), `"rule.new_field"`},
+		{"other type", strings.Replace(config(`"rules":[]`), `"dynamic_config"`, `"other"`, 1), "empty value"},
+		{"large integer", config(`"rules":[],"defaultValue":{"id":9007199254740993}`), "2^53"},
+		{"missing id list", `{"has_updates":true,"id_lists":{"vip":true}}`, "content of this id list is missing"},
+		{"upper case", gate(`{"type":"PASS_GATE","targetValue":"x"}`), "lower case"},
+		{"list as value", config(`"rules":[],"defaultValue":[1]`), "not an object"},
+		{"empty salt", strings.Replace(gate(""), `"salt":"r"`, `"salt":""`, 1), "empty salt"},
+		{"gate reading itself", gate(`{"type":"pass_gate","targetValue":"g"}`), "depends on itself"},
+		{"gate reading another", gate(loop(1)), ""},
+		{
+			"two definitions", `{"has_updates":true,"feature_gates":[{"name":"g","type":"feature_gate"},
+				{"name":"g","type":"feature_gate"}]}`, "several times",
+		},
+		{
+			"trained autotune", `{"has_updates":true,"cmab_configs":{"a":{"enabled":true,"sampleRate":0.1,"config":{},
+				"groups":[{"name":"A","id":"a","parameterValues":{}}]}}}`, "random",
+		},
+		{
+			"hidden autotune", `{"has_updates":true,"dynamic_configs":[{"name":"a","type":"dynamic_config"}],
+				"cmab_configs":{"a":{"enabled":true}}}`, "not imported",
+		},
+		{"gate serving a config", strings.Replace(gate(""), `"id":"r"`, `"id":"r","configDelegate":"x"`, 1), "not supported"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, warnings, err := statsig.Vendor{}.Import([]byte(tt.document))
+			require.NoError(t, err)
+			var all strings.Builder
+			for _, w := range warnings {
+				all.WriteString(w.Message + "\n")
+			}
+			if tt.want == "" {
+				assert.Empty(t, warnings)
+			}
+			assert.Contains(t, all.String(), tt.want)
+		})
+	}
+}
+
+func TestImportErrors(t *testing.T) {
+	for name, raw := range map[string]string{
+		"empty": ``, "text": `hello`, "list": `[]`, "nothing": `{}`, "no update": `{"has_updates":false}`,
+		"v2":         `{"has_updates":true,"condition_map":{},"feature_gates":{}}`,
+		"wrong type": `{"has_updates":true,"feature_gates":[{"name":5}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := statsig.Vendor{}.Import([]byte(raw))
+			assert.Error(t, err)
+		})
+	}
+}
+
+// TestSameNames checks that a gate, a config and a layer with the same name stay apart.
+func TestSameNames(t *testing.T) {
+	file, _, err := statsig.Vendor{}.Import([]byte(`{"has_updates":true,
+		"feature_gates":[{"name":"home","type":"feature_gate"}],
+		"dynamic_configs":[{"name":"home","type":"dynamic_config"}],
+		"layer_configs":[{"name":"home","type":"dynamic_config"}]}`))
+	require.NoError(t, err)
+	assert.Len(t, file.Flags, 3)
+	for _, key := range []string{"gate:home", "config:home", "layer:home"} {
+		assert.Contains(t, file.Flags, key)
+	}
+}
+
+func TestRoundTrip(t *testing.T) {
+	for seed := range uint64(30) {
+		raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(seed, 5)), 25)
+		file, _, err := statsig.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		first, err := statsig.Vendor{}.Render(file)
+		require.NoError(t, err)
+
+		data, err := file.Marshal("yaml")
+		require.NoError(t, err)
+		read, err := flagfile.Parse(data)
+		require.NoError(t, err)
+		again, err := statsig.Vendor{}.Render(read)
+		require.NoError(t, err)
+		require.JSONEq(t, string(first), string(again), "the YAML file loses something")
+
+		file, _, err = statsig.Vendor{}.Import(first)
+		require.NoError(t, err)
+		again, err = statsig.Vendor{}.Render(file)
+		require.NoError(t, err)
+		require.JSONEq(t, string(first), string(again), "seed %d", seed)
+	}
+}
+
+// TestEdit changes the flag file by hand: the engine and the document must both follow, or the edit is refused.
+func TestEdit(t *testing.T) {
+	doc := `{"has_updates":true,"time":1,"feature_gates":[],"dynamic_configs":[{"name":"button","type":"dynamic_config",
+		"salt":"s","enabled":true,"idType":"userID","entity":"experiment","defaultValue":{"color":"grey"},"rules":[
+		{"name":"Control","groupName":"Control","id":"1","salt":"1","passPercentage":100,"returnValue":{"color":"red"},
+		"idType":"userID","conditions":[{"type":"user_field","field":"country","operator":"any","targetValue":["FR"],
+		"additionalValues":{},"idType":"userID"}]}]}],"layer_configs":[]}`
+	tests := []struct {
+		name  string
+		edit  func(f *flagfile.Flag)
+		color string
+		err   string
+	}{
+		{"nothing", func(*flagfile.Flag) {}, "red", ""},
+		{"value", func(f *flagfile.Flag) { f.Variations["Control"] = map[string]any{"color": "blue"} }, "blue", ""},
+		{"condition", func(f *flagfile.Flag) { f.Targeting[0].If.Values = []any{"US"} }, "grey", ""},
+		{"percentage", func(f *flagfile.Flag) { f.Targeting[0].Split.Buckets[0].Weight = 0 }, "grey", ""},
+		{"kill switch", func(f *flagfile.Flag) { f.Disable = true }, "grey", ""},
+		{"everybody", func(f *flagfile.Flag) { f.Targeting[0].If = nil }, "red", ""},
+		{"negate", func(f *flagfile.Flag) { f.Targeting[0].If.Negate = true }, "", "negate"},
+		{"any", func(f *flagfile.Flag) {
+			f.Targeting[0].If = &flagfile.Condition{Any: []flagfile.Condition{*f.Targeting[0].If}}
+		}, "", `"all"`},
+		{"other default", func(f *flagfile.Flag) { f.DefaultRule.Variation = flagfile.Ptr("Control") }, "", "defaultRule"},
+		{"no salt", func(f *flagfile.Flag) { f.Targeting[0].Split.Salt = "" }, "", "salt"},
+		{"two buckets", func(f *flagfile.Flag) {
+			s := f.Targeting[0].Split
+			s.Buckets = append(s.Buckets, s.Buckets[0])
+		}, "", "one bucket"},
+		{"text value", func(f *flagfile.Flag) { f.Variations["Control"] = "blue" }, "", "object"},
+		{"unknown variation", func(f *flagfile.Flag) { f.Targeting[0].Split.Buckets[0].Variation = "x" }, "", "exist"},
+		{"requirement", func(f *flagfile.Flag) { f.Requires = []flagfile.Requirement{{Flag: "x"}} }, "", "requires"},
+	}
+	user := map[string]any{"userID": "a", "country": "FR"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _, err := statsig.Vendor{}.Import([]byte(doc))
+			require.NoError(t, err)
+			tt.edit(file.Flags["config:button"])
+			raw, err := statsig.Vendor{}.Render(file)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			en, err := engine.New(file, statsig.Vendor{}.Dialect())
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"color": tt.color}, en.Evaluate("config:button", user).Value)
+			official, err := reference.Reference{}.New(raw)
+			require.NoError(t, err)
+			defer official.Close()
+			assert.Equal(t, map[string]any{"color": tt.color}, official.Evaluate("config:button", user).Value)
+		})
+	}
+}
+
+// TestExploration compares proportions: an autotune gives random answers to a part of the users.
+func TestExploration(t *testing.T) {
+	raw := []byte(`{"has_updates":true,"time":1,"cmab_configs":{"a":{"enabled":true,"idType":"userID","sampleRate":0.6,
+		"higherIsBetter":true,"defaultValue":{},"groups":[{"name":"A","id":"a","parameterValues":{"v":1}},
+		{"name":"B","id":"b","parameterValues":{"v":2}}],"config":{
+		"a":{"alpha":1,"intercept":1,"records":2,"weightsNumerical":{"age":1},"weightsCategorical":{}},
+		"b":{"alpha":2,"intercept":1,"records":3,"weightsNumerical":{"age":1},"weightsCategorical":{}}}}}}`)
+	file, _, err := statsig.Vendor{}.Import(raw)
+	require.NoError(t, err)
+	en, err := engine.New(file, statsig.Vendor{}.Dialect())
+	require.NoError(t, err)
+	official, err := reference.Reference{}.New(raw)
+	require.NoError(t, err)
+	defer official.Close()
+	const users = 8000
+	want, got := map[string]float64{}, map[string]float64{}
+	for i := range users {
+		user := map[string]any{"userID": strconv.Itoa(i)}
+		o := official.Evaluate("autotune:a", user)
+		want[o.Variation+o.Reason] += 1.0 / users
+		o = reference.Reference{}.Normalize(file, "autotune:a", en.Evaluate("autotune:a", user))
+		got[o.Variation+o.Reason] += 1.0 / users
+	}
+	assert.Len(t, want, 3)
+	assert.InDeltaMapValues(t, want, got, 0.04)
+}
+
+func TestFromOpenFeature(t *testing.T) {
+	got := statsig.Vendor{}.FromOpenFeature(map[string]any{
+		"targetingKey": "a", "Email": "a@b.c", "plan": "pro", "Custom": map[string]any{"age": 5.0}, "AppVersion": 2.0,
+		"CustomIDs": map[string]any{"companyID": "x"},
+	})
+	assert.Equal(t, map[string]any{
+		"userID": "a", "email": "a@b.c", "custom": map[string]any{"plan": "pro", "age": 5.0}, "appVersion": "2",
+		"customIDs": map[string]any{"companyID": "x"},
+	}, got)
+}
+
+func TestFetch(t *testing.T) {
+	raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(4, 4)), 20)
+	url, _ := service(t, raw)
+	envs, err := statsig.Vendor{}.Fetch(t.Context(), vendors.FetchOptions{
+		URL: url + "/v1", Keys: []string{"prod=" + serverKey},
+	})
+	require.NoError(t, err)
+	require.Len(t, envs, 1)
+	assert.Equal(t, "prod", envs[0].Name)
+	without := func(data []byte) string {
+		file, _, err := statsig.Vendor{}.Import(data)
+		require.NoError(t, err)
+		data, err = statsig.Vendor{}.Render(file)
+		require.NoError(t, err)
+		return string(data)
+	}
+	assert.JSONEq(t, without(raw), without(envs[0].Raw))
+
+	_, err = statsig.Vendor{}.Fetch(t.Context(), vendors.FetchOptions{URL: url, Keys: []string{"secret-wrong"}})
+	require.ErrorContains(t, err, "401")
+	assert.NotContains(t, err.Error(), "secret-wrong")
+}
+
+func FuzzImport(f *testing.F) {
+	f.Add(reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(1, 5)), 9))
+	f.Add([]byte(gate(`{"type":"user_bucket","operator":"any","targetValue":[1,null,"x"]}`)))
+	f.Add([]byte(`{"has_updates":true,"cmab_configs":{"a":{"enabled":true,"groups":[{"id":"x"}],"config":{"x":{}}}}}`))
+	users := []map[string]any{
+		nil, {"userID": 5}, {"userID": "a", "custom": map[string]any{"a": []any{nil}}},
+		{"customIDs": map[string]any{"x": nil, "stableID": "b"}, "ip": "::", "userAgent": "Mozilla"},
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		file, _, err := statsig.Vendor{}.Import(raw)
+		if err != nil {
+			return
+		}
+		en, err := engine.New(file, statsig.Vendor{}.Dialect())
+		if err != nil {
+			t.Fatalf("an imported file must be valid: %v", err)
+		}
+		for key := range file.Flags {
+			for _, u := range users {
+				en.Evaluate(key, u)
+			}
+		}
+		out, err := statsig.Vendor{}.Render(file)
+		if err != nil {
+			t.Fatalf("an imported file must have a document: %v", err)
+		}
+		if !json.Valid(out) {
+			t.Fatal("not a JSON document")
+		}
+	})
+}

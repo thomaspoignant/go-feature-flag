@@ -7,11 +7,13 @@ import (
 	rcc "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/configcat"
 	rgb "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/growthbook"
 	rld "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/launchdarkly"
+	rst "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/statsig"
 	rul "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/unleash"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/configcat"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/growthbook"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/statsig"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/unleash"
 )
 
@@ -24,4 +26,6 @@ func init() { //nolint:gochecknoinits // the registries are filled at start
 	prove.Register(rcc.Reference{})
 	vendors.Register(growthbook.Vendor{})
 	prove.Register(rgb.Reference{})
+	vendors.Register(statsig.Vendor{})
+	prove.Register(rst.Reference{})
 }

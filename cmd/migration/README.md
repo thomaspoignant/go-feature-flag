@@ -11,6 +11,7 @@ Every user keeps the variation they had the day before.
 | Unleash      | yes    | yes   | streaming and polling  | browser          |
 | ConfigCat    | yes    | yes   | polling                | JavaScript       |
 | GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
+| Statsig      | yes    | yes   | polling (v1 SDKs)      | browser          |
 
 ## 1. Import
 
@@ -33,6 +34,7 @@ Every user is evaluated by the vendor's own open source evaluator, by our engine
 the document we send to its SDKs. All must give the same value, variation and reason. Differences are printed with
 their cause, and so are the rules that no user reached, because nothing is proven for them. The command fails when an
 answer differs. With `--users`, give one evaluation context in JSON per line.
+Everything runs on your machine: this command makes no network connection.
 
 ## 3. Serve
 
@@ -120,6 +122,7 @@ OpenFeature providers do not know these fields.
 
 - LaunchDarkly: usage events are accepted and dropped. The members of big segments are not in the imported document;
   the import prints a warning for each of them.
+- Statsig: the SDKs built on its new core (`/v2`) start and answer, but their answers are not proven identical yet.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

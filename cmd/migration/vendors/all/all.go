@@ -6,6 +6,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/configcat"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/growthbook"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/statsig"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/unleash"
 )
 
@@ -13,5 +14,6 @@ func init() { //nolint:gochecknoinits // the registry is filled by importing thi
 	vendors.Register(configcat.Vendor{})
 	vendors.Register(growthbook.Vendor{})
 	vendors.Register(launchdarkly.Vendor{})
+	vendors.Register(statsig.Vendor{})
 	vendors.Register(unleash.Vendor{})
 }

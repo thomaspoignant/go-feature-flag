@@ -1,0 +1,17 @@
+{"has_updates":true,"time":1798000000000,"feature_gates":[
+{"name":"new_checkout","type":"feature_gate","salt":"s-checkout","enabled":true,"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[
+ {"id":"r-staff","name":"staff","salt":"r-staff","passPercentage":100,"returnValue":true,"idType":"userID","conditions":[{"type":"user_field","targetValue":["alice@example.com","bob@example.com"],"operator":"any","field":"email","additionalValues":{},"idType":"userID"}]},
+ {"id":"r-europe","name":"europe","salt":"r-europe","passPercentage":35,"returnValue":true,"idType":"userID","conditions":[
+  {"type":"user_field","targetValue":["FR","DE","ES"],"operator":"any","field":"country","additionalValues":{},"idType":"userID"},
+  {"type":"user_field","targetValue":"2.4.0","operator":"version_gt","field":"appVersion","additionalValues":{},"idType":"userID"},
+  {"type":"pass_gate","targetValue":"payments_v2","operator":null,"field":null,"additionalValues":{},"idType":"userID"}]}]},
+{"name":"payments_v2","type":"feature_gate","salt":"s-pay","enabled":true,"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[
+ {"id":"r-pay","name":"everyone","salt":"r-pay","passPercentage":80,"returnValue":true,"idType":"userID","conditions":[{"type":"public","targetValue":null,"operator":null,"field":null,"additionalValues":{},"idType":"userID"}]}]},
+{"name":"legacy_search","type":"feature_gate","salt":"s-old","enabled":false,"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[]}],
+"dynamic_configs":[
+{"name":"button_color","type":"dynamic_config","salt":"s-color","enabled":true,"defaultValue":{"color":"blue"},"idType":"userID","entity":"experiment","isActive":true,"rules":[
+ {"id":"g-control","name":"g-control","groupName":"Control","salt":"g-control","passPercentage":100,"returnValue":{"color":"blue"},"idType":"userID","isExperimentGroup":true,"conditions":[{"type":"user_bucket","targetValue":500,"operator":"lt","field":null,"additionalValues":{"salt":"s-color"},"idType":"userID"}]},
+ {"id":"g-test","name":"g-test","groupName":"Test","salt":"g-test","passPercentage":100,"returnValue":{"color":"red"},"idType":"userID","isExperimentGroup":true,"conditions":[{"type":"user_bucket","targetValue":1000,"operator":"lt","field":null,"additionalValues":{"salt":"s-color"},"idType":"userID"}]}]},
+{"name":"limits","type":"dynamic_config","salt":"s-limits","enabled":true,"defaultValue":{"maxUploads":10},"idType":"userID","entity":"dynamic_config","rules":[
+ {"id":"r-pro","name":"pro","salt":"r-pro","passPercentage":100,"returnValue":{"maxUploads":100},"idType":"userID","conditions":[{"type":"user_field","targetValue":["pro","enterprise"],"operator":"any","field":"plan","additionalValues":{},"idType":"userID"}]}]}],
+"layer_configs":[],"layers":{},"id_lists":{}}
