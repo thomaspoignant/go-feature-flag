@@ -58,6 +58,7 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 		}
 		v.Routes(s.mux, s)
 	}
+	s.ofrepRoutes()
 	s.mux.HandleFunc("GET /migration/health", s.health)
 	return s, nil
 }

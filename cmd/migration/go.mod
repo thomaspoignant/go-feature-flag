@@ -25,7 +25,7 @@ require (
 	github.com/launchdarkly/go-server-sdk/v7 v7.23.4 // indirect
 	github.com/mailru/easyjson v0.7.7 // indirect
 	github.com/ohler55/ojg v1.28.10 // indirect
-	github.com/open-feature/go-sdk v1.21.0 // indirect
+	github.com/open-feature/go-sdk v1.21.0
 	github.com/patrickmn/go-cache v2.1.0+incompatible // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect

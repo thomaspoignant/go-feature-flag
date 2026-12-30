@@ -56,6 +56,34 @@ config.ServiceEndpoints = ldcomponents.RelayProxyEndpoints("http://localhost:103
 An edited flag file reaches connected applications within about a second. An invalid one is refused, and the previous flags stay
 in use. `GET /migration/health` answers 503 until every environment is loaded.
 
+## Compare in production with OpenFeature
+
+An application that uses OpenFeature can run its current provider and this service side by side before it switches. The
+service speaks OFREP, the protocol of OpenFeature, with the same server key (`X-API-Key` or `Authorization: Bearer`).
+
+In Go, [`sidebyside`](sidebyside/sidebyside.go) is a strategy for the multi-provider:
+
+```go
+provider, err := multi.NewProvider(multi.StrategyCustom,
+	multi.WithProvider("launchdarkly", currentProvider),
+	multi.WithProvider("goff", ofrep.NewProvider("http://localhost:1032", ofrep.WithApiKeyAuth(sdkKey))),
+	multi.WithCustomStrategy(sidebyside.Strategy(sidebyside.Options{
+		Current: "launchdarkly",
+		Report:  func(c sidebyside.Comparison) { count(c.Flag, c.Result) },
+	})))
+```
+
+The application always gets the answer of its current provider and never waits for this service. Each evaluation is
+reported as `same`, `different`, `missing`, `failed` or `skipped` (too many comparisons at once: raise `MaxInFlight`).
+Only `same` proves something.
+
+In another language, the comparison strategy of the multi-provider works with OFREP too, with the current provider as
+the fallback. Check how it behaves when a provider fails: in Go, it serves the default value of the application, so an
+outage of this service would reach your users. A flag that only one provider knows may not be reported either.
+
+OFREP accepts LaunchDarkly environments today. A flag that serves the default value of the application is answered
+`FLAG_NOT_FOUND`, since the service does not know this value.
+
 ## The flag file
 
 It uses the words of the GO Feature Flag file (`variations`, `targeting`, `defaultRule`, `disable`), plus what is

@@ -1,0 +1,148 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
+)
+
+// maxContext bounds the size of an evaluation context.
+const maxContext = 1 << 20
+
+// ContextConverter is implemented by vendors whose context is not the flat map of OpenFeature.
+type ContextConverter interface {
+	// FromOpenFeature converts an OpenFeature context the way the OpenFeature provider of the vendor does.
+	FromOpenFeature(ctx map[string]any) map[string]any
+}
+
+type ofrepAnswer struct {
+	Key          string         `json:"key"`
+	Value        any            `json:"value,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Variant      string         `json:"variant,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	ErrorCode    string         `json:"errorCode,omitempty"`
+	ErrorDetails string         `json:"errorDetails,omitempty"`
+}
+
+// ofrepRoutes serves the OpenFeature Remote Evaluation Protocol. An application using OpenFeature can then run its
+// current provider and this service side by side with the multi-provider before leaving the vendor's SDK.
+func (s *Server) ofrepRoutes() {
+	s.mux.HandleFunc("POST /ofrep/v1/evaluate/flags/{key...}", s.ofrepOne)
+	s.mux.HandleFunc("POST /ofrep/v1/evaluate/flags", s.ofrepAll)
+}
+
+// findServer finds the environment of a server key, whatever the vendor.
+func (s *Server) findServer(r *http.Request) *environment {
+	key := r.Header.Get("X-API-Key")
+	if rest, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && key == "" {
+		key = rest
+	}
+	for _, name := range vendors.Names() {
+		if e, ok := s.Find(name, vendors.ServerKey, key).(*environment); ok {
+			return e
+		}
+	}
+	return nil
+}
+
+// ofrepRequest reads the request; it has already answered when ok is false.
+func (s *Server) ofrepRequest(w http.ResponseWriter, r *http.Request, flag string) (
+	env *environment, snap *vendors.Snapshot, ctx map[string]any, ok bool,
+) {
+	env = s.findServer(r)
+	if env == nil {
+		writeJSON(w, http.StatusUnauthorized, ofrepAnswer{Key: flag, ErrorCode: "GENERAL", ErrorDetails: "unknown key"})
+		return nil, nil, nil, false
+	}
+	if snap = env.Current(); snap == nil {
+		writeJSON(w, http.StatusServiceUnavailable,
+			ofrepAnswer{Key: flag, ErrorCode: "PROVIDER_NOT_READY", ErrorDetails: "flags are not loaded yet"})
+		return nil, nil, nil, false
+	}
+	var body struct {
+		Context map[string]any `json:"context"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxContext)).Decode(&body); err != nil {
+		code := http.StatusBadRequest
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, code, ofrepAnswer{Key: flag, ErrorCode: "PARSE_ERROR", ErrorDetails: "the body is not valid"})
+		return nil, nil, nil, false
+	}
+	ctx = body.Context
+	if ctx == nil {
+		ctx = map[string]any{}
+	}
+	if c, converts := env.vendor.(ContextConverter); converts {
+		ctx = c.FromOpenFeature(ctx)
+	}
+	return env, snap, ctx, true
+}
+
+func (s *Server) ofrepOne(w http.ResponseWriter, r *http.Request) {
+	flag := r.PathValue("key")
+	_, snap, ctx, ok := s.ofrepRequest(w, r, flag)
+	if !ok {
+		return
+	}
+	answer, code := toOFREP(flag, snap.Engine.Evaluate(flag, ctx))
+	writeJSON(w, code, answer)
+}
+
+func (s *Server) ofrepAll(w http.ResponseWriter, r *http.Request) {
+	_, snap, ctx, ok := s.ofrepRequest(w, r, "")
+	if !ok {
+		return
+	}
+	flags := snap.Engine.File.Flags
+	list := make([]ofrepAnswer, 0, len(flags))
+	for _, key := range slices.Sorted(maps.Keys(flags)) {
+		answer, _ := toOFREP(key, snap.Engine.Evaluate(key, ctx))
+		list = append(list, answer)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flags": list})
+}
+
+func toOFREP(key string, a engine.Answer) (ofrepAnswer, int) {
+	out := ofrepAnswer{Key: key}
+	switch {
+	case a.Reason == engine.ReasonNotFound:
+		out.ErrorCode, out.ErrorDetails = "FLAG_NOT_FOUND", "the flag does not exist"
+		return out, http.StatusNotFound
+	case a.Reason == engine.ReasonError:
+		out.ErrorCode, out.ErrorDetails = "GENERAL", a.Error
+		return out, http.StatusBadRequest
+	case a.Variation == "":
+		// OFREP has no portable way to say "use the default value of the application" without an error.
+		out.ErrorCode, out.ErrorDetails = "FLAG_NOT_FOUND", "the flag serves the default value of the application"
+		return out, http.StatusNotFound
+	}
+	out.Value, out.Variant = a.Value, a.Variation
+	switch a.Reason {
+	case engine.ReasonOff, engine.ReasonRequirement:
+		out.Reason = "DISABLED"
+	case engine.ReasonRule:
+		out.Reason = "TARGETING_MATCH"
+		out.Metadata = map[string]any{}
+		if a.RuleName != "" {
+			out.Metadata["rule"] = a.RuleName
+		}
+	default:
+		out.Reason = "DEFAULT"
+	}
+	return out, http.StatusOK
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
