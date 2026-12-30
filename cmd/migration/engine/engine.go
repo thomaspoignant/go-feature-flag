@@ -35,6 +35,8 @@ type Answer struct {
 	Requirement  string `json:"requirement,omitempty"`
 	InExperiment bool   `json:"inExperiment,omitempty"`
 	Error        string `json:"error,omitempty"`
+	// ErrorRule is the index of the targeting rule that failed, only with ReasonError. It is -1 for another error.
+	ErrorRule int `json:"-"`
 	// Delegate is the answer of the flag DelegateFlag, when the rule serves the answer of another flag.
 	DelegateFlag string  `json:"delegateFlag,omitempty"`
 	Delegate     *Answer `json:"delegate,omitempty"`
@@ -67,6 +69,12 @@ type Dialect interface {
 // Exhaustive is implemented by the dialects that evaluate every condition of an "all" list even after a false one, so
 // that a condition that fails always makes the evaluation fail.
 type Exhaustive interface{ Exhaustive() bool }
+
+// ConditionCompiler is implemented by the dialects whose conditions have more results than true and false. It compiles
+// the whole condition of a rule or segment, CompileOp is then not called.
+type ConditionCompiler interface {
+	CompileCondition(c *flagfile.Condition, scope Scope) (Matcher, error)
+}
 
 // Scope says what is being compiled: a flag or a segment.
 type Scope struct {
@@ -116,7 +124,7 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 		}
 		s := &segment{rules: make([]segmentRule, 0, len(def.Rules))}
 		for i := range def.Rules {
-			m, err := en.compile(def.Rules[i].If, Scope{File: file, Segment: key})
+			m, err := en.condition(def.Rules[i].If, Scope{File: file, Segment: key})
 			if err != nil {
 				return nil, fmt.Errorf("segment %q, rule %d: %w", key, i, err)
 			}
@@ -149,7 +157,7 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 }
 
 func (en *Engine) compileRule(def *flagfile.Rule, scope Scope) (rule, error) {
-	m, err := en.compile(def.If, scope)
+	m, err := en.condition(def.If, scope)
 	if err != nil {
 		return rule{}, err
 	}
@@ -163,6 +171,13 @@ func (en *Engine) compileRule(def *flagfile.Rule, scope Scope) (rule, error) {
 }
 
 func always(*Eval) (bool, error) { return true, nil }
+
+func (en *Engine) condition(c *flagfile.Condition, scope Scope) (Matcher, error) {
+	if x, ok := en.dialect.(ConditionCompiler); ok && c != nil {
+		return x.CompileCondition(c, scope)
+	}
+	return en.compile(c, scope)
+}
 
 func (en *Engine) compile(c *flagfile.Condition, scope Scope) (Matcher, error) {
 	switch {
@@ -260,7 +275,7 @@ func (en *Engine) EvaluateAt(key string, ctx map[string]any, now time.Time) Answ
 	}
 	prepared, err := en.dialect.Prepare(ctx)
 	if err != nil {
-		return Answer{Reason: ReasonError, Rule: -1, Error: err.Error()}
+		return failed(err)
 	}
 	e := &Eval{Engine: en, Context: ctx, Prepared: prepared, Now: now}
 	a, _ := e.Flag(key)
@@ -289,7 +304,9 @@ func (e *Eval) Flag(key string) (Answer, error) {
 	e.flags = e.flags[:len(e.flags)-1]
 	e.FlagKey = previous
 	if err != nil {
-		return failed(err), err
+		out := failed(err)
+		out.ErrorRule = a.Rule
+		return out, err
 	}
 	return a, nil
 }
@@ -320,7 +337,9 @@ func (e *Eval) Segment(key string) (bool, error) {
 	return false, nil
 }
 
-func failed(err error) Answer { return Answer{Reason: ReasonError, Rule: -1, Error: err.Error()} }
+func failed(err error) Answer {
+	return Answer{Reason: ReasonError, Rule: -1, ErrorRule: -1, Error: err.Error()}
+}
 
 func (e *Eval) eval(f *flag) (Answer, error) {
 	if f.def.Disable {
@@ -329,7 +348,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 	for i := range f.def.Requires {
 		ok, err := e.Engine.dialect.CheckRequirement(e, &f.def.Requires[i])
 		if err != nil {
-			return Answer{}, err
+			return Answer{Rule: -1}, err
 		}
 		if !ok {
 			return serveOff(f, Answer{Reason: ReasonRequirement, Rule: -1, Requirement: f.def.Requires[i].Flag})
@@ -339,7 +358,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 		r := &f.rules[i]
 		ok, err := r.match(e)
 		if err != nil {
-			return Answer{}, err
+			return Answer{Rule: i}, err
 		}
 		if !ok {
 			continue

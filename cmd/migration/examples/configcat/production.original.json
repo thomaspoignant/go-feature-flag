@@ -1,0 +1,13 @@
+{"p":{"u":"https://cdn-global.configcat.com","r":0,"s":"c2FtcGxlLXNhbHQ="},
+"s":[{"n":"Beta testers","r":[{"a":"Email","c":2,"l":["@example.com"]}]}],
+"f":{
+"newCheckout":{"t":0,"i":"nc-off","v":{"b":false},
+ "r":[{"c":[{"p":{"f":"paymentsV2","c":0,"v":{"b":true}}},{"s":{"s":0,"c":0}}],"s":{"i":"nc-on","v":{"b":true}}},
+  {"c":[{"u":{"a":"Country","c":0,"l":["FR","DE","ES"]}},{"u":{"a":"appVersion","c":8,"s":"2.4.0"}}],
+   "p":[{"p":35,"i":"nc-on","v":{"b":true}},{"p":65,"i":"nc-off","v":{"b":false}}]}]},
+"paymentsV2":{"t":0,"i":"p-off","v":{"b":false},"p":[{"p":80,"i":"p-on","v":{"b":true}},{"p":20,"i":"p-off","v":{"b":false}}]},
+"buttonColor":{"t":1,"i":"blue","v":{"s":"blue"},"a":"company",
+ "p":[{"p":50,"i":"blue","v":{"s":"blue"}},{"p":30,"i":"green","v":{"s":"green"}},{"p":20,"i":"red","v":{"s":"red"}}]},
+"maxUploads":{"t":2,"i":"ten","v":{"i":10},
+ "r":[{"c":[{"u":{"a":"plan","c":0,"l":["pro","enterprise"]}}],"s":{"i":"hundred","v":{"i":100}}}]},
+"legacySearch":{"t":0,"i":"ls-off","v":{"b":false}}}}

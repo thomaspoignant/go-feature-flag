@@ -9,6 +9,8 @@ Every user keeps the variation they had the day before.
 |--------------|--------|-------|------------------------|------------------|
 | LaunchDarkly | yes    | yes   | streaming and polling  | not yet          |
 | Unleash      | yes    | yes   | streaming and polling  | browser          |
+| ConfigCat    | yes    | yes   | polling                | JavaScript       |
+| GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
 
 ## 1. Import
 

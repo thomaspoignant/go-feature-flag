@@ -1,0 +1,12 @@
+{"status":200,"dateUpdated":"2026-12-01T10:00:00.000Z","features":{
+"new-checkout":{"defaultValue":false,"rules":[
+ {"id":"fr_need","parentConditions":[{"id":"payments-v2","condition":{"value":true},"gate":true}]},
+ {"id":"fr_staff","condition":{"id":{"$in":["alice","bob"]}},"force":true},
+ {"id":"fr_europe","condition":{"country":{"$in":["FR","DE","ES"]},"appVersion":{"$vgt":"2.4.0"}},"force":true,"coverage":0.35,"hashAttribute":"id"}]},
+"payments-v2":{"defaultValue":false,"rules":[{"id":"fr_pay","force":true,"coverage":0.8,"hashAttribute":"id"}]},
+"button-color":{"defaultValue":"blue","rules":[
+ {"id":"fr_company","condition":{"email":{"$regex":"@example\\.com$"}},"force":"red"},
+ {"id":"fr_test","key":"button-color-test","seed":"button-color-test","hashAttribute":"id","hashVersion":2,"coverage":1,
+  "weights":[0.5,0.3,0.2],"variations":["blue","green","red"],"meta":[{"key":"0","name":"Blue"},{"key":"1","name":"Green"},{"key":"2","name":"Red"}],"phase":"0","name":"Button color"}]},
+"max-uploads":{"defaultValue":10,"rules":[{"id":"fr_plan","condition":{"plan":{"$in":["pro","enterprise"]}},"force":100}]},
+"legacy-search":{"defaultValue":false}}}
