@@ -1,0 +1,35 @@
+parent0:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: disabled
+  metadata:
+    description: this is a testing flag for parent flag dependencies
+    defaultValue: disabled
+
+parent1:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: disabled
+  metadata:
+    description: this is a testing flag for parent flag dependencies
+    defaultValue: disabled
+  dependsOn:
+    - flag: parent0
+      variation: enabled
+
+child:
+  variations:
+    enabled: true
+    disabled: false # default variation
+  defaultRule:
+    variation: enabled
+  metadata:
+    description: this is a testing flag for child flag dependencies
+    defaultValue: enabled
+  dependsOn:
+    - flag: parent1
+      variation: enabled

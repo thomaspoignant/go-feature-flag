@@ -594,7 +594,7 @@ new-checkout:
 			}
 			wg.Wait()
 
-			flags, err := flagsetManager.Default().GetFlagsFromCache()
+			flags, err := flagsetManager.Default().GetFlagDefinitions()
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, flags["new-checkout"].GetMetadata(), "the cached flag must not be modified")
 		})

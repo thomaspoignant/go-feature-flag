@@ -35,7 +35,7 @@ func BenchmarkGetFlagMetadata(b *testing.B) {
 			b.Run("all_flags", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					flags, err := client.GetFlagsFromCache()
+					flags, err := client.GetFlagDefinitions()
 					if err != nil {
 						b.Fatal(err)
 					}

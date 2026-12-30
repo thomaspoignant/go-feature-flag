@@ -105,7 +105,7 @@ func (h *FlagChangeAPICtrl) flagChange(
 		return cached.response, nil
 	}
 
-	flags, err := flagset.GetFlagsFromCache()
+	flags, err := flagset.GetFlagDefinitions()
 	if err != nil {
 		return FlagChangeResponse{}, err
 	}

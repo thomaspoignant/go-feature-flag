@@ -178,7 +178,7 @@ my-flag:
 			require.NotNil(t, state.Metadata)
 			state.Metadata["added_by_caller"] = true
 
-			flags, err := goff.GetFlagsFromCache()
+			flags, err := goff.GetFlagDefinitions()
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"description": "my flag"}, flags["my-flag"].GetMetadata())
 		})
