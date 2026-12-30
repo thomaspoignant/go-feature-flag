@@ -12,6 +12,8 @@ Every user keeps the variation they had the day before.
 | ConfigCat    | yes    | yes   | polling                | JavaScript       |
 | GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
 | Statsig      | yes    | yes   | polling (v1 SDKs)      | browser          |
+| Flagsmith    | yes    | yes   | local, remote, realtime | JavaScript      |
+| Flipt        | yes    | yes   | polling and streaming  | JavaScript       |
 
 ## 1. Import
 
@@ -122,6 +124,13 @@ OpenFeature providers do not know these fields.
 
 - LaunchDarkly: usage events are accepted and dropped. The members of big segments are not in the imported document;
   the import prints a warning for each of them.
+- Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
+  used by a segment.
+- Flipt: its server and the engine inside its SDKs do not always agree. In a file given to `prove --users`, add
+  `"engine": "client"` next to `entityId` and `context`, because the comparison uses the engine of the SDKs. An
+  environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
+  `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
+  their token must be in `serverKeys`. The evaluation API was compared with Flipt 1.38.0 only.
 - Statsig: the SDKs built on its new core (`/v2`) start and answer, but their answers are not proven identical yet.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).

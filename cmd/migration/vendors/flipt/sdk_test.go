@@ -1,0 +1,384 @@
+package flipt_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
+	reference "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/flipt"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/flipt"
+	client "go.flipt.io/flipt-client"
+)
+
+const (
+	serverKey = "server-token"
+	clientKey = "browser-token"
+)
+
+// service imports raw and serves it. It returns the URL and the path of the flag file.
+func service(t *testing.T, raw []byte) (string, string) {
+	t.Helper()
+	path := save(t, raw)
+	return start(t, `
+  - name: production
+    vendor: flipt
+    serverKeys: [`+serverKey+`]
+    clientKeys: [`+clientKey+`]
+    file: `+path), path
+}
+
+// serve imports several documents, given by server keys.
+func serve(t *testing.T, documents map[string][]byte) string {
+	t.Helper()
+	config := ""
+	for keys, raw := range documents {
+		config += "\n  - {name: " + strconv.Quote(keys) + ", vendor: flipt, serverKeys: " + keys + ", file: " + save(t,
+			raw) + "}"
+	}
+	return start(t, config)
+}
+
+func save(t *testing.T, raw []byte) string {
+	t.Helper()
+	file, _, err := flipt.Vendor{}.Import(raw)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "production.yaml")
+	require.NoError(t, file.Save(path))
+	return path
+}
+
+func start(t *testing.T, environments string) string {
+	t.Helper()
+	vendors.Register(flipt.Vendor{})
+	config := filepath.Join(t.TempDir(), "migration.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("pollingInterval: 20ms\nenvironments:"+environments), 0o600))
+	cfg, err := server.LoadConfig(config)
+	require.NoError(t, err)
+	s, err := server.New(cfg, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	wait, err := s.Start(ctx)
+	require.NoError(t, err)
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { cancel(); srv.CloseClientConnections(); srv.Close(); wait() })
+	return srv.URL
+}
+
+func local(t *testing.T, url, namespace string, options ...client.Option) *client.Client {
+	t.Helper()
+	c, err := client.NewClient(t.Context(), append([]client.Option{
+		client.WithURL(url), // the only change in the application
+		client.WithNamespace(namespace), client.WithClientTokenAuthentication(serverKey),
+	}, options...)...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	return c
+}
+
+func TestOfficialSDK(t *testing.T) {
+	raw := reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(3, 7)), 12)
+	url, path := service(t, raw)
+	file, err := flagfile.Load(path)
+	require.NoError(t, err)
+	want, err := reference.Reference{}.New(raw)
+	require.NoError(t, err)
+	defer want.Close()
+	users, err := reference.Reference{}.Contexts(raw)
+	require.NoError(t, err)
+	c, r := local(t, url, file.Extra["namespace"].(string)), rand.New(rand.NewPCG(1, 2))
+	for range 500 {
+		user := users(r)
+		for flag, f := range file.Flags {
+			req := &client.EvaluationRequest{
+				FlagKey: flag, EntityID: user["entityId"].(string), Context: user["context"].(map[string]string),
+			}
+			var got prove.Outcome
+			if f.Extra["type"] == "BOOLEAN_FLAG_TYPE" {
+				a, err := c.EvaluateBoolean(t.Context(), req)
+				require.NoError(t, err)
+				got = prove.Outcome{Value: a.Enabled, Reason: a.Reason}
+			} else {
+				a, err := c.EvaluateVariant(t.Context(), req)
+				require.NoError(t, err)
+				got = prove.Outcome{
+					Value:     map[string]any{"match": a.Match, "variant": a.VariantKey, "attachment": a.VariantAttachment},
+					Variation: a.VariantKey, Reason: a.Reason,
+				}
+			}
+			require.Equal(t, want.Evaluate(flag, user), got)
+		}
+	}
+}
+
+// TestUpdates edits the file while official SDKs are connected.
+func TestUpdates(t *testing.T) {
+	raw := checkout(segment("fr", "ALL", condition("STRING", "eq", "fr")), "OR", all)
+	url, path := service(t, raw)
+	enabled := func(c *client.Client) bool {
+		a, err := c.EvaluateBoolean(t.Context(), &client.EvaluationRequest{FlagKey: "banner", EntityID: "u"})
+		require.NoError(t, err)
+		return a.Enabled
+	}
+	polling := local(t, url, "default", client.WithUpdateInterval(time.Second))
+	streaming := local(t, url, "default", client.WithFetchMode(client.FetchModeStreaming))
+	browser := events(t, url)
+	require.False(t, enabled(polling))
+	require.False(t, enabled(streaming))
+	require.Equal(t, `data: {"type":"refetchEvaluation"}`, <-browser)
+	file, err := flagfile.Load(path)
+	require.NoError(t, err)
+	file.Flags["banner"].Targeting[0].Split.Buckets[0].Weight = 100
+	require.NoError(t, file.Save(path))
+	require.Eventually(t, func() bool { return enabled(polling) && enabled(streaming) }, 15*time.Second,
+		20*time.Millisecond)
+	select {
+	case line := <-browser:
+		require.Equal(t, `data: {"type":"refetchEvaluation"}`, line)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event for the browser")
+	}
+}
+
+// events reads the stream the way browsers do.
+func events(t *testing.T, url string) <-chan string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		url+"/client/v2/environments/default/namespaces/default/stream", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+serverKey)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+	out := make(chan string, 10)
+	go func() {
+		lines := bufio.NewScanner(resp.Body)
+		for lines.Scan() {
+			if strings.HasPrefix(lines.Text(), "data:") {
+				out <- lines.Text()
+			}
+		}
+	}()
+	return out
+}
+
+func call(t *testing.T, method, url, authorization, body string, headers ...string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	require.NoError(t, err)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	for pair := range slices.Chunk(headers, 2) {
+		req.Header.Set(pair[0], pair[1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
+}
+
+func TestKeys(t *testing.T) {
+	url, _ := service(t, checkout(segment("fr", "ALL", condition("NUMBER", "eq", "1")), "OR", all))
+	const (
+		snapshot = "/internal/v1/evaluation/snapshot/namespace/default"
+		stream   = "/client/v2/environments/default/namespaces/default/stream"
+		variant  = "/evaluate/v1/variant"
+		boolean  = "/evaluate/v1/boolean"
+		batch    = "/evaluate/v1/batch"
+		flags    = "/api/v1/namespaces/default/flags"
+		server   = "Bearer " + serverKey
+		browser  = "Bearer " + clientKey
+		question = `{"namespaceKey":"default","flagKey":"checkout","entityId":"u","context":{"x":"1"}}`
+	)
+	tests := []struct {
+		name, method, path, key, body string
+		status                        int
+		want                          string
+	}{
+		{"definitions", "GET", snapshot, server, "", 200, `"checkout"`},
+		{"definitions with a JWT", "GET", snapshot, "JWT " + serverKey, "", 200, `"checkout"`},
+		{"client key never gives the definitions", "GET", snapshot, browser, "", 403, "client key"},
+		{"definitions without key", "GET", snapshot, "", "", 401, "not authenticated"},
+		{"definitions with an unknown key", "GET", snapshot, "Bearer nope", "", 401, ""},
+		{"other namespace", "GET", snapshot + "s", server, "", 404, "not found"},
+		{"other version", "GET", snapshot + "?reference=main", server, "", 400, "remove the reference"},
+		{"stream with a client key", "GET", stream, browser, "", 403, ""},
+		{"stream without key", "GET", stream, "", "", 401, ""},
+		{"stream of another environment", "GET", strings.Replace(stream, "s/default", "s/staging", 1), server, "", 404,
+			"staging/"},
+		{"list", "GET", flags + "?limit=1", server, "", 200, `"nextPageToken":"1","totalCount":2`},
+		{"second page", "GET", flags + "?limit=1&pageToken=1", server, "", 200, `"key":"checkout"`},
+		{"bad page", "GET", flags + "?pageToken=x", server, "", 400, "not valid"},
+		{"list with a client key", "GET", flags, browser, "", 403, ""},
+		{"one flag", "GET", flags + "/checkout", server, "", 200, `"attachment":"{\"c\":1}"`},
+		{"one unknown flag", "GET", flags + "/nope", server, "", 404, "default/nope"},
+		{"variant", "POST", variant, browser, question, 200, `"variantKey":"blue"`},
+		{"variant with a server key", "POST", variant, server, question, 200, `"MATCH_EVALUATION_REASON"`},
+		{"variant without key", "POST", variant, "", question, 401, ""},
+		{"wrong type", "POST", boolean, browser, question, 400, "VARIANT_FLAG_TYPE invalid"},
+		{"invalid attribute", "POST", variant, browser, strings.Replace(question, `"1"`, `"a"`, 1), 400, "parsing number"},
+		{"attribute that is not a text", "POST", variant, browser, strings.Replace(question, `"1"`, `1`, 1), 400,
+			"json body"},
+		{"unknown flag", "POST", boolean, browser, `{"flagKey":"nope"}`, 404, "default/nope"},
+		{"unknown namespace", "POST", boolean, browser, `{"flagKey":"banner","namespaceKey":"a"}`, 404, ""},
+		{"default namespace", "POST", boolean, browser, `{"flag_key":"banner","entity_id":"1"}`, 200, `"enabled"`},
+		{"not JSON", "POST", variant, browser, `{`, 400, ""},
+		{"huge", "POST", variant, browser, strings.Repeat(" ", 11<<20), 413, ""},
+		{"batch", "POST", batch, browser, `{"requests":[` + question + `,{"flagKey":"nope"}]}`, 200, "NOT_FOUND_ERROR"},
+		{"batch without key", "POST", batch, "", `{"requests":[` + question + `]}`, 401, ""},
+		{"empty batch", "POST", batch, browser, `{}`, 200, `"responses":[]`},
+		{"empty batch without key", "POST", batch, "", `{}`, 401, ""},
+		{"browser", "OPTIONS", variant, "", "", 204, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := call(t, tt.method, url+tt.path, tt.key, tt.body)
+			assert.Equal(t, tt.status, status, body)
+			assert.Contains(t, body, tt.want)
+			assert.NotContains(t, body, serverKey)
+		})
+	}
+	status, _ := call(t, "GET", url+snapshot, server, "", "x-flipt-environment", "staging")
+	assert.Equal(t, 404, status)
+	resp, err := http.DefaultClient.Do(authorized(t, url+snapshot, ""))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	etag := resp.Header.Get("ETag")
+	require.NotEmpty(t, etag)
+	status, body := call(t, "GET", url+snapshot, server, "", "If-None-Match", etag)
+	assert.Equal(t, 304, status)
+	assert.Empty(t, body)
+}
+
+func authorized(t *testing.T, url, body string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+serverKey)
+	return req
+}
+
+// TestSharedToken serves two namespaces to SDKs which have one token, or none.
+func TestSharedToken(t *testing.T) {
+	doc := func(namespace, flag string) []byte {
+		return []byte(`{"namespace":{"key":"` + namespace + `"},"flags":[{"key":"` + flag + `","enabled":true,"type":"BOOLEAN_FLAG_TYPE"}]}`)
+	}
+	url := serve(t, map[string][]byte{
+		"[default/one, default/no-token]": doc("default", "a"),
+		"[mobile/one]":                    doc("mobile", "b"),
+		"[staging/default/one]":           doc("default", "c"),
+	})
+	tests := []struct {
+		name, namespace, token, environment string
+		status                              int
+		want                                string
+	}{
+		{"default", "default", "one", "default", 200, `"a"`},
+		{"mobile", "mobile", "one", "default", 200, `"b"`},
+		{"environment", "default", "one", "staging", 200, `"c"`},
+		{"no token", "default", "", "default", 200, `"a"`},
+		{"no token, closed namespace", "mobile", "", "default", 401, ""},
+		{"unknown namespace", "nope", "one", "default", 401, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authorization := ""
+			if tt.token != "" {
+				authorization = "Bearer " + tt.token
+			}
+			status, body := call(t, "GET", url+"/internal/v1/evaluation/snapshot/namespace/"+tt.namespace, authorization, "",
+				"x-flipt-environment", tt.environment)
+			assert.Equal(t, tt.status, status, body)
+			assert.Contains(t, body, tt.want)
+		})
+	}
+}
+
+func TestFetch(t *testing.T) {
+	url, _ := service(t, checkout(segment("fr", "ALL", ""), "OR", all))
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/namespaces", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = io.WriteString(w, `{"namespaces":[{"key":"default"}],"nextPageToken":"p2"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"namespaces":[{"key":"mobile"}],"nextPageToken":""}`)
+	})
+	api.HandleFunc("GET /internal/v1/evaluation/snapshot/namespace/{ns}", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"namespace": map[string]string{"key": r.PathValue("ns")}, "flags": []any{},
+			"env": r.Header.Get("x-flipt-environment"),
+		})
+	})
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	tests := []struct {
+		name string
+		o    vendors.FetchOptions
+		want []string
+	}{
+		{"token of a namespace", vendors.FetchOptions{URL: url, Keys: []string{"default=" + serverKey}},
+			[]string{"default"}},
+		{"token and project", vendors.FetchOptions{URL: url + "/", Token: serverKey, Project: "default"},
+			[]string{"default"}},
+		{"key and project", vendors.FetchOptions{URL: url, Keys: []string{serverKey}, Project: "default"},
+			[]string{"default"}},
+		{"every namespace", vendors.FetchOptions{URL: srv.URL, Token: "secret"}, []string{"default", "mobile"}},
+		{"environment", vendors.FetchOptions{URL: srv.URL, Project: "staging/web"}, []string{"web"}},
+		{"snapshot", vendors.FetchOptions{Snapshot: []byte("{}")}, []string{"snapshot"}},
+		{"client key", vendors.FetchOptions{URL: url, Token: clientKey, Project: "default"}, nil},
+		{"wrong key", vendors.FetchOptions{URL: url, Token: "nope", Project: "default"}, nil},
+		{"key without namespace", vendors.FetchOptions{URL: url, Keys: []string{serverKey}}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			envs, err := flipt.Vendor{}.Fetch(t.Context(), tt.o)
+			if tt.want == nil {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), tt.o.Token+serverKey)
+				return
+			}
+			require.NoError(t, err)
+			var names []string
+			for _, e := range envs {
+				names = append(names, e.Name)
+			}
+			assert.Equal(t, tt.want, names)
+			if tt.name == "environment" {
+				assert.Contains(t, string(envs[0].Raw), `"staging"`)
+			}
+		})
+	}
+}
+
+func TestFromOpenFeature(t *testing.T) {
+	got := flipt.Vendor{}.FromOpenFeature(map[string]any{
+		"targetingKey": "u", "plan": "pro", "age": 5, "price": 1.5, "beta": true, "none": nil, "list": []any{"a"},
+	})
+	assert.Equal(t, map[string]any{"entityId": "u", "context": map[string]string{
+		"plan": "pro", "age": "5", "price": "1.5", "beta": "true", "list": `["a"]`,
+	}}, got)
+}

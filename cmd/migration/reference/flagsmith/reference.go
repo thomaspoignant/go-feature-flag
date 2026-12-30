@@ -1,0 +1,245 @@
+// Package flagsmith runs the open source evaluators of Flagsmith, to compare their answers with ours: the one of the
+// Go SDK, or the Python core used by the server of Flagsmith when an interpreter is available (see PythonEnv).
+package flagsmith
+
+import (
+	"bufio"
+	_ "embed" // the Python script
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/engine_eval"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/environments"
+	"github.com/Flagsmith/flagsmith-go-client/v5/trait"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
+)
+
+// PythonEnv is the environment variable naming a Python interpreter where the package "flagsmith" is installed
+// (pip install flagsmith). Users are then compared with the answers of the server of Flagsmith, which every SDK in
+// remote evaluation gets. Without it they are compared with the answers of the Go SDK in local evaluation.
+const PythonEnv = "MIGRATION_FLAGSMITH_PYTHON"
+
+// Reference implements prove.Reference.
+type Reference struct{}
+
+var _ prove.Reference = Reference{}
+
+func python() string { return os.Getenv(PythonEnv) }
+
+// Vendor implements prove.Reference.
+func (Reference) Vendor() string { return "flagsmith" }
+
+// Version implements prove.Reference.
+func (Reference) Version() string {
+	if python() != "" {
+		return "flagsmith-flag-engine (Python core, remote evaluation)"
+	}
+	return "github.com/Flagsmith/flagsmith-go-client/v5 (Go SDK, local evaluation). " +
+		"Set " + PythonEnv + " to compare with the core of the server"
+}
+
+// New implements prove.Reference.
+func (Reference) New(raw []byte) (prove.Evaluator, error) {
+	if python() != "" {
+		return newPythonEvaluator(python(), raw)
+	}
+	var env environments.EnvironmentModel
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	context := engine_eval.MapEnvironmentDocumentToEvaluationContext(&env)
+	without := engine_eval.RemoveIdentityFromContext(&context)
+	return &evaluator{evaluate: func(user map[string]any) (map[string]prove.Outcome, error) {
+		ec := without
+		if id, ok := user["identifier"].(string); ok {
+			var traits []*trait.Trait
+			list, _ := user["traits"].(map[string]any)
+			for k, v := range list {
+				traits = append(traits, &trait.Trait{TraitKey: k, TraitValue: v})
+			}
+			ec = engine_eval.MapContextAndIdentityDataToContext(context, id, traits)
+			if key, ok := user["key"].(string); ok {
+				ec.Identity.Key = key
+			}
+		}
+		out := map[string]prove.Outcome{}
+		for name, f := range flagengine.GetEvaluationResult(&ec).Flags {
+			out[name] = outcome(f.Enabled, f.Value, f.Variant, f.Reason)
+		}
+		return out, nil
+	}}, nil
+}
+
+// evaluator remembers the last user, because both cores evaluate all the flags at once.
+type evaluator struct {
+	evaluate func(user map[string]any) (map[string]prove.Outcome, error)
+	close    func()
+	last     map[string]any
+	answers  map[string]prove.Outcome
+	err      error
+}
+
+// Evaluate implements prove.Evaluator.
+func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
+	if e.last == nil || reflect.ValueOf(e.last).Pointer() != reflect.ValueOf(user).Pointer() {
+		e.last = user
+		e.answers, e.err = e.evaluate(user)
+	}
+	if e.err != nil {
+		return prove.Outcome{Reason: "ERROR " + e.err.Error()}
+	}
+	out, ok := e.answers[flag]
+	if !ok {
+		return prove.Outcome{Reason: "NOT_FOUND"}
+	}
+	return out
+}
+
+// Close implements prove.Evaluator.
+func (e *evaluator) Close() {
+	if e.close != nil {
+		e.close()
+	}
+}
+
+// outcome writes an answer. Without the user, the engine of this service cannot say if the default state is a
+// "control" variant, nor if it was served because nobody is targeted: those details are compared through HTTP.
+func outcome(enabled bool, value any, variant, reason string) prove.Outcome {
+	if variant == "control" {
+		variant = ""
+	}
+	if reason == "STATIC" {
+		reason = "DEFAULT"
+	}
+	if w, ok := strings.CutPrefix(reason, "SPLIT; weight="); ok {
+		if f, err := strconv.ParseFloat(w, 64); err == nil {
+			reason = fmt.Sprintf("SPLIT %g", f)
+		}
+	}
+	return prove.Outcome{Value: map[string]any{"enabled": enabled, "value": value}, Variation: variant, Reason: reason}
+}
+
+// Normalize implements prove.Reference.
+func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) prove.Outcome {
+	def := file.Flags[flag]
+	v, ok := a.Value.(map[string]any)
+	switch {
+	case a.Reason == engine.ReasonNotFound:
+		return prove.Outcome{Reason: "NOT_FOUND"}
+	case a.Reason == engine.ReasonError || !ok || def == nil:
+		return prove.Outcome{Reason: "ERROR " + a.Error}
+	}
+	enabled, _ := v["enabled"].(bool)
+	value, variant, reason := v["value"], "", "DEFAULT"
+	rule := def.DefaultRule
+	if a.Reason == engine.ReasonRule {
+		rule = &def.Targeting[a.Rule]
+		reason = "TARGETING_MATCH; segment=" + rule.Name
+	}
+	if rule.Kind == "identity" {
+		reason = "TARGETING_MATCH; segment=identity_overrides"
+		if python() == "" {
+			value = goOverride(value)
+		}
+	}
+	if rule.Split != nil {
+		for _, b := range rule.Split.Buckets[:len(rule.Split.Buckets)-1] {
+			if b.Variation == a.Variation {
+				variant, _ = b.Extra["key"].(string)
+				reason = fmt.Sprintf("SPLIT; weight=%g", b.Weight)
+			}
+		}
+	}
+	return outcome(enabled, value, variant, reason)
+}
+
+// goOverride is what the Go SDK makes of the value of an identity override in local evaluation: always a text.
+func goOverride(v any) any {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+//go:embed core.py
+var script string
+
+func newPythonEvaluator(interpreter string, raw []byte) (prove.Evaluator, error) {
+	// #nosec G204 -- the interpreter is given by the operator
+	cmd := exec.Command(interpreter, "-I", "-W", "ignore", "-c", script)
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out := bufio.NewReaderSize(pipe, 1<<16)
+	stop := func() {
+		_ = in.Close()
+		_, _ = io.Copy(io.Discard, out)
+		_ = cmd.Wait()
+	}
+	ask := func(v any) (map[string][]any, error) {
+		line, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := in.Write(append(line, '\n')); err != nil {
+			return nil, err
+		}
+		answer, err := out.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("the Python core stopped: %w", err)
+		}
+		var a struct {
+			Error string           `json:"error"`
+			Flags map[string][]any `json:"flags"`
+		}
+		if err := json.Unmarshal(answer, &a); err != nil {
+			return nil, err
+		}
+		if a.Error != "" {
+			return nil, errors.New(a.Error)
+		}
+		return a.Flags, nil
+	}
+	if _, err := ask(json.RawMessage(raw)); err != nil {
+		stop()
+		return nil, err
+	}
+	return &evaluator{close: stop, evaluate: func(user map[string]any) (map[string]prove.Outcome, error) {
+		if user["engine"] != nil {
+			user = maps.Clone(user)
+			delete(user, "engine")
+		}
+		flags, err := ask(user)
+		if err != nil {
+			return nil, err
+		}
+		answers := make(map[string]prove.Outcome, len(flags))
+		for name, f := range flags {
+			enabled, _ := f[0].(bool)
+			variant, _ := f[2].(string)
+			reason, _ := f[3].(string)
+			answers[name] = outcome(enabled, f[1], variant, reason)
+		}
+		return answers, nil
+	}}, nil
+}

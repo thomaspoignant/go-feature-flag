@@ -1,0 +1,243 @@
+{
+ "id": 1,
+ "name": "production",
+ "api_key": "sample-client-key",
+ "updated_at": "2026-12-01T10:00:00+00:00",
+ "identity_overrides": [
+  {
+   "identifier": "alice",
+   "identity_uuid": "00000000-0000-4000-8000-000000000001",
+   "created_date": "2026-11-01T10:00:00+00:00",
+   "environment_api_key": "sample-client-key",
+   "composite_key": "sample-client-key_alice",
+   "identity_traits": [],
+   "identity_features": [
+    {
+     "django_id": 101,
+     "featurestate_uuid": "00000000-0000-4000-8000-000000000002",
+     "feature": {
+      "id": 1,
+      "name": "new_checkout",
+      "type": "STANDARD"
+     },
+     "enabled": true,
+     "feature_state_value": null,
+     "feature_segment": null,
+     "multivariate_feature_state_values": []
+    }
+   ]
+  }
+ ],
+ "feature_states": [
+  {
+   "django_id": 102,
+   "featurestate_uuid": "00000000-0000-4000-8000-000000000003",
+   "feature": {
+    "id": 1,
+    "name": "new_checkout",
+    "type": "STANDARD"
+   },
+   "enabled": false,
+   "feature_state_value": null,
+   "feature_segment": null,
+   "multivariate_feature_state_values": []
+  },
+  {
+   "django_id": 103,
+   "featurestate_uuid": "00000000-0000-4000-8000-000000000004",
+   "feature": {
+    "id": 2,
+    "name": "payments_v2",
+    "type": "STANDARD"
+   },
+   "enabled": true,
+   "feature_state_value": null,
+   "feature_segment": null,
+   "multivariate_feature_state_values": []
+  },
+  {
+   "django_id": 104,
+   "featurestate_uuid": "00000000-0000-4000-8000-000000000005",
+   "feature": {
+    "id": 3,
+    "name": "button_color",
+    "type": "MULTIVARIATE"
+   },
+   "enabled": true,
+   "feature_state_value": "blue",
+   "feature_segment": null,
+   "multivariate_feature_state_values": [
+    {
+     "id": 1040,
+     "mv_fs_value_uuid": "00000000-0000-4000-8000-000000000006",
+     "percentage_allocation": 30,
+     "multivariate_feature_option": {
+      "id": 1,
+      "value": "green"
+     }
+    },
+    {
+     "id": 1041,
+     "mv_fs_value_uuid": "00000000-0000-4000-8000-000000000007",
+     "percentage_allocation": 20,
+     "multivariate_feature_option": {
+      "id": 2,
+      "value": "red"
+     }
+    }
+   ]
+  },
+  {
+   "django_id": 105,
+   "featurestate_uuid": "00000000-0000-4000-8000-000000000008",
+   "feature": {
+    "id": 4,
+    "name": "max_uploads",
+    "type": "STANDARD"
+   },
+   "enabled": true,
+   "feature_state_value": 10,
+   "feature_segment": null,
+   "multivariate_feature_state_values": []
+  },
+  {
+   "django_id": 106,
+   "featurestate_uuid": "00000000-0000-4000-8000-000000000009",
+   "feature": {
+    "id": 5,
+    "name": "legacy_search",
+    "type": "STANDARD"
+   },
+   "enabled": false,
+   "feature_state_value": null,
+   "feature_segment": null,
+   "multivariate_feature_state_values": []
+  }
+ ],
+ "project": {
+  "id": 1,
+  "name": "shop",
+  "hide_disabled_flags": false,
+  "organisation": {
+   "id": 1,
+   "name": "Example",
+   "feature_analytics": false,
+   "stop_serving_flags": false,
+   "persist_trait_data": true
+  },
+  "segments": [
+   {
+    "id": 1,
+    "name": "europe, recent app, 35%",
+    "feature_states": [
+     {
+      "django_id": 107,
+      "featurestate_uuid": "00000000-0000-4000-8000-00000000000a",
+      "feature": {
+       "id": 1,
+       "name": "new_checkout",
+       "type": "STANDARD"
+      },
+      "enabled": true,
+      "feature_state_value": null,
+      "feature_segment": {
+       "priority": 0
+      },
+      "multivariate_feature_state_values": []
+     }
+    ],
+    "rules": [
+     {
+      "type": "ALL",
+      "conditions": [],
+      "rules": [
+       {
+        "type": "ANY",
+        "rules": [],
+        "conditions": [
+         {
+          "operator": "EQUAL",
+          "property_": "country",
+          "value": "FR"
+         },
+         {
+          "operator": "EQUAL",
+          "property_": "country",
+          "value": "DE"
+         },
+         {
+          "operator": "EQUAL",
+          "property_": "country",
+          "value": "ES"
+         }
+        ]
+       },
+       {
+        "type": "ANY",
+        "rules": [],
+        "conditions": [
+         {
+          "operator": "GREATER_THAN",
+          "property_": "app_version",
+          "value": "2.4.0:semver"
+         }
+        ]
+       },
+       {
+        "type": "ANY",
+        "rules": [],
+        "conditions": [
+         {
+          "operator": "PERCENTAGE_SPLIT",
+          "property_": null,
+          "value": "35"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 2,
+    "name": "paying customers",
+    "feature_states": [
+     {
+      "django_id": 108,
+      "featurestate_uuid": "00000000-0000-4000-8000-00000000000b",
+      "feature": {
+       "id": 4,
+       "name": "max_uploads",
+       "type": "STANDARD"
+      },
+      "enabled": true,
+      "feature_state_value": 100,
+      "feature_segment": {
+       "priority": 0
+      },
+      "multivariate_feature_state_values": []
+     }
+    ],
+    "rules": [
+     {
+      "type": "ALL",
+      "conditions": [],
+      "rules": [
+       {
+        "type": "ANY",
+        "rules": [],
+        "conditions": [
+         {
+          "operator": "IN",
+          "property_": "plan",
+          "value": "pro,enterprise"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
