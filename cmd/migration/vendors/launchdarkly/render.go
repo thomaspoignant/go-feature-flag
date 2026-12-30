@@ -123,6 +123,9 @@ func index(f *flagfile.Flag, name string) (float64, error) {
 	}
 	if rest, ok := strings.CutPrefix(name, invalidPrefix); ok {
 		if i, err := strconv.Atoi(rest); err == nil {
+			if i >= 0 && i < len(order(f)) {
+				return 0, fmt.Errorf("%q now points to a variation that exists, use its name: %q", name, order(f)[i])
+			}
 			return float64(i), nil
 		}
 	}
@@ -344,6 +347,9 @@ func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.Segmen
 		return renderSegmentTargeting(n, r, s.Extra)
 	}
 	if r.Kind == kindUnbounded {
+		if !r.Exclude {
+			return fmt.Errorf("%q needs \"exclude: true\": this service does not know the members", r.Kind)
+		}
 		if r.If != nil && r.If.Op != opMissingKind {
 			return fmt.Errorf("%q cannot have another condition than %q", r.Kind, opMissingKind)
 		}

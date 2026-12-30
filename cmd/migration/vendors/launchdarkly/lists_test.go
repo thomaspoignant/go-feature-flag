@@ -9,6 +9,39 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors/launchdarkly"
 )
 
+// TestEditedReferences has edits that the SDKs would understand in another way than this service.
+func TestEditedReferences(t *testing.T) {
+	const raw = `{"flags":{"parent":{"key":"parent","on":true,"version":1,"variations":[true],"fallthrough":{"variation":0}},
+		"child":{"key":"child","on":true,"version":1,"variations":[true,false],"offVariation":1,"fallthrough":{"variation":0},
+		"prerequisites":[{"key":"parent","variation":1}]}},
+		"segments":{"big":{"key":"big","version":1,"unbounded":true,"generation":1}}}`
+	tests := []struct {
+		name    string
+		edit    func(f *flagfile.File)
+		wantErr string
+	}{
+		{"nothing", func(*flagfile.File) {}, ""},
+		{"the missing variation is added", func(f *flagfile.File) {
+			f.Flags["parent"] = &flagfile.Flag{Variations: map[string]any{"a": true, "b": false},
+				DefaultRule: &flagfile.Rule{Variation: flagfile.Ptr("a")}}
+		}, "now points to a variation that exists"},
+		{"big segment without exclude", func(f *flagfile.File) { f.Segments["big"].Rules[0].Exclude = false }, "exclude: true"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _, err := launchdarkly.Vendor{}.Import([]byte(raw))
+			require.NoError(t, err)
+			tt.edit(file)
+			_, err = launchdarkly.Vendor{}.Render(file)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 // TestEditedLists edits the lists of keys of a segment. SDKs only receive their values, so another condition would give
 // one answer to the server SDKs, and another one to the browsers and phones.
 func TestEditedLists(t *testing.T) {
