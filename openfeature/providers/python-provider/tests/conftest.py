@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import socket
-import subprocess
 import tempfile
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Iterator
 
 import pytest
 import requests
@@ -19,10 +17,11 @@ PACKAGE_LOGGER_NAME = "gofeatureflag_python_provider"
 
 _TESTS_DIR = Path(__file__).parent
 
-# The relay proxy image the container tests evaluate against. Tracking latest is
-# deliberate: a wire-format change in a new release should surface here rather
-# than in a user's application.
-RELAY_PROXY_IMAGE = "gofeatureflag/go-feature-flag:latest"
+# Use the released relay by default. RELAYPROXY_IMAGE also names the image
+# built by make build-relayproxy-docker for testing unreleased changes.
+RELAY_PROXY_IMAGE = os.getenv(
+    "RELAYPROXY_IMAGE", "gofeatureflag/go-feature-flag:latest"
+)
 RELAY_PROXY_PORT = 1031
 _HEALTH_TIMEOUT_SECONDS = 60
 _HEALTH_POLL_INTERVAL_SECONDS = 0.5
@@ -47,12 +46,7 @@ def reset_package_logger_level():
 
 @lru_cache(maxsize=1)
 def docker_is_available() -> bool:
-    """Whether a Docker daemon can be reached.
-
-    Container-backed tests skip rather than fail without one: CI always has a
-    daemon, a contributor's laptop may not, and `pytest` here runs unfiltered.
-    Cached because it is evaluated at collection time by every such module.
-    """
+    """Check Docker once per test session."""
     try:
         from testcontainers.core.docker_client import DockerClient
 
@@ -62,21 +56,11 @@ def docker_is_available() -> bool:
     return True
 
 
-def _write_relay_proxy_config(directory: Path) -> None:
-    """Materialize a relay proxy configuration derived from the mocked fixture.
-
-    mock_responses/config/valid-all-types.json is shaped exactly like a
-    /v1/flag/configuration response, so the flag map nested inside it is what the
-    file retriever wants. Generating the container's flag file from that fixture
-    rather than hand-writing a second copy is the point of this setup: the
-    container serves byte-identical definitions to the ones the mocked tests
-    replay, so the mock cannot drift away from what the real engine does without
-    a container test failing.
-    """
-    source = json.loads(
-        (_TESTS_DIR / "mock_responses" / "config" / "valid-all-types.json").read_text()
-    )
-    (directory / "flags.json").write_text(json.dumps(source["flags"]))
+def _write_relay_proxy_config(
+    directory: Path, flags: dict, enrichment: dict | None
+) -> None:
+    """Write the flag file and relay configuration for the /goff mount."""
+    (directory / "flags.json").write_text(json.dumps(flags))
 
     config = {
         "server": {"mode": "http", "port": RELAY_PROXY_PORT},
@@ -88,16 +72,14 @@ def _write_relay_proxy_config(directory: Path) -> None:
             "fileFormat": "json",
         },
         "exporter": {"kind": "log"},
-        # The relay proxy serves this back on /v1/flag/configuration, so it has to
-        # come from the same fixture as the flags for the two to stay consistent.
-        "evaluationContextEnrichment": source.get("evaluationContextEnrichment") or {},
+        "evaluationContextEnrichment": enrichment or {},
     }
     # /goff/ is one of the relay proxy's default configuration locations, so
     # mounting the directory is enough — no command line or env var needed.
     (directory / "goff-proxy.yaml").write_text(yaml.safe_dump(config))
 
 
-def _wait_until_healthy(endpoint: str, logs: Callable[[], str]) -> None:
+def _wait_until_healthy(endpoint: str, container) -> None:
     """Block until the relay proxy answers /health, or give up with its logs.
 
     /health lives on the API port here because monitoringPort defaults to 0.
@@ -113,26 +95,24 @@ def _wait_until_healthy(endpoint: str, logs: Callable[[], str]) -> None:
             pass
         time.sleep(_HEALTH_POLL_INTERVAL_SECONDS)
 
+    logs = container.get_logs()[0].decode("utf-8", errors="replace")
     raise RuntimeError(
         f"relay proxy at {endpoint} was not healthy after "
-        f"{_HEALTH_TIMEOUT_SECONDS}s. Relay logs:\n{logs()}"
+        f"{_HEALTH_TIMEOUT_SECONDS}s. Container logs:\n{logs}"
     )
 
 
-@pytest.fixture(scope="session")
-def relay_proxy() -> Iterator[str]:
-    """A real relay proxy in a container; yields its base URL.
-
-    Session-scoped: booting one costs a few seconds, and every test using it only
-    reads flags, so there is no state to isolate between them.
-    """
+def _run_relay_proxy(flags: dict, enrichment: dict | None = None) -> Iterator[str]:
+    """Run a relay container with the supplied flags and yield its base URL."""
     if not docker_is_available():
+        if os.getenv("CI"):
+            pytest.fail("Docker is required for relay proxy integration tests in CI")
         pytest.skip("Docker is not available")
     from testcontainers.core.container import DockerContainer
 
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        _write_relay_proxy_config(directory)
+        _write_relay_proxy_config(directory, flags, enrichment)
 
         container = (
             DockerContainer(RELAY_PROXY_IMAGE)
@@ -146,68 +126,28 @@ def relay_proxy() -> Iterator[str]:
                 f"http://{container.get_container_host_ip()}:"
                 f"{container.get_exposed_port(RELAY_PROXY_PORT)}"
             )
-            _wait_until_healthy(
-                endpoint,
-                lambda: container.get_logs()[0].decode("utf-8", errors="replace"),
-            )
+            _wait_until_healthy(endpoint, container)
             yield endpoint
 
 
-@pytest.fixture
-def parent_relay_proxy(
-    tmp_path: Path, parent_variant: str
-) -> Iterator[tuple[str, str]]:
-    """Run the relay and WASI built from the same checkout against the parent fixture."""
-    root = _TESTS_DIR.resolve().parents[3]
-    binaries = Path(os.environ.get("GOFF_TEST_BIN_DIR", root / "out/bin")).resolve()
-    relay = binaries / "relayproxy"
-    wasi = binaries / "gofeatureflag-evaluation.wasi"
-    if "GOFF_TEST_BIN_DIR" not in os.environ and not (
-        relay.is_file() and wasi.is_file()
-    ):
-        pytest.skip("Run make build-relayproxy build-wasi to test the local binaries")
-
-    source = root / "testdata/flag-config-parent-flag.yaml"
-    if parent_variant != "disabled":
-        flags = yaml.safe_load(source.read_text())
-        if parent_variant == "missing":
-            del flags["parent"]
-        else:
-            flags["parent"]["defaultRule"]["variation"] = parent_variant
-        source = tmp_path / "flags.yaml"
-        source.write_text(yaml.safe_dump(flags))
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    endpoint = f"http://127.0.0.1:{port}"
-    config = tmp_path / "goff-proxy.yaml"
-    config.write_text(
-        yaml.safe_dump(
-            {
-                "server": {"mode": "http", "host": "127.0.0.1", "port": port},
-                "retriever": {
-                    "kind": "file",
-                    "path": str(source),
-                    "fileFormat": "yaml",
-                },
-                "startWithRetrieverError": False,
-            }
-        )
+@pytest.fixture(scope="session")
+def relay_proxy() -> Iterator[str]:
+    """Share one relay with the same flags and enrichment the mocked tests replay."""
+    source = json.loads(
+        (_TESTS_DIR / "mock_responses" / "config" / "valid-all-types.json").read_text()
     )
-    log = tmp_path / "relay.log"
-    with log.open("w") as output, subprocess.Popen(
-        [relay, "--config", config],
-        cwd=tmp_path,
-        stdout=output,
-        stderr=subprocess.STDOUT,
-    ) as process:
-        try:
-            _wait_until_healthy(endpoint, log.read_text)
-            yield endpoint, str(wasi)
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+    yield from _run_relay_proxy(
+        source["flags"], source.get("evaluationContextEnrichment")
+    )
+
+
+@pytest.fixture
+def parent_relay_proxy(parent_variant: str) -> Iterator[str]:
+    """Give each dependency case its own relay and parent configuration."""
+    root = _TESTS_DIR.resolve().parents[3]
+    flags = yaml.safe_load((root / "testdata/flag-config-parent-flag.yaml").read_text())
+    if parent_variant == "missing":
+        del flags["parent"]
+    else:
+        flags["parent"]["defaultRule"]["variation"] = parent_variant
+    yield from _run_relay_proxy(flags)

@@ -143,17 +143,27 @@ reason `DISABLED` and variant `SdkDefault`. The flag metadata identifies the par
 in `unmetDependsOnFlagName` and the cause in `unmetDependsOnReason`.
 
 Both the relay proxy and the in-process WASI engine must support parent flags.
-For local development, build both from the repository root with
-`make build-relayproxy build-wasi` and point `wasm_file_path` at
-`out/bin/gofeatureflag-evaluation.wasi`. To compare both modes, try the
+To compare both modes, try the
 [flag dependency example](../../../website/docs/configure_flag/flag-dependencies.md#define-a-dependency)
 with the same evaluation context and SDK default. A user with `beta` set to `false`
 should receive that default in both modes.
 
-To compare both modes when a parent matches, differs or is missing, run
-`uv run pytest tests/test_integration_relayproxy.py -k parent_flags` from the
-Python provider directory. The tests use `testdata/flag-config-parent-flag.yaml`.
-Set `GOFF_TEST_BIN_DIR` if the binaries are outside `out/bin`.
+The integration tests use `testdata/flag-config-parent-flag.yaml` to compare the
+bundled WASI engine with `gofeatureflag/go-feature-flag:latest` for matching,
+mismatched and missing parents. Start Docker and run this command from the
+Python provider directory.
+
+```sh
+uv run pytest tests/test_integration_relayproxy.py -k parent_flags
+```
+
+To test unreleased relay changes, run `make build-relayproxy-docker` from the
+repository root. Then run the tests from the Python provider directory with
+the local image.
+
+```sh
+RELAYPROXY_IMAGE=go-feature-flag:local uv run pytest tests/test_integration_relayproxy.py -k parent_flags
+```
 
 ## Logging
 

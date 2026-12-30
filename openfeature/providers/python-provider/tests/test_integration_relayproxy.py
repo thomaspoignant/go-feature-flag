@@ -1,4 +1,4 @@
-"""Real evaluations against a containerised or locally built relay proxy.
+"""Real evaluations against a relay proxy running in Docker.
 
 Every other test in this suite mocks the transport: the in-process tests patch
 urllib3 and replay a recorded /v1/flag/configuration body, the remote tests build
@@ -14,8 +14,8 @@ evaluation modes. Expectations are deliberately identical to the ones in
 test_gofeatureflag_provider_inprocess.py, so a mock that drifts from reality
 fails here.
 
-The parent flag tests use the local relay and WASI builds. The remaining tests
-use a Docker daemon when available.
+The parent flag tests compare the relay with the provider's bundled WASI engine.
+Docker is required in CI. Locally, the tests skip if Docker is unavailable.
 """
 
 from __future__ import annotations
@@ -180,9 +180,8 @@ def test_should_use_default_value_if_flag_is_disabled(relay_proxy, evaluation_ty
 )
 def test_parent_flags_agree(parent_relay_proxy, parent_variant, unmet_reason):
     """Compare every SDK detail, including metadata, with both boolean defaults."""
-    endpoint, wasi = parent_relay_proxy
     ctx = EvaluationContext(targeting_key="parent-test")
-    with _client(endpoint, EvaluationType.REMOTE) as client:
+    with _client(parent_relay_proxy, EvaluationType.REMOTE) as client:
         remote = {
             default: client.get_boolean_details("child", default, ctx)
             for default in (True, False)
@@ -202,9 +201,8 @@ def test_parent_flags_agree(parent_relay_proxy, parent_variant, unmet_reason):
 
     for keys in (None, ["child"]):
         with _client(
-            endpoint,
+            parent_relay_proxy,
             EvaluationType.INPROCESS,
-            wasm_file_path=wasi,
             evaluation_flag_list=keys,
             wasm_pool_size=1,
         ) as client:
