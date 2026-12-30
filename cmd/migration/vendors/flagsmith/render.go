@@ -24,6 +24,10 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 }
 
 func render(file *flagfile.File) (*nativeEnvironment, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	apiKey := text(file.Extra, extraAPIKey)
 	if apiKey == "" {
 		return nil, fmt.Errorf("extra.%s is missing: it is part of the bucketing of the users", extraAPIKey)
@@ -154,8 +158,8 @@ func (r *renderer) run(
 	segments map[string]*nativeSegment, identities map[string]*nativeIdentity, apiKey string,
 ) (*nativeState, error) {
 	f := r.flag
-	if f.Disable || len(f.Requires) > 0 || f.OffVariation != nil {
-		return nil, errors.New("disable, requires and offVariation do not exist in Flagsmith, edit the variations instead")
+	if len(f.Requires) > 0 {
+		return nil, errors.New("requires does not exist in Flagsmith, use a segment that reads the other flag")
 	}
 	if f.DefaultRule == nil || f.DefaultRule.If != nil {
 		return nil, errors.New("a default rule without condition is needed")

@@ -21,6 +21,10 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 }
 
 func render(file *flagfile.File) (*nativeSpecs, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	d := &nativeSpecs{
 		HasUpdates: true, Time: 1, FeatureGates: []nativeSpec{}, DynamicConfigs: []nativeSpec{}, LayerConfigs: []nativeSpec{},
 		IDLists: map[string]bool{}, IDListContents: map[string][]string{},

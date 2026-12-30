@@ -47,7 +47,9 @@ type Flag struct {
 	// VariationOrder keeps the order of the variations, for vendors that identify them by index.
 	VariationOrder []string `json:"variationOrder,omitempty" yaml:"variationOrder,omitempty"`
 	Disable        bool     `json:"disable,omitempty" yaml:"disable,omitempty"`
-	// OffVariation is served when the flag is disabled or a requirement is not met. Nil means the SDK default value.
+	// OffVariation is served when the flag is disabled or a requirement is not met. When it is missing, a disabled
+	// boolean flag serves false and another disabled flag is refused, except the ones with ExtraOffIsDefault; a
+	// requirement that is not met gives the default value of the application.
 	OffVariation *string        `json:"offVariation,omitempty" yaml:"offVariation,omitempty"`
 	Requires     []Requirement  `json:"requires,omitempty" yaml:"requires,omitempty"`
 	Targeting    []Rule         `json:"targeting,omitempty" yaml:"targeting,omitempty"`

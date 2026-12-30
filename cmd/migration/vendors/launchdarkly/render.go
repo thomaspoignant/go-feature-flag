@@ -79,6 +79,10 @@ func writeItems[T any](
 }
 
 func render(file *flagfile.File) (*nativeData, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	d := &nativeData{Flags: map[string]*nativeFlag{}, Segments: map[string]*nativeSegment{}}
 	for key, f := range file.Flags {
 		n, err := renderFlag(file, key, f)

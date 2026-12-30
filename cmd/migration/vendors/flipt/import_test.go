@@ -170,7 +170,14 @@ func TestEditedFile(t *testing.T) {
 	}{
 		{"nothing", func(*flagfile.File) {}, is("blue", false)},
 		{"condition", func(f *flagfile.File) { f.Segments["fr"].Rules[0].If.All[0].Values[0] = "us" }, is("", false)},
-		{"disable", func(f *flagfile.File) { f.Flags["checkout"].Disable = true }, is("", false)},
+		{"disable", func(f *flagfile.File) {
+			f.Flags["checkout"].Variations["red"] = "red"
+			f.Flags["checkout"].Disable, f.Flags["checkout"].OffVariation = true, flagfile.Ptr("red")
+		}, is("red", false)},
+		{"disable a boolean flag without offVariation", func(f *flagfile.File) {
+			f.Flags["banner"].Targeting[0].Split.Buckets[0].Weight = 100
+			f.Flags["banner"].Disable = true
+		}, is("blue", false)},
 		{"threshold", func(f *flagfile.File) {
 			f.Flags["banner"].Targeting[0].Split.Buckets[0].Weight = 100
 		}, is("blue", true)},
@@ -225,11 +232,12 @@ func (p answers) variant(flag string) string {
 func TestRefusedFiles(t *testing.T) {
 	raw := checkout(segment("fr", "ALL", condition("STRING", "eq", "fr")), "OR", all)
 	tests := map[string]func(f *flagfile.File){
-		"requires":        func(f *flagfile.File) { f.Flags["checkout"].Requires = []flagfile.Requirement{{Flag: "banner"}} },
-		"direct target":   func(f *flagfile.File) { f.Flags["checkout"].Targeting[0].If = &flagfile.Condition{Op: "string.eq"} },
-		"unknown segment": func(f *flagfile.File) { delete(f.Segments, "fr") },
-		"not a key":       func(f *flagfile.File) { f.Flags["checkout"].Variations["blue"] = 5 },
-		"salt":            func(f *flagfile.File) { f.Flags["banner"].Targeting[0].Split.Salt = "x" },
+		"disable without offVariation": func(f *flagfile.File) { f.Flags["checkout"].Disable = true },
+		"requires":                     func(f *flagfile.File) { f.Flags["checkout"].Requires = []flagfile.Requirement{{Flag: "banner"}} },
+		"direct target":                func(f *flagfile.File) { f.Flags["checkout"].Targeting[0].If = &flagfile.Condition{Op: "string.eq"} },
+		"unknown segment":              func(f *flagfile.File) { delete(f.Segments, "fr") },
+		"not a key":                    func(f *flagfile.File) { f.Flags["checkout"].Variations["blue"] = 5 },
+		"salt":                         func(f *flagfile.File) { f.Flags["banner"].Targeting[0].Split.Salt = "x" },
 		"nested": func(f *flagfile.File) {
 			f.Segments["fr"].Rules[0].If.All[0] = flagfile.Condition{Any: []flagfile.Condition{{Op: "string.eq"}}}
 		},

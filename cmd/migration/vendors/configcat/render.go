@@ -14,6 +14,18 @@ import (
 
 // Render implements vendors.Vendor. The document has no "p.u" nor "p.r": SDKs must not be redirected to ConfigCat.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	c, err := render(file)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(c)
+}
+
+func render(file *flagfile.File) (*nativeConfig, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	c := &nativeConfig{Settings: map[string]*nativeSetting{}}
 	// Without salt, some SDKs refuse the hashed conditions instead of using an empty one.
 	if salt, ok := file.Extra[extraSalt].(string); ok {
@@ -34,7 +46,7 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 		}
 		c.Settings[key] = s
 	}
-	return json.Marshal(c)
+	return c, nil
 }
 
 // segmentKeys orders the segments, because ConfigCat refers to them by index.
@@ -79,10 +91,6 @@ func renderFlag(file *flagfile.File, f *flagfile.Flag, segments []string) (*nati
 	}
 	out := &nativeSetting{Type: t}
 	if f.Disable {
-		// ConfigCat has no switch: a disabled flag is a flag that always serves the same value.
-		if f.OffVariation == nil {
-			return nil, errors.New("a disabled flag needs an offVariation")
-		}
 		out.Value, out.VariationID, err = renderValue(f, *f.OffVariation)
 		return out, err
 	}

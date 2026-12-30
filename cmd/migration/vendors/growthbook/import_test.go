@@ -228,7 +228,12 @@ func TestEditedFile(t *testing.T) {
 			f.Flags["checkout"].Targeting = f.Flags["checkout"].Targeting[:2]
 		}, "blue", ""},
 		{"gate closed", func(f *flagfile.File) { f.Flags["beta"].DefaultRule.Variation = nil }, nil, ""},
-		{"disabled", func(f *flagfile.File) { f.Flags["checkout"].Disable = true }, nil, ""},
+		{"disabled", func(f *flagfile.File) { f.Flags["checkout"].Disable = true }, nil, "set offVariation"},
+		{"disabled boolean", func(f *flagfile.File) {
+			f.Flags["checkout"] = &flagfile.Flag{
+				Disable: true, Variations: map[string]any{"on": true}, DefaultRule: &flagfile.Rule{Variation: flagfile.Ptr("on")},
+			}
+		}, false, ""},
 		{"disabled with a value", func(f *flagfile.File) {
 			f.Flags["checkout"].Disable, f.Flags["checkout"].OffVariation = true, flagfile.Ptr("red")
 		}, "red", ""},

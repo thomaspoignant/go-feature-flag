@@ -25,6 +25,9 @@ func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
 // ToOpenFeature gives the value of the feature, or whether it is enabled when it has no value. The provider of Flagsmith
 // also gives the second one to an application that asks for a boolean, but OFREP does not tell what is asked.
 func (Vendor) ToOpenFeature(a engine.Answer) (value any, variant string) {
+	if a.Reason == engine.ReasonOff {
+		return false, a.Variation // disabled in the file: its value must not reach the applications
+	}
 	answer, _ := a.Value.(map[string]any)
 	if v := answer["value"]; v != nil && v != "" {
 		return v, a.Variation

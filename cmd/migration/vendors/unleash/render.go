@@ -41,6 +41,10 @@ type renderedConstraint struct {
 
 // Render writes the document of GET /api/client/features.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	doc := renderedDocument{
 		Version: documentVersion, Features: make([]map[string]any, 0, len(file.Flags)),
 		Query: map[string]any{"inlineSegmentConstraints": false}, Segments: []renderedSegment{},
@@ -168,7 +172,7 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 			out[k] = v
 		}
 	}
-	out["name"], out["enabled"] = name, !f.Disable
+	out["name"], out["enabled"] = name, !f.Disable || !isVariation(f.OffVariation, variationDisabled)
 
 	r := &flagRenderer{name: name, flag: f, strategies: []map[string]any{}}
 	for i := range f.Targeting {
@@ -217,8 +221,9 @@ func checkVariations(f *flagfile.Flag) error {
 		}
 		return nil
 	}
-	if !isVariation(f.OffVariation, variationDisabled) {
-		return fmt.Errorf("the offVariation of an Unleash flag must be %q", variationDisabled)
+	// Without offVariation, a flag whose requirements are not met has no value, which is off too.
+	if f.OffVariation != nil && *f.OffVariation != variationDisabled && len(f.Requires) > 0 {
+		return fmt.Errorf("the offVariation of an Unleash flag with requirements must be %q", variationDisabled)
 	}
 	for name, want := range map[string]bool{variationDisabled: false, variationEnabled: true} {
 		if err := check(name); err != nil {

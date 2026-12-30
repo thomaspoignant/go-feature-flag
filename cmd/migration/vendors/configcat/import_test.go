@@ -3,12 +3,15 @@ package configcat
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
 
 const sample = `{
@@ -26,7 +29,8 @@ const sample = `{
 func TestImport(t *testing.T) {
 	file, warnings, err := Vendor{}.Import([]byte(sample))
 	require.NoError(t, err)
-	assert.Empty(t, warnings)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, "config_v5.json")
 	assert.Equal(t, map[string]any{"salt": "c2FsdA=="}, file.Extra)
 	assert.Equal(t, &flagfile.Segment{Name: "Beta", Rules: []flagfile.SegmentRule{{If: &flagfile.Condition{All: []flagfile.Condition{
 		{Op: "endsWithAnyOf", Attribute: "Email", Values: []any{"@corp.com"}},
@@ -84,6 +88,9 @@ func TestImportErrorsAndWarnings(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			warnings = slices.DeleteFunc(warnings, func(w vendors.Warning) bool { // see TestOlder
+				return strings.Contains(w.Message, "config_v5.json")
+			})
 			if tt.warning == "" {
 				assert.Empty(t, warnings)
 				return
@@ -119,7 +126,13 @@ func TestEditedFile(t *testing.T) {
 		{"disabled", func(f *flagfile.File) {
 			f.Flags["checkout"].Disable, f.Flags["checkout"].OffVariation = true, flagfile.Ptr("false")
 		}, false, ""},
-		{"disabled without variation", func(f *flagfile.File) { f.Flags["checkout"].Disable = true }, nil, "offVariation"},
+		{"disabled without variation", func(f *flagfile.File) { f.Flags["checkout"].Disable = true }, false, ""},
+		{"disabled without false", func(f *flagfile.File) {
+			c := f.Flags["checkout"]
+			c.Disable, c.Targeting, c.Variations = true, nil, map[string]any{"on": true}
+			c.DefaultRule = &flagfile.Rule{Variation: flagfile.Ptr("on")}
+		}, false, ""},
+		{"disabled number", func(f *flagfile.File) { f.Flags["limit"].Disable = true }, nil, "set offVariation"},
 		{"segment", func(f *flagfile.File) {
 			f.Segments["segment-0"].Rules[0].If.All[0].Values = []any{"@other.com"}
 			f.Flags["checkout"].Targeting = f.Flags["checkout"].Targeting[:1]

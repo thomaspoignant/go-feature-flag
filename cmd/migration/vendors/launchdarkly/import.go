@@ -234,6 +234,8 @@ func (im *importer) flag(key string, n *nativeFlag) *flagfile.Flag {
 	}
 	if n.OffVariation != nil {
 		f.OffVariation = flagfile.Ptr(im.name(key, *n.OffVariation))
+	} else if f.Disable {
+		f.Extra[flagfile.ExtraOffIsDefault] = true
 	}
 	for _, p := range n.Prerequisites {
 		f.Requires = append(f.Requires, flagfile.Requirement{

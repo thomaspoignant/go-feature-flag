@@ -156,7 +156,7 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 		switch {
 		case matched:
 			reason = "MATCH_EVALUATION_REASON"
-		case !enabled && len(f.Targeting) == 0: // the value says if the flag is enabled
+		case !enabled && (len(f.Targeting) == 0 || a.Reason == engine.ReasonOff): // the value says if the flag is enabled
 			reason = "FLAG_DISABLED_EVALUATION_REASON"
 		}
 		return prove.Outcome{Value: enabled, Reason: reason}

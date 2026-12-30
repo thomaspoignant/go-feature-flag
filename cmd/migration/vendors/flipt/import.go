@@ -113,6 +113,9 @@ func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 		f.Extra[extraVariantIDs] = map[string]any{name: *n.Default.ID}
 	}
 	f.Disable = !*n.Enabled
+	if f.Disable && f.OffVariation == nil {
+		f.Extra[flagfile.ExtraOffIsDefault] = true // no variant at all
+	}
 	for i := range n.Rules {
 		r := &n.Rules[i]
 		f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindRule, If: im.audience(n.Key, *r.Operator, r.Segments)})

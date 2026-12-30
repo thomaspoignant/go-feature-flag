@@ -215,6 +215,8 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 		rule = "prestart"
 	case a.Reason == engine.ReasonOff:
 		rule = "disabled"
+	case def.Disable: // offVariation is true
+		rule = "disabled"
 	case a.Reason == engine.ReasonRule && autotune:
 		rule = a.RuleKind
 	case a.Reason == engine.ReasonRule:

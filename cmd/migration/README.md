@@ -67,6 +67,12 @@ An edited flag file reaches connected applications within about a second. An inv
 in use; `lastChangeRefused` in `GET /migration/health` then says so, and the log says why. The health check answers 503
 until every environment is loaded: an invalid file at the start only stops its own environment.
 
+`disable: true` switches a flag off for everybody, with the same rule for every vendor. The flag serves its `offVariation`;
+without one, a boolean flag serves `false` and any other flag is refused, so give an `offVariation` to the flags that you
+may have to switch off in a hurry. In Flagsmith and Unleash a flag is on or off besides its value: it is then off. A few
+flags are exported by LaunchDarkly or Flipt as disabled with nothing to serve: `extra.offIsApplicationDefault` marks them,
+and applications use their own default value.
+
 A change that removes flags or segments waits until the file has stayed the same for five polls, in case it is still being
 written. Every other change is used at the next poll. Writing another file and renaming it is always safer.
 
@@ -155,6 +161,12 @@ OpenFeature providers do not know these fields.
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
   `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
   their token must be in `serverKeys`. The evaluation API was compared with Flipt 1.38.0 only.
+- ConfigCat, older SDKs: those that read `config_v5.json` (Go 6 to 8, Node 6 to 10, Python 6 to 8) or `config_v4.json`
+  (Go 4 and 5, Node 4 and 5) get the same flags, except the ones that their format cannot express: several conditions in a
+  rule, a condition on another flag, percentages inside a rule or on another attribute than the identifier, hashed
+  values, and the conditions added since (dates, starts or ends with, arrays). These flags are left out, so the
+  application uses its default value; the import prints a warning with the reason for each of them. The hashed values
+  are common in ConfigCat: write them in clear in the flag file (`isOneOf` instead of `isOneOfHashed`) to serve them.
 - Statsig: the SDKs built on its new core (`/v2`) do not always agree with its Go SDK, which this service follows: for
   example `before` on a missing attribute. With this service they answer like with a document written from their source
   code, but this was never compared with a real `/v2` document of Statsig. The import warns about the known cases.

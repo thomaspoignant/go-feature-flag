@@ -82,9 +82,9 @@ func (e *evaluator) result(flag string, attributes map[string]any) *sdk.FeatureR
 // Normalize implements prove.Reference.
 func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) prove.Outcome {
 	switch a.Reason {
-	case engine.ReasonNotFound, engine.ReasonOff:
+	case engine.ReasonNotFound:
 		return prove.Outcome{Value: a.Value, Reason: "unknownFeature"}
-	case engine.ReasonDefault:
+	case engine.ReasonDefault, engine.ReasonOff:
 		return prove.Outcome{Value: a.Value, Reason: "defaultValue"}
 	case engine.ReasonRule:
 	default:

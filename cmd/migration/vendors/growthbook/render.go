@@ -16,6 +16,10 @@ import (
 // the Go SDK a change with an older one. The sections are present even when empty, or the SDKs would keep the previous
 // ones.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	w := newWriter(file)
 	p := map[string]any{}
 	features, groups, bandits := map[string]any{}, map[string]any{}, map[string]any{}
@@ -47,9 +51,7 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("flag %q: %w", key, err)
 		}
-		if v != nil {
-			features[key] = v
-		}
+		features[key] = v
 	}
 	return json.Marshal(p)
 }
@@ -168,7 +170,6 @@ func (w writer) renderContext(r *flagfile.SegmentRule) (any, error) {
 	return out, nil
 }
 
-// renderFlag gives nil when the flag must not be sent.
 func (w writer) renderFlag(key string, f *flagfile.Flag) (*nativeFeature, error) {
 	if len(f.Requires) > 0 {
 		return nil, errRequires
@@ -186,10 +187,6 @@ func (w writer) renderFlag(key string, f *flagfile.Flag) (*nativeFeature, error)
 		}
 	}
 	if f.Disable {
-		// GrowthBook does not send a disabled feature. The SDKs then use the default value of the application.
-		if f.OffVariation == nil {
-			return nil, nil //nolint:nilnil // documented above
-		}
 		return out, nil
 	}
 	if out.Rules, err = w.renderRules(key, f, f.Targeting); err != nil {

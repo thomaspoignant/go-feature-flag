@@ -329,6 +329,20 @@ func featureField(file *flagfile.File, name, field string) any {
 	if f == nil || f.DefaultRule == nil {
 		return nil
 	}
+	switch field {
+	case "enabled", "value":
+		return defaultState(f)[field]
+	case "name":
+		return name
+	}
+	return nil
+}
+
+// defaultState is what the environment gives when nothing is chosen for a user.
+func defaultState(f *flagfile.Flag) map[string]any {
+	if f.DefaultRule == nil {
+		return nil
+	}
 	variation := ""
 	if s := f.DefaultRule.Split; s != nil && len(s.Buckets) > 0 {
 		variation = s.Buckets[len(s.Buckets)-1].Variation
@@ -336,13 +350,7 @@ func featureField(file *flagfile.File, name, field string) any {
 		variation = *f.DefaultRule.Variation
 	}
 	v, _ := f.Variations[variation].(map[string]any)
-	switch field {
-	case "enabled", "value":
-		return v[field]
-	case "name":
-		return name
-	}
-	return nil
+	return v
 }
 
 func (st *state) flagField(file *flagfile.File, name, field string, a engine.Answer) any {

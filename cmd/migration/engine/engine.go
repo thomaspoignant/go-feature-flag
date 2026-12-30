@@ -76,6 +76,12 @@ type ConditionCompiler interface {
 	CompileCondition(c *flagfile.Condition, scope Scope) (Matcher, error)
 }
 
+// Resolver is implemented by the dialects that complete a file before it is compiled, for example to say what a disabled
+// flag serves. It must not change the file it receives. Engine.File is the result.
+type Resolver interface {
+	Resolve(file *flagfile.File) (*flagfile.File, error)
+}
+
 // Scope says what is being compiled: a flag or a segment.
 type Scope struct {
 	File    *flagfile.File
@@ -114,6 +120,12 @@ type segmentRule struct {
 
 // New compiles a flag file.
 func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
+	if r, ok := dialect.(Resolver); ok {
+		var err error
+		if file, err = r.Resolve(file); err != nil {
+			return nil, err
+		}
+	}
 	en := &Engine{
 		File: file, dialect: dialect,
 		flags: make(map[string]*flag, len(file.Flags)), segments: make(map[string]*segment, len(file.Segments)),

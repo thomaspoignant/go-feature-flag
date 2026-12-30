@@ -60,6 +60,7 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 			return nil, nil, fmt.Errorf("invalid ConfigCat document: flag %q: %w", key, err)
 		}
 	}
+	im.warnings = append(im.warnings, olderWarnings(c)...)
 	slices.SortFunc(im.warnings, func(a, b vendors.Warning) int {
 		return strings.Compare(a.Segment+a.Flag+a.Message, b.Segment+b.Flag+b.Message)
 	})

@@ -21,6 +21,10 @@
 //   - with an empty email or country, the percentage options use the empty text, the Go SDK ignores them. With an empty
 //     name of attribute, they are ignored, the Go SDK uses the identifier;
 //   - a comparator that does not exist and a whole number above 2^53 are errors, the latter for the whole document.
+//
+// The SDKs of the previous generations read config_v5.json or config_v4.json, made from the same flags: see older.go.
+// What they cannot express is left out of these documents, with a warning at import. The Go SDK 5 also takes "is one
+// of" for true when a value of the list only contains the attribute: this comes from this SDK, whatever server it uses.
 package configcat
 
 import (

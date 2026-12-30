@@ -144,7 +144,11 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 	out := prove.Outcome{Value: a.Value}
 	def := file.Flags[flag]
 	if a.Variation != "" && def != nil {
-		out.Variation = strconv.Itoa(slices.Index(def.VariationOrder, a.Variation))
+		i := slices.Index(def.VariationOrder, a.Variation)
+		if i < 0 { // the value false of a disabled flag that had none comes last
+			i = len(def.VariationOrder)
+		}
+		out.Variation = strconv.Itoa(i)
 	}
 	var parts []string
 	switch a.Reason {

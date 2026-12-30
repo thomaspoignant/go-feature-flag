@@ -15,6 +15,10 @@ import (
 
 // Render implements vendors.Vendor. The document is the snapshot of the namespace.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	doc := nativeSnapshot{Namespace: &nativeNamespace{Key: namespaceOf(file)}, Flags: []*nativeFlag{}}
 	for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
 		n, err := renderFlag(file, key)
@@ -160,9 +164,6 @@ func renderBoolean(file *flagfile.File, f *flagfile.Flag, n *nativeFlag, final *
 		if n.Enabled, err = value(*final); err != nil {
 			return err
 		}
-	}
-	if f.Disable {
-		return nil // Flipt goes on with the rollouts of a disabled boolean flag: they are left out
 	}
 	for i := range f.Targeting {
 		r := &f.Targeting[i]

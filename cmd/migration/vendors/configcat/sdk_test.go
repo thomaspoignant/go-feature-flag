@@ -129,6 +129,8 @@ func TestRoutes(t *testing.T) {
 	}
 	etag := call("GET", "/configuration-files/"+sdkKey+"/config_v6.json", "").Header.Get("ETag")
 	require.NotEmpty(t, etag)
+	etag5 := call("GET", "/configuration-files/"+sdkKey+"/config_v5.json", "").Header.Get("ETag")
+	require.NotEmpty(t, etag5)
 	tests := []struct {
 		name, method, path, etag string
 		want                     int
@@ -139,7 +141,13 @@ func TestRoutes(t *testing.T) {
 		{"known version", "GET", sdkKey + "/config_v6.json", etag, http.StatusNotModified},
 		{"known version, weak", "GET", sdkKey + "/config_v6.json", `"a", W/` + etag, http.StatusNotModified},
 		{"other version", "GET", sdkKey + "/config_v6.json", `"a"`, http.StatusOK},
-		{"old format", "GET", sdkKey + "/config_v5.json", "", http.StatusNotFound},
+		{"format 5", "GET", sdkKey + "/config_v5.json", "", http.StatusOK},
+		{"format 5, version of format 6", "GET", sdkKey + "/config_v5.json", etag, http.StatusOK},
+		{"format 5, known version", "GET", clientKey + "/config_v5.json", etag5, http.StatusNotModified},
+		{"format 5, unknown key", "GET", "a/b/config_v5.json", "", http.StatusUnauthorized},
+		{"format 4", "GET", sdkKey + "/config_v4.json", "", http.StatusOK},
+		{"format 3", "GET", sdkKey + "/config_v3.json", "", http.StatusNotFound},
+		{"no key", "GET", "config_v5.json", "", http.StatusNotFound},
 		{"preflight", "OPTIONS", sdkKey + "/config_v6.json", "", http.StatusNoContent},
 		{"write", "POST", sdkKey + "/config_v6.json", "", http.StatusMethodNotAllowed},
 	}

@@ -141,6 +141,9 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 		return prove.Outcome{Reason: "ERROR " + a.Error}
 	}
 	enabled, _ := v["enabled"].(bool)
+	if a.Reason == engine.ReasonOff { // disabled in the file: nothing else is left in the document
+		return outcome(enabled, v["value"], "", "DEFAULT")
+	}
 	value, variant, reason := v["value"], "", "DEFAULT"
 	rule := def.DefaultRule
 	if a.Reason == engine.ReasonRule {

@@ -202,7 +202,8 @@ func TestChanges(t *testing.T) {
 
 // TestSmallEvents checks that an edited flag is sent alone, not with all the others.
 func TestSmallEvents(t *testing.T) {
-	url, path := service(t, []byte(`{"flags":{"a":{"key":"a","on":true},"b":{"key":"b","on":true}},"segments":{}}`))
+	url, path := service(t, []byte(`{"flags":{"a":{"key":"a","on":true,"variations":[true,false],"offVariation":1},
+		"b":{"key":"b","on":true}},"segments":{}}`))
 	tests := []struct {
 		name, path  string
 		first, next []string
