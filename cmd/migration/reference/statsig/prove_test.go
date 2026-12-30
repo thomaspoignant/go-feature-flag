@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,7 @@ func TestSameAnswers(t *testing.T) {
 			if !f.Disable {
 				rules += len(f.Targeting)
 				for _, label := range report.Flags[key].NeverServed {
-					if len(label) < 8 {
+					if strings.HasPrefix(label, "rule ") && !strings.Contains(label, "→") {
 						never++
 						if os.Getenv("MIGRATION_VERBOSE") != "" {
 							n, _ := strconv.Atoi(label[5:])

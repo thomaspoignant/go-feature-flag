@@ -41,8 +41,9 @@ func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 		return nil, err
 	}
 	out := specsV2{
-		HasUpdates: true, Time: now, CMABConfigs: d.CMABConfigs, IDLists: d.IDLists, nativeSettings: d.nativeSettings,
-		ConditionMap: map[string]nativeCondition{}, ExperimentToLayer: map[string]string{},
+		HasUpdates: true, Time: now, CMABConfigs: autotunesV2(d.CMABConfigs), IDLists: d.IDLists,
+		nativeSettings: d.nativeSettings,
+		ConditionMap:   map[string]nativeCondition{}, ExperimentToLayer: map[string]string{},
 	}
 	for layer, experiments := range d.Layers {
 		for _, e := range experiments {
@@ -63,6 +64,26 @@ func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 		}
 	}
 	return json.Marshal(out)
+}
+
+// autotunesV2 adds what the core cannot do without: it refuses the whole document when one of these fields is missing.
+func autotunesV2(all map[string]nativeCMAB) map[string]nativeCMAB {
+	for name, c := range all {
+		if c.Version == nil {
+			c.Version = flagfile.Ptr(0)
+		}
+		for id, stats := range c.Config {
+			if stats.WeightsNumerical == nil {
+				stats.WeightsNumerical = map[string]float64{}
+			}
+			if stats.WeightsCategorical == nil {
+				stats.WeightsCategorical = map[string]map[string]float64{}
+			}
+			c.Config[id] = stats
+		}
+		all[name] = c
+	}
+	return all
 }
 
 func (d *specsV2) spec(s *nativeSpec) (specV2, error) {

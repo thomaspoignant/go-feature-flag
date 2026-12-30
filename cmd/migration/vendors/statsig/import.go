@@ -2,6 +2,7 @@ package statsig
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -116,8 +117,12 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 		},
 		warned: map[vendors.Warning]bool{}, configs: map[string]bool{},
 	}
-	for _, f := range unknownFields(raw) {
+	unknown, rounded := unknownFields(raw)
+	for _, f := range unknown {
 		im.warnf("", "the field %q of the document is not known by the Go SDK and is not kept", f)
+	}
+	if rounded {
+		im.warnf("", "a condition compares with a whole number above 2^53, it is rounded like in the Go and JavaScript SDKs")
 	}
 	im.lists(d)
 	for i := range d.DynamicConfigs {
@@ -198,14 +203,15 @@ func (im *importer) spec(key string, s *nativeSpec, gate bool) *flagfile.Flag {
 		Variations: map[string]any{}, Disable: !s.Enabled, Extra: toExtra(s.nativeSpecSettings),
 	}
 	vs := variations{f}
+	if s.UseNewLayerEval != nil && *s.UseNewLayerEval {
+		im.warnf(key, `it has "useNewLayerEval": the SDKs built on the shared core mix the values of several rules, and `+
+			"keep doing it with this service. The Go SDK does not, and the own answers of this service follow it")
+	}
 	off, on := "", ""
 	value := func(raw []byte) map[string]any {
 		if !strings.EqualFold(s.Type, typeConfig) {
 			im.warnf(key, "the type is %q instead of %q: the SDKs always give an empty value", s.Type, typeConfig)
 			return map[string]any{}
-		}
-		if losesPrecision(raw) {
-			im.warnf(key, "a value has an integer above 2^53, it is rounded like in the Go and JavaScript SDKs")
 		}
 		if v := bytes.TrimSpace(raw); len(v) > 0 && v[0] != '{' {
 			im.warnf(key, "a value is not an object: the Go SDK serves an empty one, and so does this service")
@@ -237,6 +243,9 @@ func (im *importer) spec(key string, s *nativeSpec, gate bool) *flagfile.Flag {
 			r.Salt, r.EmptySalt = &r.ID, true
 			im.warnf(key, "a rule has an empty salt: the Go SDK replaces it by the id of the rule, and so does this service, "+
 				"but SDKs in other languages do not. Each SDK keeps its answers")
+		}
+		if r.IDType == "" && r.PassPercentage > 0 && r.PassPercentage < 100 {
+			im.differf(key, "without a type of id, the Go SDK reads the user id and the shared core reads nothing")
 		}
 		rule := flagfile.Rule{
 			Name: r.Name, If: im.conditions(key, r.Conditions), OnMiss: flagfile.OnMissOff,
@@ -320,6 +329,7 @@ func (im *importer) condition(key string, c *nativeCondition) *flagfile.Conditio
 				im.warnf(key, "the salt of a user_bucket condition is not a text, each SDK writes it in its own way")
 			}
 		} else {
+			out.Attribute = c.IDType // read by the SDKs that accept it
 			im.warnf(key, "a user_bucket condition has no salt, SDKs do not agree on what it means")
 		}
 	case kindTime, kindTargetApp:
@@ -333,6 +343,7 @@ func (im *importer) condition(key string, c *nativeCondition) *flagfile.Conditio
 		return out
 	}
 	im.operator(key, c, out)
+	im.coreCondition(key, kind, out.Op, c)
 	return out
 }
 
@@ -346,8 +357,6 @@ func (im *importer) operator(key string, c *nativeCondition, out *flagfile.Condi
 		return
 	}
 	switch out.Op {
-	case "on":
-		im.warnf(key, `the operator "on" compares days in the time zone of the host, like the Go SDK`)
 	case "str_matches":
 		im.warnf(key, "regular expressions follow the syntax of Go; SDKs in other languages have their own, before and "+
 			"after the migration")
@@ -367,6 +376,15 @@ func (im *importer) autotune(key string, c *nativeCMAB) *flagfile.Flag {
 	}
 	vs := variations{f}
 	f.OffVariation = flagfile.Ptr(vs.add(variationDefault, object(c.DefaultValue)))
+	values := []json.RawMessage{c.DefaultValue}
+	for _, g := range c.Groups {
+		values = append(values, g.ParameterValues)
+	}
+	if slices.ContainsFunc(values, func(v json.RawMessage) bool {
+		return len(bytes.TrimSpace(v)) > 0 && bytes.TrimSpace(v)[0] != '{'
+	}) {
+		im.warnf(key, "a value is not an object: the Go SDK serves an empty one, and so does this service")
+	}
 	if c.Enabled && len(c.Groups) == 0 {
 		im.warnf(key, "it has no group: it is imported as disabled, which gives the same answers")
 	}

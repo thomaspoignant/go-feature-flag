@@ -11,7 +11,7 @@ Every user keeps the variation they had the day before.
 | Unleash      | yes    | yes   | streaming and polling  | browser          |
 | ConfigCat    | yes    | yes   | polling                | JavaScript       |
 | GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
-| Statsig      | yes    | yes   | polling (v1 SDKs)      | browser          |
+| Statsig      | yes    | yes   | polling                | browser          |
 | Flagsmith    | yes    | yes   | local, remote, realtime | JavaScript      |
 | Flipt        | yes    | yes   | polling and streaming  | JavaScript       |
 
@@ -141,7 +141,9 @@ OpenFeature providers do not know these fields.
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
   `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
   their token must be in `serverKeys`. The evaluation API was compared with Flipt 1.38.0 only.
-- Statsig: the SDKs built on its new core (`/v2`) start and answer, but their answers are not proven identical yet.
+- Statsig: the SDKs built on its new core (`/v2`) do not always agree with its Go SDK, which this service follows: for
+  example `before` on a missing attribute. With this service they answer like with a document written from their source
+  code, but this was never compared with a real `/v2` document of Statsig. The import warns about the known cases.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

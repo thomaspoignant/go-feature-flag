@@ -1,12 +1,12 @@
 package statsig
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
-	"strconv"
+	"reflect"
 	"strings"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
 // The native types below follow the document that Statsig sends to its server SDKs
@@ -78,6 +78,8 @@ type nativeSpecSettings struct {
 	TargetAppIDs        []string `json:"targetAppIDs,omitempty"`
 	ForwardAllExposures *bool    `json:"forwardAllExposures,omitempty"`
 	Version             *int     `json:"version,omitempty"`
+	// UseNewLayerEval only exists for the SDKs built on the shared core.
+	UseNewLayerEval *bool `json:"useNewLayerEval,omitempty"`
 }
 
 type nativeRule struct {
@@ -120,7 +122,7 @@ type nativeCMAB struct {
 	HigherIsBetter    bool                       `json:"higherIsBetter"`
 	TargetingGateName *string                    `json:"targetingGateName,omitempty"`
 	Groups            []nativeGroup              `json:"groups"`
-	Config            map[string]nativeGroupStat `json:"config,omitempty"`
+	Config            map[string]nativeGroupStat `json:"config,omitzero"` // empty is not the same as none
 	nativeSpecSettings
 }
 
@@ -156,20 +158,21 @@ func parseNative(raw []byte) (*nativeSpecs, error) {
 	return &d, nil
 }
 
-// unknownFields lists the fields of the document that are not kept, once each.
-func unknownFields(raw []byte) []string {
+// unknownFields lists the fields of the document that are not kept, once each. It also tells if a condition has a whole
+// number that a float64 rounds.
+func unknownFields(raw []byte) (out []string, rounded bool) {
 	known := map[string]string{
 		"": " has_updates time feature_gates dynamic_configs layer_configs cmab_configs id_lists layers diagnostics" +
 			" sdk_keys_to_app_ids hashed_sdk_keys_to_app_ids hashed_sdk_keys_to_entities hashed_sdk_key_used" +
 			" sdk_flags sdk_configs app_id session_replay_info id_list_contents ",
 		"spec": " name type salt enabled rules defaultvalue idtype explicitparameters entity isactive hassharedparams" +
-			" targetappids forwardallexposures version samplerate higherisbetter targetinggatename groups config ",
+			" targetappids forwardallexposures version usenewlayereval samplerate higherisbetter" +
+			" targetinggatename groups config ",
 		"rule": " name id groupname salt passpercentage conditions returnvalue idtype configdelegate" +
 			" isexperimentgroup samplingrate iscontrolgroup ",
 		"condition": " type operator field targetvalue additionalvalues idtype ",
 	}
 	seen := map[string]bool{}
-	var out []string
 	check := func(level string, o map[string]json.RawMessage) {
 		for k := range o {
 			if strings.Contains(known[level], " "+strings.ToLower(k)+" ") || seen[level+"."+k] {
@@ -195,40 +198,24 @@ func unknownFields(raw []byte) []string {
 			check("spec", spec)
 			each(spec["rules"], func(rule map[string]json.RawMessage) {
 				check("rule", rule)
-				each(rule["conditions"], func(c map[string]json.RawMessage) { check("condition", c) })
+				each(rule["conditions"], func(c map[string]json.RawMessage) {
+					check("condition", c)
+					v, err := flagfile.DecodeValue(c["targetValue"])
+					rounded = rounded || err == nil && !reflect.DeepEqual(v, flagfile.Rounded(v))
+				})
 			})
 		})
 	}
-	return out
+	return out, rounded
 }
 
-// object reads a value the way the SDK does: anything but an object becomes an empty object.
+// object reads a value the way the SDK does: anything but an object becomes an empty object. It keeps every digit.
 func object(raw json.RawMessage) map[string]any {
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil || m == nil {
-		return map[string]any{}
+	v, err := flagfile.DecodeValue(raw)
+	if m, ok := v.(map[string]any); err == nil && ok {
+		return m
 	}
-	return m
-}
-
-// losesPrecision tells if a value has an integer that a float64 cannot hold.
-func losesPrecision(raw json.RawMessage) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	for {
-		t, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		n, ok := t.(json.Number)
-		if !ok || strings.ContainsAny(n.String(), ".eE") {
-			continue
-		}
-		f, err := n.Float64()
-		if err != nil || (math.Abs(f) >= 1<<53 && strconv.FormatFloat(f, 'f', -1, 64) != n.String()) {
-			return true
-		}
-	}
+	return map[string]any{}
 }
 
 // toExtra writes a struct as extra fields, without the empty ones. An empty target app is not the same as none.

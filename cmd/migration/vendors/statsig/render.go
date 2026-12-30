@@ -240,6 +240,7 @@ func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
 	case kindUnitID:
 		n.IDType = c.Attribute
 	case kindUserBucket:
+		n.IDType = c.Attribute
 		if c.Split != nil {
 			n.IDType, n.AdditionalValues["salt"] = c.Split.Attribute, c.Split.Salt
 		}

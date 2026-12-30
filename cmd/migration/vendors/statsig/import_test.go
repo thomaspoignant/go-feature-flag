@@ -2,7 +2,10 @@ package statsig_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,10 +80,6 @@ func TestImportConditions(t *testing.T) {
 			"unknown operator", `{"type":"user_field","field":"a","operator":"sounds_like","targetValue":"a"}`,
 			&flagfile.Condition{Op: "sounds_like", Attribute: "a", Values: []any{"a"}}, `"sounds_like" is not supported`,
 		},
-		{
-			"day", `{"type":"user_field","field":"a","operator":"on","targetValue":5}`,
-			&flagfile.Condition{Op: "on", Attribute: "a", Values: []any{5.0}}, "time zone",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,7 +108,10 @@ func TestImportWarnings(t *testing.T) {
 		{"unknown field", `{"has_updates":true,"param_stores":{}}`, `"param_stores"`},
 		{"unknown field of a rule", config(`"rules":[{"id":"r","new_field":1}]`), `"rule.new_field"`},
 		{"other type", strings.Replace(config(`"rules":[]`), `"dynamic_config"`, `"other"`, 1), "empty value"},
-		{"large integer", config(`"rules":[],"defaultValue":{"id":9007199254740993}`), "2^53"},
+		{
+			"large number in a condition",
+			gate(`{"type":"user_field","field":"n","operator":"any","targetValue":[9007199254740993]}`), "2^53",
+		},
 		{"missing id list", `{"has_updates":true,"id_lists":{"vip":true}}`, "content of this id list is missing"},
 		{"upper case", gate(`{"type":"PASS_GATE","targetValue":"x"}`), "lower case"},
 		{"list as value", config(`"rules":[],"defaultValue":[1]`), "not an object"},
@@ -342,5 +344,55 @@ func FuzzImport(f *testing.F) {
 		if !json.Valid(out) {
 			t.Fatal("not a JSON document")
 		}
+	})
+}
+
+// TestLargeNumbers checks that values keep every digit. Go cannot see the difference, but Python, Java or Ruby can.
+func TestLargeNumbers(t *testing.T) {
+	const large = "9007199254740993" // 2^53 + 1
+	config := `{"name":"c","type":"dynamic_config","enabled":true,"defaultValue":%s,"rules":[` +
+		`{"id":"r","passPercentage":100,"returnValue":%s,"conditions":[{"type":"public"}]}]}`
+	const small, big = `{"n":1}`, `{"list":[{"n":` + large + `}]}`
+	tests := []struct{ name, field string }{
+		{"default value", `"dynamic_configs":[` + fmt.Sprintf(config, big, small) + `]`},
+		{"value of a rule", `"dynamic_configs":[` + fmt.Sprintf(config, small, big) + `]`},
+		{"layer", `"layer_configs":[` + fmt.Sprintf(config, small, big) + `]`},
+		{"autotune group", `"cmab_configs":{"a":{"enabled":true,"defaultValue":{},"groups":[` +
+			`{"name":"A","id":"a","parameterValues":` + big + `}]}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, warnings, err := statsig.Vendor{}.Import([]byte(`{"has_updates":true,` + tt.field + `}`))
+			require.NoError(t, err)
+			for _, w := range warnings {
+				assert.NotContains(t, w.Message, "2^53")
+			}
+			data, err := file.Marshal("yaml")
+			require.NoError(t, err)
+			assert.Contains(t, string(data), large)
+			back, err := flagfile.Parse(data)
+			require.NoError(t, err)
+			sent, err := statsig.Vendor{}.Render(back)
+			require.NoError(t, err)
+			assert.Contains(t, string(sent), large)
+		})
+	}
+	t.Run("example", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "statsig", "production.original.json"))
+		require.NoError(t, err)
+		const old = `{"maxUploads":100}`
+		require.Contains(t, string(raw), old)
+		file, _, err := statsig.Vendor{}.Import(
+			[]byte(strings.Replace(string(raw), old, `{"maxUploads":`+large+`}`, 1)))
+		require.NoError(t, err)
+		sent, err := statsig.Vendor{}.Render(file)
+		require.NoError(t, err)
+		url, _ := service(t, sent)
+		assert.Contains(t, string(get(t, url+"/v1/download_config_specs")), large)
+		assert.Contains(t, string(get(t, url+"/v2/download_config_specs")), large)
+		code, body, _ := do(t, "POST", url+"/v1/initialize?k="+clientKey, nil,
+			[]byte(`{"user":{"userID":"u","custom":{"plan":"pro"}}}`))
+		assert.Equal(t, 200, code)
+		assert.Contains(t, string(body), large)
 	})
 }
