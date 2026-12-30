@@ -59,6 +59,41 @@ func TestDescribeChanges(t *testing.T) {
 			want:   []string{"Event tracking turned off"},
 		},
 		{
+			name: "should describe added parent requirements in evaluation order",
+			update: func(f *flag.InternalFlag) {
+				f.DependsOn = &[]flag.FlagDependency{
+					{Name: "release", Variation: "on"},
+					{Name: "access", Variation: "beta"},
+				}
+			},
+			want: []string{"Parent requirements set to `release` = `on`, `access` = `beta`"},
+		},
+		{
+			name: "should describe a changed parent variation",
+			setup: func(f *flag.InternalFlag) {
+				f.DependsOn = &[]flag.FlagDependency{{Name: "release", Variation: "on"}}
+			},
+			update: func(f *flag.InternalFlag) { (*f.DependsOn)[0].Variation = "off" },
+			want:   []string{"Parent requirements changed from `release` = `on` to `release` = `off`"},
+		},
+		{
+			name: "should describe removed parent requirements",
+			setup: func(f *flag.InternalFlag) {
+				f.DependsOn = &[]flag.FlagDependency{{Name: "release", Variation: "on"}}
+			},
+			update: func(f *flag.InternalFlag) { f.DependsOn = nil },
+			want:   []string{"Parent requirements removed (were `release` = `on`)"},
+		},
+		{
+			name: "should mark parent requirements in a scheduled step as ignored",
+			update: func(f *flag.InternalFlag) {
+				f.Scheduled = &[]flag.ScheduledStep{{InternalFlag: flag.InternalFlag{
+					DependsOn: &[]flag.FlagDependency{{Name: "release", Variation: "on"}},
+				}}}
+			},
+			want: []string{"Scheduled step #1 added: Parent requirements set to `release` = `on` (not applied by scheduled steps)"},
+		},
+		{
 			name: "should describe a percentage change on the default rule",
 			update: func(f *flag.InternalFlag) {
 				f.DefaultRule.Percentages = &map[string]float64{"on": 50, "off": 50}
@@ -686,9 +721,10 @@ func TestDescribeChanges_coversEveryField(t *testing.T) {
 		{
 			name: "flag",
 			typ:  reflect.TypeFor[flag.InternalFlag](),
-			handled: []string{"BucketingKey", "DefaultRule", "Disable", "Experimentation", "Metadata",
+			handled: []string{"BucketingKey", "DefaultRule", "DependsOn", "Disable", "Experimentation", "Metadata",
 				"Rules", "Scheduled", "TrackEvents", "Variations", "Version"},
 		},
+		{name: "flag dependency", typ: reflect.TypeFor[flag.FlagDependency](), handled: []string{"Name", "Variation"}},
 		{
 			name:    "rule",
 			typ:     reflect.TypeFor[flag.Rule](),

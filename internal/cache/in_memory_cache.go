@@ -69,7 +69,7 @@ func (fc *InMemoryCache) Init(flags map[string]dto.DTO) {
 	cache := make(map[string]flag.InternalFlag)
 	for key, flagDto := range flags {
 		flagToAdd := flagDto.Convert()
-		if err := flagToAdd.IsValid(); err == nil {
+		if err := flagToAdd.IsValidWithParents(dto.ParentsDto(flags)); err == nil {
 			cache[key] = flagToAdd
 		} else {
 			fc.Logger.Error("[cache] invalid configuration for flag",

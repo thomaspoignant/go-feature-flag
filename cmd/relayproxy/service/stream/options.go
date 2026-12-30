@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"maps"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/notifier"
@@ -65,6 +66,7 @@ type flagChangeNames struct {
 }
 
 func flagChangePayload(diff notifier.DiffCache, includeFlagDetails bool) any {
+	diff.Updated = updatedWithDependents(diff)
 	if includeFlagDetails {
 		return diff
 	}
@@ -73,6 +75,21 @@ func flagChangePayload(diff notifier.DiffCache, includeFlagDetails bool) any {
 		Added:   mapKeys(diff.Added),
 		Updated: mapKeys(diff.Updated),
 	}
+}
+
+// updatedWithDependents reports the dependents as updated: clients such as the web provider
+// only fetch the flags listed in the message and would keep an outdated value for the others.
+// It returns a copy because the diff is shared with the other notifiers.
+func updatedWithDependents(diff notifier.DiffCache) map[string]notifier.DiffUpdated {
+	if len(diff.Dependents) == 0 {
+		return diff.Updated
+	}
+	updated := make(map[string]notifier.DiffUpdated, len(diff.Updated)+len(diff.Dependents))
+	maps.Copy(updated, diff.Updated)
+	for key, f := range diff.Dependents {
+		updated[key] = notifier.DiffUpdated{Before: f, After: f}
+	}
+	return updated
 }
 
 func mapKeys[T any](values map[string]T) map[string]struct{} {

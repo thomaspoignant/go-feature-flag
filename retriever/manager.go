@@ -283,14 +283,40 @@ func (m *Manager) GetFlag(flagKey string) (flag.Flag, error) {
 	return m.cacheManager.GetFlag(flagKey)
 }
 
-// GetFlagsFromCache returns all the flags present in the cache with their
-// current state when calling this method. If cache hasn't been initialized, an
-// error reporting this is returned.
-func (m *Manager) GetFlagsFromCache(_ context.Context) (map[string]flag.Flag, error) {
+func (m *Manager) GetFlagWithParents(flagKey string) (flag.FlagWithParents, error) {
+	return m.cacheManager.GetFlagWithParents(flagKey)
+}
+
+// GetFlagDefinitions returns all flag definitions currently stored in the cache.
+// If cache hasn't been initialized, an error reporting this is returned.
+func (m *Manager) GetFlagDefinitions() (map[string]flag.Flag, error) {
 	if m == nil || m.cacheManager == nil {
 		return nil, fmt.Errorf("cache is not initialized")
 	}
 	return m.cacheManager.AllFlags()
+}
+
+// GetFlagsFromCache returns all flag definitions currently stored in the cache.
+//
+// Deprecated: Use GetFlagDefinitions instead.
+func (m *Manager) GetFlagsFromCache(_ context.Context) (map[string]flag.Flag, error) {
+	return m.GetFlagDefinitions()
+}
+
+// GetAllFlagsForEvaluation returns all the flags present in the cache with their parents.
+// If cache hasn't been initialized, an error reporting this is returned.
+func (m *Manager) GetAllFlagsForEvaluation() (map[string]flag.FlagWithParents, error) {
+	if m == nil || m.cacheManager == nil {
+		return nil, fmt.Errorf("cache is not initialized")
+	}
+	return m.cacheManager.AllFlagsWithParents()
+}
+
+func (m *Manager) GetListOfFlagsForEvaluation(flagsToEvaluate []string) (map[string]flag.FlagWithParents, error) {
+	if m == nil || m.cacheManager == nil {
+		return nil, fmt.Errorf("cache is not initialized")
+	}
+	return m.cacheManager.ListOfFlagsWithParents(flagsToEvaluate)
 }
 
 func (m *Manager) ForceRefresh(ctx context.Context) bool {

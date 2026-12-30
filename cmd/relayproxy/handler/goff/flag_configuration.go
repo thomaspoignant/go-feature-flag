@@ -83,7 +83,7 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 		return httpErr
 	}
 
-	flags, err := flagset.GetFlagsFromCache()
+	flags, err := flagset.GetFlagDefinitions()
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, FlagConfigurationResponse{
 			ErrorCode:    FlagConfigErrorRetrievingFlags,

@@ -58,7 +58,7 @@ func (m *ManifestCtrl) GetManifest(c *echo.Context) error {
 		return httpErr
 	}
 
-	flags, err := flagset.GetFlagsFromCacheWithContext(c.Request().Context())
+	flags, err := flagset.GetFlagDefinitions()
 	if err != nil {
 		m.logger.Error("error while getting flags from cache", zap.Error(err))
 		return echo.NewHTTPError(http.StatusInternalServerError, "error while getting flags from cache")

@@ -24,7 +24,10 @@ type Manager interface {
 	UpdateCache(newFlags map[string]dto.DTO, log *fflog.FFLogger, notifyChanges bool) error
 	Close()
 	GetFlag(key string) (flag.Flag, error)
+	GetFlagWithParents(key string) (flag.FlagWithParents, error)
 	AllFlags() (map[string]flag.Flag, error)
+	AllFlagsWithParents() (map[string]flag.FlagWithParents, error)
+	ListOfFlagsWithParents(flagsToEvaluate []string) (map[string]flag.FlagWithParents, error)
 	GetLatestUpdateDate() time.Time
 }
 
@@ -117,6 +120,8 @@ func (c *cacheManagerImpl) Close() {
 	}
 }
 
+// GetFlag returns the flag from the cache.
+// It is used to get the flag from the cache without its dependencies.
 func (c *cacheManagerImpl) GetFlag(key string) (flag.Flag, error) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
@@ -126,6 +131,52 @@ func (c *cacheManagerImpl) GetFlag(key string) (flag.Flag, error) {
 	return c.inMemoryCache.getFlag(key)
 }
 
+// GetFlagWithParents returns the flag and its dependencies.
+// It is used to evaluate the flag with its dependencies.
+// It is useful to have a fallback in case of a problem with the retrievers, such as a network issue.
+func (c *cacheManagerImpl) GetFlagWithParents(key string) (flag.FlagWithParents, error) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if c.inMemoryCache == nil {
+		return flag.FlagWithParents{}, errors.New("impossible to read the flag before the initialisation")
+	}
+
+	currentFlag, err := c.inMemoryCache.getFlag(key)
+	if err != nil {
+		return flag.FlagWithParents{Flag: currentFlag}, err
+	}
+
+	return flag.FlagWithParents{
+		Flag: currentFlag,
+		Parents: parentFlags(
+			currentFlag,
+			func(name string) (flag.Flag, bool) {
+				parent, err := c.inMemoryCache.getFlag(name)
+				return parent, err == nil
+			}),
+	}, nil
+}
+
+// parentFlags returns the direct parents of currentFlag.
+// lookup resolves a parent by name. Missing parents are omitted so evaluation
+// can report the parent as not found.
+func parentFlags(currentFlag flag.Flag, lookup func(string) (flag.Flag, bool)) flag.Parents[flag.Flag] {
+	dependencies := currentFlag.GetDependsOn()
+	if len(dependencies) == 0 {
+		return nil
+	}
+
+	parents := make(flag.Parents[flag.Flag], len(dependencies))
+	for _, dependency := range dependencies {
+		parent, ok := lookup(dependency.Name)
+		if !ok {
+			continue
+		}
+		parents[dependency.Name] = parent
+	}
+	return parents
+}
+
 func (c *cacheManagerImpl) AllFlags() (map[string]flag.Flag, error) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
@@ -133,6 +184,55 @@ func (c *cacheManagerImpl) AllFlags() (map[string]flag.Flag, error) {
 		return nil, errors.New("impossible to read the flag before the initialisation")
 	}
 	return c.inMemoryCache.All(), nil
+}
+
+func (c *cacheManagerImpl) AllFlagsWithParents() (map[string]flag.FlagWithParents, error) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if c.inMemoryCache == nil {
+		return nil, errors.New("impossible to read the flag before the initialisation")
+	}
+
+	allFlags := c.inMemoryCache.All()
+	allFlagsWithParents := make(map[string]flag.FlagWithParents, len(allFlags))
+	for key, currentFlag := range allFlags {
+		allFlagsWithParents[key] = flag.FlagWithParents{
+			Flag: currentFlag,
+			Parents: parentFlags(
+				currentFlag,
+				func(name string) (flag.Flag, bool) {
+					// We do not use the cache.getFlag here because we want to avoid the mutex lock.
+					// We know that the flags are already in the cache, so we can avoid the mutex lock.
+					parent, ok := allFlags[name]
+					return parent, ok
+				}),
+		}
+	}
+	return allFlagsWithParents, nil
+}
+
+func (c *cacheManagerImpl) ListOfFlagsWithParents(flagsToEvaluate []string) (map[string]flag.FlagWithParents, error) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	if c.inMemoryCache == nil {
+		return nil, errors.New("impossible to read the flag before the initialisation")
+	}
+	out := make(map[string]flag.FlagWithParents, len(flagsToEvaluate))
+	lookup := func(name string) (flag.Flag, bool) {
+		f, err := c.inMemoryCache.getFlag(name)
+		return f, err == nil
+	}
+	for _, name := range flagsToEvaluate {
+		if _, exists := out[name]; exists {
+			continue
+		}
+		currentFlag, ok := lookup(name)
+		if !ok {
+			continue
+		}
+		out[name] = flag.FlagWithParents{Flag: currentFlag, Parents: parentFlags(currentFlag, lookup)}
+	}
+	return out, nil
 }
 
 func (c *cacheManagerImpl) GetLatestUpdateDate() time.Time {
