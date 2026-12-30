@@ -321,6 +321,45 @@ func TestAllFlagsFromCache(t *testing.T) {
 	}
 }
 
+func TestDefaultClientFlagLookups(t *testing.T) {
+	require.NoError(t, ffclient.Init(ffclient.Config{
+		Retriever: &fileretriever.Retriever{Path: "testdata/flag-config-parent-flag.yaml"},
+	}))
+	t.Cleanup(ffclient.Close)
+
+	definitions, err := ffclient.GetFlagDefinitions()
+	require.NoError(t, err)
+	require.Contains(t, definitions, "parent")
+	require.Contains(t, definitions, "child")
+
+	legacy, err := ffclient.GetFlagsFromCache()
+	require.NoError(t, err)
+	assert.Equal(t, definitions, legacy)
+
+	legacyWithContext, err := ffclient.GetFlagsFromCacheWithContext(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, definitions, legacyWithContext)
+
+	all, err := ffclient.GetAllFlagsForEvaluation()
+	require.NoError(t, err)
+	assert.Equal(t, definitions["child"], all["child"].Flag)
+	assert.Equal(t, definitions["parent"], all["child"].Parents["parent"])
+}
+
+func TestOfflineClientFlagLookups(t *testing.T) {
+	client, err := ffclient.New(ffclient.Config{Offline: true})
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	all, err := client.GetAllFlagsForEvaluation()
+	assert.Error(t, err)
+	assert.Nil(t, all)
+
+	filtered, err := client.GetListOfFlagsForEvaluation([]string{"child"})
+	assert.Error(t, err)
+	assert.Nil(t, filtered)
+}
+
 func TestFlagDefinitionsAndEvaluationAPIs(t *testing.T) {
 	goff, err := ffclient.New(ffclient.Config{
 		Retriever: &fileretriever.Retriever{
