@@ -3,6 +3,8 @@ package retriever_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -408,4 +410,48 @@ func TestManagerDisableNotifier(t *testing.T) {
 			}
 		})
 	}
+}
+
+// erroringRetriever always fails to retrieve, so the manager falls back to the
+// persistent flag configuration file during Init.
+type erroringRetriever struct{}
+
+func (r *erroringRetriever) Retrieve(_ context.Context) ([]byte, error) {
+	return nil, fmt.Errorf("retriever is unavailable")
+}
+
+// TestManagerInit_PersistentFileReadAsYAML checks that when the retrievers are
+// down at start, the manager loads the persistent flag configuration file. That
+// file is always written in YAML, so it must be read back as YAML even when
+// FileFormat is set to another format (here json).
+func TestManagerInit_PersistentFileReadAsYAML(t *testing.T) {
+	ctx := context.Background()
+	logger := fflog.FFLogger{}
+	cacheManager := cache.New(notification.NewService([]notifier.Notifier{}), "", &logger)
+
+	persistFile := filepath.Join(t.TempDir(), "persisted-flags.yaml")
+	yamlFlags := []byte(`test-flag:
+  variations:
+    A: true
+    B: false
+  defaultRule:
+    variation: A
+`)
+	require.NoError(t, os.WriteFile(persistFile, yamlFlags, 0o600))
+
+	config := retriever.ManagerConfig{
+		// FileFormat is json, but the persistent file is YAML: the manager must
+		// still read it back as YAML.
+		FileFormat:                      "json",
+		PersistentFlagConfigurationFile: persistFile,
+		PollingInterval:                 0,
+	}
+	manager := retriever.NewManager(config, []retriever.Retriever{&erroringRetriever{}}, cacheManager, &logger)
+
+	require.NoError(t, manager.Init(ctx))
+	defer func() { _ = manager.Shutdown(ctx) }()
+
+	flags, err := manager.GetFlagsFromCache(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, flags, "test-flag")
 }
