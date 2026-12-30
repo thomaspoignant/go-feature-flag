@@ -50,6 +50,10 @@ type DTO struct {
 
 	// Metadata is a field containing information about your flag such as an issue tracker link, a description, etc ...
 	Metadata *map[string]any `json:"metadata,omitempty" yaml:"metadata,omitempty" toml:"metadata,omitempty" jsonschema:"title=metadata,description=A field containing information about your flag such as an issue tracker link a description etc..."` // nolint: lll
+
+	// DependsOn gates the flag on the state of other flags (its parents): the flag is disabled unless all of
+	// them are in the expected state.
+	DependsOn *[]flag.FlagDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" toml:"dependsOn,omitempty" jsonschema:"title=dependsOn,description=Binds the flag to the state of other flags (its parents). The flag is disabled unless all the parents are in the expected state."` // nolint: lll
 }
 
 // Convert is converting the DTO into a flag.InternalFlag.
@@ -58,4 +62,17 @@ func (d *DTO) Convert() flag.InternalFlag {
 		return flag.InternalFlag{}
 	}
 	return ConvertDtoToInternalFlag(*d)
+}
+
+// ParentsDto provides a flag.ParentLookup over the complete incoming configuration.
+type ParentsDto map[string]DTO
+
+// Lookup converts only the requested parent and returns nil if it is missing.
+func (p ParentsDto) Lookup(name string) flag.Flag {
+	parent, ok := p[name]
+	if !ok {
+		return nil
+	}
+	converted := parent.Convert()
+	return &converted
 }

@@ -15,20 +15,13 @@ import (
 type mockWebsocketService struct {
 	internalDiff notifier.DiffCache
 	flagsetName  string
-	nbConnection int
 }
 
-func (m *mockWebsocketService) Register(_ stream.WebsocketConnector, _ string) {
-	m.nbConnection++
-}
+func (m *mockWebsocketService) Register(_ stream.WebsocketConnector, _ string) {}
 
-func (m *mockWebsocketService) Deregister(_ stream.WebsocketConnector) {
-	m.nbConnection--
-}
+func (m *mockWebsocketService) Deregister(_ stream.WebsocketConnector) {}
 
-func (m *mockWebsocketService) Close() {
-	m.nbConnection = 0
-}
+func (m *mockWebsocketService) Close() {}
 
 func (m *mockWebsocketService) WaitForCleanup(_ time.Duration) error {
 	// Mock implementation - just return nil immediately

@@ -1,0 +1,10 @@
+{
+  "trackEvents": true,
+  "variationType": "enabled",
+  "failed": false,
+  "version": "",
+  "reason": "STATIC",
+  "errorCode": "",
+  "value": true,
+  "cacheable": false
+}

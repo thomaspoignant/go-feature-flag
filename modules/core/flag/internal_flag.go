@@ -18,6 +18,8 @@ const (
 	PercentageMultiplier = float64(1000)
 )
 
+var _ Flag = &InternalFlag{}
+
 // InternalFlag is the internal representation of a flag when using go-feature-flag.
 // All the flags in your configuration files can have different format but will be
 // converted into an InternalFlag to be used in the library.
@@ -60,51 +62,52 @@ type InternalFlag struct {
 
 	// Metadata is a field containing information about your flag such as an issue tracker link, a description, etc ...
 	Metadata *map[string]any `json:"metadata,omitempty" yaml:"metadata,omitempty" toml:"metadata,omitempty"`
+
+	// DependsOn gates the flag on the state of other flags (its parents): the flag is disabled unless all of
+	// them are in the expected state.
+	DependsOn *[]FlagDependency `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" toml:"dependsOn,omitempty" jsonschema:"-"` // nolint: lll
 }
 
-// Value is returning the Value associate to the flag
-func (f *InternalFlag) Value(
+// ValueWithParents checks direct parents in declaration order using the flag's evaluation time.
+// The first missing, disabled, errored or mismatched parent stops evaluation before the flag's
+// own rules run. The result uses the SDK default, [ReasonDisabled] and [VariationSDKDefault],
+// with no error code. The metadata identifies the parent in unmetDependsOnFlagName and
+// the cause in unmetDependsOnReason.
+//
+// A flag with dependencies is never cacheable, even when all parents match.
+func (f *InternalFlag) ValueWithParents(
 	flagName string,
 	evaluationCtx ffcontext.Context,
 	flagContext Context,
+	parentFlags ParentLookup,
 ) (any, ResolutionDetails) {
-	// if the evaluation context is nil, we create a new one with an empty key
-	// this is to avoid any nil pointer exception.
-	if evaluationCtx == nil {
-		evaluationCtx = ffcontext.NewEvaluationContext("")
+	evaluationCtx, evaluationDate := prepareEvaluation(evaluationCtx, flagContext.EvaluationContextEnrichment)
+
+	// Direct callers such as WASM can evaluate a flag without validating it first.
+	if err := f.validateScheduledDependencies(); err != nil {
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorFlagConfiguration, err.Error(), f.GetMetadata())
 	}
 
-	if len(flagContext.EvaluationContextEnrichment) > 0 {
-		// The enrichment is merged into a copy: the caller owns evaluationCtx and may share it
-		// across goroutines, so the evaluation must never write into it.
-		enrichedCtx := ffcontext.NewEvaluationContext(evaluationCtx.GetKey())
-		maps.Copy(enrichedCtx.GetCustom(), evaluationCtx.GetCustom())
-		maps.Copy(enrichedCtx.GetCustom(), flagContext.EvaluationContextEnrichment)
-		evaluationCtx = enrichedCtx
+	// A scheduled change can occur between lookups. Evaluate the child and all
+	// of its parents at the same instant, including any progressive rollouts.
+	if len(f.dependencies()) > 0 {
+		result := f.checkParentDependency(evaluationCtx, flagContext, parentFlags, evaluationDate)
+		if !result.met {
+			return result.value, result.details
+		}
 	}
 
-	evaluationDate := DateFromContextOrDefault(evaluationCtx, time.Now())
 	flag, err := f.applyScheduledRolloutSteps(evaluationDate)
 	if err != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:               VariationSDKDefault,
-			Reason:                ReasonError,
-			ErrorCode:             ErrorCodeGeneral,
-			ErrorMessage:          err.Error(),
-			EvaluationContextUsed: evaluationCtx,
-		}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorCodeGeneral, err.Error(), nil)
 	}
 
 	key, keyError := flag.GetBucketingKeyValue(evaluationCtx)
 	if keyError != nil {
-		return flagContext.DefaultSdkValue, ResolutionDetails{
-			Variant:               VariationSDKDefault,
-			Reason:                ReasonError,
-			ErrorCode:             ErrorCodeTargetingKeyMissing,
-			ErrorMessage:          keyError.Error(),
-			Metadata:              f.GetMetadata(),
-			EvaluationContextUsed: evaluationCtx,
-		}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorCodeTargetingKeyMissing, keyError.Error(), f.GetMetadata())
 	}
 
 	if flag.IsDisable() || flag.isExperimentationOver(evaluationDate) {
@@ -117,20 +120,20 @@ func (f *InternalFlag) Value(
 		}
 	}
 
-	variationSelection, err := flag.selectVariation(flagName, key, evaluationCtx)
+	queryCtx := &queryContext{ctx: evaluationCtx, evaluationDate: evaluationDate}
+	variationSelection, err := flag.selectVariation(flagName, key, queryCtx)
 	if err != nil {
-		return flagContext.DefaultSdkValue,
-			ResolutionDetails{
-				Variant:               VariationSDKDefault,
-				Reason:                ReasonError,
-				ErrorCode:             ErrorFlagConfiguration,
-				ErrorMessage:          err.Error(),
-				Metadata:              flag.GetMetadata(),
-				EvaluationContextUsed: evaluationCtx,
-			}
+		return constructEvaluationError(flagContext.DefaultSdkValue,
+			evaluationCtx, ErrorFlagConfiguration, err.Error(), flag.GetMetadata())
 	}
 
-	value := flag.GetVariationValue(variationSelection.name)
+	// A flag can have a variation with value nil.
+	// If the variation is not found, we return an error.
+	value, exists := flag.lookupVariationValue(variationSelection.name)
+	if !exists {
+		return constructEvaluationError(flagContext.DefaultSdkValue, evaluationCtx, ErrorFlagConfiguration,
+			fmt.Sprintf("invalid variation: %s does not exist", variationSelection.name), flag.GetMetadata())
+	}
 	if f.Scheduled != nil {
 		// The rollout reads the original typed values. Isolate only the value we return.
 		value = cloneScheduledValue(value)
@@ -141,9 +144,18 @@ func (f *InternalFlag) Value(
 		RuleIndex:             variationSelection.ruleIndex,
 		RuleName:              variationSelection.ruleName,
 		Cacheable:             variationSelection.cacheable,
-		Metadata:              constructMetadata(flag.GetMetadata(), variationSelection.ruleName),
+		Metadata:              constructMetadataRule(flag.GetMetadata(), variationSelection.ruleName),
 		EvaluationContextUsed: evaluationCtx,
 	}
+}
+
+// Value is returning the Value associate to the flag
+func (f *InternalFlag) Value(
+	flagName string,
+	evaluationCtx ffcontext.Context,
+	flagContext Context,
+) (any, ResolutionDetails) {
+	return f.ValueWithParents(flagName, evaluationCtx, flagContext, nil)
 }
 
 // selectEvaluationReason is choosing which reason has been chosen for the evaluation.
@@ -171,16 +183,15 @@ func selectEvaluationReason(
 
 func (f *InternalFlag) isCacheable() bool {
 	isDynamic := (f.Scheduled != nil && len(*f.Scheduled) > 0) || f.Experimentation != nil
-	return !isDynamic
+	// A parent's targeting or configuration can change the result of an otherwise static child.
+	return !isDynamic && len(f.dependencies()) == 0
 }
 
 // selectVariation is doing the magic to select the variation that should be used for this specific user
 // to always affect the user to the same segment we are using a hash of the flag name + key
 func (f *InternalFlag) selectVariation(
-	flagName, key string, ctx ffcontext.Context) (variationSelection, error) {
+	flagName, key string, queryCtx *queryContext) (variationSelection, error) {
 	hasRule := len(f.GetRules()) != 0
-	// Shared by all the rules below: the context is converted to a map at most once.
-	queryCtx := &queryContext{ctx: ctx}
 	// Check all targeting in order, the first to match will be the one used.
 	if hasRule {
 		for ruleIndex, target := range f.GetRules() {
@@ -315,7 +326,7 @@ func (f *InternalFlag) isExperimentationOver(evaluationDate time.Time) bool {
 			(f.Experimentation.End != nil && evaluationDate.After(*f.Experimentation.End)))
 }
 
-// IsValid is checking if the current flag is valid.
+// IsValid checks a single flag definition. Use IsValidWithParents when validating a flag configuration.
 func (f *InternalFlag) IsValid() error {
 	if len(f.GetVariations()) == 0 {
 		return fmt.Errorf("no variation available")
@@ -371,7 +382,7 @@ func (f *InternalFlag) IsValid() error {
 		}
 	}
 
-	return nil
+	return f.validateDependencies()
 }
 
 // GetVariations is the getter of the field Variations
@@ -427,12 +438,19 @@ func (f *InternalFlag) GetVersion() string {
 	return *f.Version
 }
 
-// GetVariationValue return the value of variation from his name
+// GetVariationValue returns the value of the named variation or nil if it is missing.
 func (f *InternalFlag) GetVariationValue(name string) any {
-	if v, exists := f.GetVariations()[name]; exists && v != nil {
-		return *v
+	value, _ := f.lookupVariationValue(name)
+	return value
+}
+
+// lookupVariationValue distinguishes an explicitly nil value from an absent variation.
+func (f *InternalFlag) lookupVariationValue(name string) (any, bool) {
+	value, exists := f.GetVariations()[name]
+	if value == nil {
+		return nil, exists
 	}
-	return nil
+	return *value, true
 }
 
 // GetBucketingKey return the name of the custom bucketing key if we are using one.
@@ -532,9 +550,50 @@ func (f *InternalFlag) GetMetadata() map[string]any {
 	return maps.Clone(*f.Metadata)
 }
 
-func DateFromContextOrDefault(ctx ffcontext.Context, defaultDate time.Time) time.Time {
-	if ctx == nil || ctx.ExtractGOFFProtectedFields().CurrentDateTime == nil {
-		return defaultDate
+// prepareEvaluation applies enrichment and resolves the clock once, before the first parent lookup.
+func prepareEvaluation(ctx ffcontext.Context, enrichment map[string]any) (ffcontext.Context, time.Time) {
+	if parent, ok := ctx.(*parentEvaluationContext); ok {
+		// The child already applied enrichment and selected the evaluation time.
+		return parent.Context, parent.date
 	}
-	return *ctx.ExtractGOFFProtectedFields().CurrentDateTime
+	if ctx == nil {
+		ctx = ffcontext.NewEvaluationContext("")
+	}
+	if len(enrichment) > 0 {
+		// The caller may share the context across goroutines. Enrich a copy.
+		enriched := ffcontext.NewEvaluationContext(ctx.GetKey())
+		maps.Copy(enriched.GetCustom(), ctx.GetCustom())
+		maps.Copy(enriched.GetCustom(), enrichment)
+		ctx = enriched
+	}
+	return ctx, DateFromContextOrDefault(ctx, time.Now())
+}
+
+func DateFromContextOrDefault(ctx ffcontext.Context, defaultDate time.Time) time.Time {
+	if ctx != nil {
+		if date := ctx.ExtractGOFFProtectedFields().CurrentDateTime; date != nil {
+			return *date
+		}
+	}
+	return defaultDate
+}
+
+// constructEvaluationError is returning the default value and a ResolutionDetails object with the error details.
+// The flag is not evaluated and the metadata is enriched to explain why the error occurred.
+// The flag is not cacheable because the error occurred.
+func constructEvaluationError(
+	defaultSdkValue any,
+	evaluationCtx ffcontext.Context,
+	errorCode ErrorCode,
+	errorMessage string,
+	metadata map[string]any) (any, ResolutionDetails) {
+	return defaultSdkValue, ResolutionDetails{
+		Variant:               VariationSDKDefault,
+		Reason:                ReasonError,
+		ErrorCode:             errorCode,
+		ErrorMessage:          errorMessage,
+		Metadata:              metadata,
+		EvaluationContextUsed: evaluationCtx,
+		Cacheable:             false,
+	}
 }

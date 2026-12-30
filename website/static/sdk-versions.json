@@ -23,7 +23,7 @@
     },
     "go": {
         "provider": "v1.3.0",
-        "sdk": "v1.20.1"
+        "sdk": "v1.21.0"
     },
     "swift": {
         "provider": "openfeature-swift-provider-v0.7.0"
