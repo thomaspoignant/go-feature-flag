@@ -48,7 +48,11 @@ func TestSameAnswers(t *testing.T) {
 				partial++
 			}
 			for _, what := range f.NeverServed {
-				unreached[strings.Fields(what)[0]]++
+				kind := strings.Fields(what)[0]
+				if strings.Contains(what, "→") {
+					kind = "outcome of a split"
+				}
+				unreached[kind]++
 			}
 		}
 		answers += report.Answers

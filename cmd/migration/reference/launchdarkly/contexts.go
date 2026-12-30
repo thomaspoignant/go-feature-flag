@@ -215,7 +215,7 @@ func (a *aims) aim(r *rand.Rand, d draft, rule ruleShape, depth int) {
 			continue
 		}
 		if c.Attribute == "kind" {
-			if s, ok := v.(string); ok && slices.Contains(a.kinds, s) {
+			if s, ok := v.(string); ok && !c.Negate && slices.Contains(a.kinds, s) {
 				d.attrs(s)
 			}
 			continue
@@ -228,6 +228,15 @@ func (a *aims) aim(r *rand.Rand, d draft, rule ruleShape, depth int) {
 			value = []any{other(r, value), value}
 		}
 		set(d.attrs(c.ContextKind), c, value)
+	}
+	if ro := rule.Rollout; ro != nil && r.IntN(4) > 0 {
+		// Spread the users in the buckets, unless a condition already needs this attribute.
+		by := clause{ContextKind: ro.ContextKind, Attribute: ro.BucketBy}
+		attrs := d.attrs(ro.ContextKind)
+		used := slices.ContainsFunc(rule.Clauses, func(c clause) bool { return c.Attribute == by.Attribute })
+		if by.Attribute != "" && by.Attribute != "key" && !used {
+			set(attrs, by, "b"+strconv.Itoa(r.IntN(1e6)))
+		}
 	}
 }
 
@@ -245,12 +254,14 @@ func (a *aims) aimSegment(r *rand.Rand, d draft, key string, depth int) {
 }
 
 func set(attrs map[string]any, c clause, v any) {
-	path := []string{c.Attribute}
+	path := []string{c.Attribute} // a plain name without a kind, a path otherwise
 	if c.ContextKind != "" && strings.HasPrefix(c.Attribute, "/") {
 		path = strings.Split(c.Attribute[1:], "/")
+		for i, p := range path {
+			path[i] = strings.ReplaceAll(strings.ReplaceAll(p, "~1", "/"), "~0", "~")
+		}
 	}
 	for i, p := range path {
-		p = strings.ReplaceAll(strings.ReplaceAll(p, "~1", "/"), "~0", "~")
 		if i == len(path)-1 {
 			switch _, isString := v.(string); {
 			case p == "" || p == "kind" || p == "_meta":
