@@ -4,6 +4,7 @@ package launchdarkly
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,7 +84,7 @@ func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 		return prove.Outcome{Reason: "ERROR FLAG_NOT_FOUND"}
 	}
 	var ctx ldcontext.Context
-	data, err := json.Marshal(user)
+	data, err := json.Marshal(withExponents(user))
 	if err == nil {
 		err = json.Unmarshal(data, &ctx)
 	}
@@ -96,6 +97,30 @@ func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 		out.Variation = strconv.Itoa(i)
 	}
 	return out
+}
+
+// withExponents keeps the big numbers of a user right: an application gives numbers to its SDK, but here they go
+// through a JSON text and the SDK misreads the integers that do not fit in 64 bits when all their digits are written.
+func withExponents(v any) any {
+	switch t := v.(type) {
+	case float64:
+		if math.Abs(t) >= 1<<63 {
+			return json.RawMessage(strconv.FormatFloat(t, 'e', -1, 64))
+		}
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = withExponents(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = withExponents(e)
+		}
+		return out
+	}
+	return v
 }
 
 func reason(r ldreason.EvaluationReason) string {

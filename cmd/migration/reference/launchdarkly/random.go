@@ -58,6 +58,9 @@ func (g *generator) variations() []any {
 	case 3:
 		return []any{1, 2.5, -3, 1e21}
 	}
+	if g.rarely(3) {
+		return []any{json.RawMessage("3e19"), obj{"big": json.RawMessage("-1.5e20")}, true}
+	}
 	return []any{obj{"a": 1, "b": []any{true, nil}}, "text", nil, 12, []any{}}
 }
 
@@ -71,7 +74,8 @@ func (g *generator) index(n int) int {
 func (g *generator) flag(i int, key string) obj {
 	v := g.variations()
 	f := obj{
-		"key": key, "version": 1 + g.r.IntN(50), "on": !g.chance(25), "variations": v, "salt": fmt.Sprintf("s%x", g.r.Uint32()),
+		"key": key, "version": 1 + g.r.IntN(50), "on": !g.chance(25), "variations": v,
+		"salt":        fmt.Sprintf("s%x", g.r.Uint32()),
 		"fallthrough": g.serve(len(v)), "trackEvents": g.chance(3), "trackEventsFallthrough": g.chance(4),
 		"clientSideAvailability": obj{"usingMobileKey": g.chance(2), "usingEnvironmentId": g.chance(2)},
 	}
@@ -116,6 +120,7 @@ func (g *generator) flag(i int, key string) obj {
 				obj{"contextKind": "org", "values": g.keys("org"), "variation": g.index(len(v))},
 				obj{"contextKind": "user", "values": []any{}, "variation": g.index(len(v))},
 				obj{"contextKind": "user", "values": g.keys("user"), "variation": g.index(len(v))},
+				obj{"contextKind": "device", "values": g.keys("device"), "variation": g.index(len(v))},
 				obj{"contextKind": "user", "values": []any{}, "variation": g.index(len(v))},
 			}
 		}
@@ -127,6 +132,15 @@ func (g *generator) flag(i int, key string) obj {
 		rules = append(rules, rule)
 	}
 	f["rules"] = rules
+	if g.rarely(12) {
+		f["On"], f["Rules"], f["offvariation"] = false, []any{}, 0 // only the exact names count
+	}
+	if g.rarely(12) {
+		f["key"] = pick(g, g.flags...) // the key used to place users
+	}
+	if g.rarely(20) {
+		delete(f, "key")
+	}
 	return f
 }
 
@@ -300,7 +314,7 @@ func (g *generator) oddClause(segment int) obj { //nolint:funlen // a list of ca
 	case 4:
 		c["op"] = pick(g, "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual")
 		attribute("age", "score", "/stats/score")
-		some(18, 18.5, 0, -3, 1e10, "18", nil)
+		some(18, 18.5, 0, -3, 1e10, "18", nil, json.RawMessage("3e19"))
 	case 5:
 		c["op"] = pick(g, "before", "after")
 		attribute("signup", "last", "/stats/last")
@@ -370,5 +384,8 @@ func (g *generator) segment(i int, key string) obj {
 		rules = append(rules, rule)
 	}
 	s["rules"] = rules
+	if g.rarely(4) {
+		s["key"] = pick(g, g.segments...)
+	}
 	return s
 }

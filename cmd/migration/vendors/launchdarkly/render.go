@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,58 +14,68 @@ import (
 )
 
 // Render implements vendors.Vendor.
-func (Vendor) Render(file *flagfile.File) ([]byte, error) {
-	d, err := render(file)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(d)
-}
+func (Vendor) Render(file *flagfile.File) ([]byte, error) { return document(file, nil, 0) }
 
-// RenderNext implements vendors.NextRenderer: an edited flag or segment gets a higher version than the one served.
+// RenderNext implements vendors.NextRenderer. SDKs ignore a change whose version is not higher than the one they have,
+// even when the service restarted in between: the versions of the edited flags follow the time of the file.
 func (Vendor) RenderNext(file *flagfile.File, previous []byte) ([]byte, error) {
+	var minimum float64
+	if !file.ModifiedAt.IsZero() {
+		minimum = float64(file.ModifiedAt.Unix())
+	}
+	return document(file, readItems(previous), minimum)
+}
+
+// document renders a file. served is what the SDKs have until now, and minimum the lowest version of what changed.
+func document(file *flagfile.File, served items, minimum float64) ([]byte, error) {
 	d, err := render(file)
 	if err != nil {
 		return nil, err
 	}
-	if previous != nil {
-		old, err := parseNative(previous)
-		if err != nil {
-			return nil, err
-		}
-		for key, f := range d.Flags {
-			if o := old.Flags[key]; o != nil {
-				f.Version = nextVersion(f.Version, o.Version, func(v float64) any {
-					c := *f
-					c.Version = v
-					return c
-				}, *o)
-			}
-		}
-		for key, s := range d.Segments {
-			if o := old.Segments[key]; o != nil {
-				s.Version = nextVersion(s.Version, o.Version, func(v float64) any {
-					c := *s
-					c.Version = v
-					return c
-				}, *o)
-			}
-		}
+	var out bytes.Buffer
+	out.WriteString(`{"flags":`)
+	err = writeItems(&out, d.Flags, served[kindFlags], minimum, func(f *nativeFlag) *float64 { return &f.Version })
+	if err != nil {
+		return nil, err
 	}
-	return json.Marshal(d)
+	out.WriteString(`,"segments":`)
+	version := func(s *nativeSegment) *float64 { return &s.Version }
+	err = writeItems(&out, d.Segments, served[kindSegments], minimum, version)
+	out.WriteByte('}')
+	return bytes.Clone(out.Bytes()), err
 }
 
-// nextVersion keeps the served version when nothing else changed, else makes sure that the version grows.
-func nextVersion(wanted, served float64, with func(version float64) any, old any) float64 {
-	if wanted > served {
-		return wanted
+func writeItems[T any](
+	out *bytes.Buffer, list map[string]*T, served map[string][]byte, minimum float64, version func(*T) *float64,
+) error {
+	separator := byte('{')
+	for _, key := range slices.Sorted(maps.Keys(list)) {
+		item, v := list[key], version(list[key])
+		old := served[key]
+		*v = max(*v, minimum)
+		wanted := *v
+		if old != nil {
+			*v = float64(itemVersion(old))
+		}
+		data, err := json.Marshal(item)
+		if err == nil && old != nil && !bytes.Equal(data, old) {
+			*v = max(wanted, *v+1)
+			data, err = json.Marshal(item)
+		}
+		if err != nil {
+			return fmt.Errorf("%q: %w", key, err)
+		}
+		out.WriteByte(separator)
+		out.Write(quote(key))
+		out.WriteByte(':')
+		out.Write(data)
+		separator = ','
 	}
-	a, errA := json.Marshal(with(served))
-	b, errB := json.Marshal(old)
-	if errA == nil && errB == nil && bytes.Equal(a, b) {
-		return served
+	if len(list) == 0 {
+		out.WriteByte('{')
 	}
-	return served + 1
+	out.WriteByte('}')
+	return nil
 }
 
 func render(file *flagfile.File) (*nativeData, error) {
@@ -115,7 +127,7 @@ func index(f *flagfile.Flag, name string) (float64, error) {
 
 func renderFlag(file *flagfile.File, key string, f *flagfile.Flag) (*nativeFlag, error) {
 	n := &nativeFlag{
-		Key: key, On: !f.Disable, Salt: text(f.Extra, "salt"), Version: number(f.Extra, "version", 1),
+		Key: definedKey(key, f.Extra), On: !f.Disable, Salt: text(f.Extra, "salt"), Version: number(f.Extra, "version", 1),
 		ClientSide: flagged(f.Extra, "clientSide"), TrackEvents: flagged(f.Extra, "trackEvents"),
 		TrackEventsFallthrough: flagged(f.Extra, "trackEventsFallthrough"),
 		ExcludeFromSummaries:   flagged(f.Extra, "excludeFromSummaries"),
@@ -136,7 +148,7 @@ func renderFlag(file *flagfile.File, key string, f *flagfile.Flag) (*nativeFlag,
 		if !ok {
 			return nil, fmt.Errorf("variationOrder contains %q, which is not a variation", name)
 		}
-		n.Variations = append(n.Variations, v)
+		n.Variations = append(n.Variations, sameForm(v, f.Extra))
 	}
 	if len(n.Variations) != len(f.Variations) {
 		return nil, fmt.Errorf("variationOrder must contain the %d variations", len(f.Variations))
@@ -193,7 +205,7 @@ func renderRules(n *nativeFlag, f *flagfile.Flag) error {
 			targets = append(targets, nativeTarget{ContextKind: r.If.Kind, Values: values, Variation: *serve.Variation})
 			continue
 		}
-		c, err := renderClauses(r.If)
+		c, err := renderClauses(r.If, f.Extra)
 		if err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
@@ -205,26 +217,44 @@ func renderRules(n *nativeFlag, f *flagfile.Flag) error {
 	return nil
 }
 
-// renderTargets fills "targets" for the SDKs that only know users, and "contextTargets" when other kinds are used.
+// renderTargets fills "targets" for the SDKs that only know users, and "contextTargets" when other kinds are used. A
+// "user" entry of contextTargets has no values: it refers to the first entry of targets having the same variation.
 func renderTargets(n *nativeFlag, targets []nativeTarget) {
-	onlyUsers := !slices.ContainsFunc(targets, func(t nativeTarget) bool { return !isUser(t.ContextKind) })
-	seen := map[int]bool{}
+	if !slices.ContainsFunc(targets, func(t nativeTarget) bool { return !isUser(t.ContextKind) }) {
+		n.Targets = append(n.Targets, targets...)
+		return
+	}
+	first := map[int]int{}      // variation -> position in n.Targets
+	taken := map[string]bool{}  // users that already have a variation
+	otherKind := map[int]bool{} // variations whose list is followed by one of another kind
 	for _, t := range targets {
 		if !isUser(t.ContextKind) {
 			n.ContextTargets = append(n.ContextTargets, t)
+			for v := range first {
+				otherKind[v] = true
+			}
 			continue
 		}
-		n.Targets = append(n.Targets, t)
-		if onlyUsers {
-			continue
+		left := slices.DeleteFunc(slices.Clone(t.Values), func(u string) bool { return taken[u] })
+		for _, u := range left {
+			taken[u] = true
 		}
-		// An entry without values refers to the first target having the same variation, a second one needs its values.
+		variation := int(t.Variation)
+		at, again := first[variation]
 		ref := nativeTarget{ContextKind: userKind, Values: []string{}, Variation: t.Variation}
-		if seen[int(t.Variation)] {
-			ref.Values = t.Values
+		switch {
+		case !again:
+			first[variation] = len(n.Targets)
+			n.Targets = append(n.Targets, t)
+			n.ContextTargets = append(n.ContextTargets, ref)
+		case len(left) == 0:
+		case !otherKind[variation]:
+			n.Targets[at].Values = slices.Concat(n.Targets[at].Values, left)
+		default:
+			// The format has no place for this list. Only the Go SDK reads it here, the others ignore it.
+			ref.Values = left
+			n.ContextTargets = append(n.ContextTargets, ref)
 		}
-		seen[int(t.Variation)] = true
-		n.ContextTargets = append(n.ContextTargets, ref)
 	}
 }
 
@@ -264,7 +294,7 @@ func renderServe(f *flagfile.Flag, r *flagfile.Rule) (nativeServe, error) {
 	return nativeServe{Rollout: out}, nil
 }
 
-func renderClauses(c *flagfile.Condition) ([]nativeClause, error) {
+func renderClauses(c *flagfile.Condition, extra map[string]any) ([]nativeClause, error) {
 	out := []nativeClause{}
 	if c == nil {
 		return out, nil
@@ -281,7 +311,7 @@ func renderClauses(c *flagfile.Condition) ([]nativeClause, error) {
 		case "", opKey, opOtherKey, opMissingKind, opRollout:
 			return nil, fmt.Errorf("condition %q cannot be used here", leaf.Op)
 		}
-		values := leaf.Values
+		values, _ := sameForm(leaf.Values, extra).([]any)
 		if values == nil {
 			values = []any{}
 		}
@@ -294,7 +324,7 @@ func renderClauses(c *flagfile.Condition) ([]nativeClause, error) {
 
 func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {
 	n := &nativeSegment{
-		Key: key, Salt: text(s.Extra, "salt"), Version: number(s.Extra, "version", 1),
+		Key: definedKey(key, s.Extra), Salt: text(s.Extra, "salt"), Version: number(s.Extra, "version", 1),
 		Included: []string{}, Excluded: []string{}, Rules: []nativeSegmentRule{},
 	}
 	for i := range s.Rules {
@@ -307,11 +337,13 @@ func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {
 
 func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.SegmentRule) error {
 	if r.Kind == "" {
-		return renderSegmentTargeting(n, r)
+		return renderSegmentTargeting(n, r, s.Extra)
 	}
 	if r.Kind == kindUnbounded {
 		n.Unbounded = true
-		n.UnboundedContextKind = text(s.Extra, "unboundedContextKind")
+		if kind, ok := s.Extra["unboundedContextKind"].(string); ok {
+			n.UnboundedContextKind = &kind
+		}
 		n.Generation = optional(s.Extra, "generation")
 		return nil
 	}
@@ -339,7 +371,7 @@ func renderSegmentRule(n *nativeSegment, s *flagfile.Segment, r *flagfile.Segmen
 	return nil
 }
 
-func renderSegmentTargeting(n *nativeSegment, r *flagfile.SegmentRule) error {
+func renderSegmentTargeting(n *nativeSegment, r *flagfile.SegmentRule, extra map[string]any) error {
 	if r.Exclude {
 		return fmt.Errorf("only %q and %q can exclude", kindExcluded, kindExcludedContexts)
 	}
@@ -355,7 +387,7 @@ func renderSegmentTargeting(n *nativeSegment, r *flagfile.SegmentRule) error {
 		}
 	}
 	var err error
-	out.Clauses, err = renderClauses(cond)
+	out.Clauses, err = renderClauses(cond, extra)
 	n.Rules = append(n.Rules, out)
 	return err
 }
@@ -370,6 +402,47 @@ func stringValues(list []any) ([]string, error) {
 		out[i] = s
 	}
 	return out, nil
+}
+
+// sameForm writes a value with the numbers in the form they had in the original document. The Go SDK misreads whole
+// numbers of more than 64 bits written with all their digits, but not the ones written like 3e19; the other SDKs may
+// give an integer in the first case and a decimal number in the second one.
+func sameForm(v any, extra map[string]any) any {
+	if !flagged(extra, extraExponents) {
+		return v
+	}
+	return withExponents(v)
+}
+
+func withExponents(v any) any {
+	switch t := v.(type) {
+	case float64:
+		if math.Abs(t) >= 1<<63 {
+			return json.RawMessage(strconv.FormatFloat(t, 'e', -1, 64))
+		}
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = withExponents(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = withExponents(e)
+		}
+		return out
+	}
+	return v
+}
+
+// definedKey is the key written in a definition. It can differ from the key used to find it, and the SDKs then use it
+// to place users in a percentage and to notice circular references.
+func definedKey(key string, extra map[string]any) string {
+	if k, ok := extra["key"].(string); ok {
+		return k
+	}
+	return key
 }
 
 func text(m map[string]any, key string) string {

@@ -152,7 +152,33 @@ func (a *aims) user(r *rand.Rand) map[string]any {
 			attrs["key"] = fmt.Sprintf("%s-%08x", kind, r.Uint32()^uint32(len(kind))) // #nosec G115
 		}
 	}
-	return d.context(r)
+	out := d.context(r)
+	if r.IntN(60) == 0 {
+		oddContext(r, out)
+	}
+	return out
+}
+
+// oddContext adds what does not change an answer but can make the SDK refuse the whole context.
+func oddContext(r *rand.Rand, c map[string]any) {
+	switch kind := c["kind"]; {
+	case kind == nil:
+		c["secondary"] = []any{"text", 3.0, nil}[r.IntN(3)]
+		c["privateAttributeNames"] = []any{nil, []any{"email"}, []any{3.0}, "email"}[r.IntN(4)]
+	case kind == "multi" && r.IntN(2) == 0:
+		c[""] = map[string]any{"key": "u"}
+		if u, ok := c["user"]; ok && r.IntN(2) == 0 {
+			c[""] = u
+			delete(c, "user")
+		}
+	case kind == "multi":
+		c["extra"] = map[string]any{"key": "u", "kind": []any{"device", "", "multi", 3.0}[r.IntN(4)]}
+	default:
+		c["_meta"] = []any{
+			"text", nil, map[string]any{}, map[string]any{"privateAttributes": "email"},
+			map[string]any{"privateAttributes": []any{3.0}}, map[string]any{"privateAttributes": []any{"email", "/a/b"}},
+		}[r.IntN(6)]
+	}
 }
 
 func (d draft) attrs(kind string) map[string]any {

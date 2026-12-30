@@ -7,7 +7,7 @@ Every user keeps the variation they had the day before.
 
 | Vendor       | Import | Proof | Server SDKs            | Client-side SDKs |
 |--------------|--------|-------|------------------------|------------------|
-| LaunchDarkly | yes    | yes   | streaming and polling  | not yet          |
+| LaunchDarkly | yes    | yes   | streaming and polling  | yes              |
 | Unleash      | yes    | yes   | streaming and polling  | browser          |
 | ConfigCat    | yes    | yes   | polling                | JavaScript       |
 | GrowthBook   | yes    | yes   | streaming and polling  | JavaScript       |
@@ -122,6 +122,16 @@ OpenFeature providers do not know these fields.
 
 ## Limits
 
+- LaunchDarkly, all SDKs: the answers follow the Go SDK. The other SDKs of LaunchDarkly do not always agree with it (dates,
+  regular expressions and semantic versions with unusual values), but each one gives the same answer with this service
+  as with the original document. Exceptions, all with a warning at import: whole numbers above 2^53 in a condition lose
+  their last digits, and a second list of users for the same variation is only read by the Rust SDK.
+- LaunchDarkly, unusual contexts: the Go SDK misreads whole numbers of more than 64 bits written with all their digits,
+  and emojis written as `\ud83d\ude00`; this service reads them right. When an old user has the same attribute at the
+  top and in `custom`, the SDK keeps the last one of the text; this service does not know the order.
+- LaunchDarkly, browsers and phones: put the environment id and the mobile key in `clientKeys`. `secureMode: true` requires
+  the hash of the context. The SDKs for edge platforms read a key-value store filled by LaunchDarkly: changing a URL is
+  not enough for them.
 - LaunchDarkly: usage events are accepted and dropped. The members of big segments are not in the imported document;
   the import prints a warning for each of them.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait

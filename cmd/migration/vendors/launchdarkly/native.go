@@ -1,6 +1,10 @@
 package launchdarkly
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+)
 
 // The native types below follow the document that LaunchDarkly sends to its server SDKs (GET /sdk/latest-all).
 // Numbers are float64 because the SDKs accept 1.0 where an integer is expected, and drop the decimals.
@@ -20,9 +24,9 @@ type nativeFlag struct {
 	Rules                  []nativeRule       `json:"rules"`
 	Fallthrough            nativeServe        `json:"fallthrough"`
 	OffVariation           *float64           `json:"offVariation"`
-	Variations             []any              `json:"variations"`
+	Variations             nativeValues       `json:"variations"`
 	Salt                   string             `json:"salt"`
-	ClientSideAvailability map[string]any     `json:"clientSideAvailability,omitempty"`
+	ClientSideAvailability map[string]any     `json:"clientSideAvailability,omitzero"`
 	ClientSide             bool               `json:"clientSide"`
 	TrackEvents            bool               `json:"trackEvents"`
 	TrackEventsFallthrough bool               `json:"trackEventsFallthrough"`
@@ -31,6 +35,26 @@ type nativeFlag struct {
 	ExcludeFromSummaries   bool               `json:"excludeFromSummaries,omitempty"`
 	SamplingRatio          *float64           `json:"samplingRatio,omitempty"`
 	Migration              map[string]float64 `json:"migration,omitempty"`
+}
+
+// nativeValues are the values of a flag, with every digit of their numbers.
+type nativeValues []any
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (v *nativeValues) UnmarshalJSON(data []byte) error {
+	var list []json.RawMessage
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*v = make(nativeValues, len(list))
+	for i, raw := range list {
+		value, err := flagfile.DecodeValue(raw)
+		if err != nil {
+			return err
+		}
+		(*v)[i] = value
+	}
+	return nil
 }
 
 type nativePrereq struct {
@@ -88,7 +112,7 @@ type nativeSegment struct {
 	Salt                 string                `json:"salt"`
 	Rules                []nativeSegmentRule   `json:"rules"`
 	Unbounded            bool                  `json:"unbounded,omitempty"`
-	UnboundedContextKind string                `json:"unboundedContextKind,omitempty"`
+	UnboundedContextKind *string               `json:"unboundedContextKind,omitempty"`
 	Generation           *float64              `json:"generation,omitempty"`
 	Deleted              bool                  `json:"deleted"`
 }

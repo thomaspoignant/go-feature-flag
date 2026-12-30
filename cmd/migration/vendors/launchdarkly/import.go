@@ -1,10 +1,13 @@
 package launchdarkly
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
@@ -35,11 +38,18 @@ const (
 	methodExperiment = "launchdarkly-experiment"
 )
 
+// extraExponents marks the flags and segments whose numbers of more than 64 bits are written with an exponent.
+const extraExponents = "exponents"
+
 // invalidPrefix marks a reference to a variation that does not exist. The flag then fails like in LaunchDarkly.
 const invalidPrefix = "invalid:"
 
 // Import implements vendors.Vendor.
 func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
+	raw, err := exactFields(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid LaunchDarkly document: %w", err)
+	}
 	d, err := parseNative(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid LaunchDarkly document: %w", err)
@@ -67,6 +77,13 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 		if f != nil && !f.Deleted {
 			im.file.Flags[key] = im.flag(key, f)
 		}
+	}
+	all := readItems(raw)
+	for key, f := range im.file.Flags {
+		im.numbers(vendors.Warning{Flag: key}, all[kindFlags][key], f.Extra)
+	}
+	for key, s := range im.file.Segments {
+		im.numbers(vendors.Warning{Segment: key}, all[kindSegments][key], s.Extra)
 	}
 	slices.SortFunc(im.warnings, func(a, b vendors.Warning) int {
 		return compareStrings(a.Segment+a.Flag+a.Message, b.Segment+b.Flag+b.Message)
@@ -131,6 +148,57 @@ func (im *importer) name(flag string, index float64) string {
 	return invalidPrefix + strconv.Itoa(i)
 }
 
+// numbers remembers how the big numbers of a definition are written, and warns about what cannot be kept.
+func (im *importer) numbers(w vendors.Warning, item []byte, extra map[string]any) {
+	warn := func(message string) {
+		w.Message = message
+		im.warnings = append(im.warnings, w)
+	}
+	exponents, digits := false, false
+	eachNumber(item, func(text string) {
+		n, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.Abs(n) < 1<<63 {
+			return
+		}
+		if strings.ContainsAny(text, ".eE") {
+			exponents = true
+		} else {
+			digits = true
+		}
+	})
+	if exponents {
+		extra[extraExponents] = true
+	}
+	if digits {
+		warn("it contains a whole number of more than 64 bits: the Go SDK of LaunchDarkly misreads it, its other SDKs " +
+			"and this service do not")
+	}
+	if digits && exponents {
+		warn("whole numbers of more than 64 bits are written both with all their digits and with an exponent: the " +
+			"SDKs will receive them all with an exponent")
+	}
+	members(item, func(name string, rules []byte) bool {
+		if name != "rules" {
+			return true
+		}
+		rounded := false
+		eachNumber(rules, func(text string) {
+			value, err := flagfile.DecodeValue([]byte(text))
+			_, isNumber := value.(json.Number)
+			rounded = rounded || err == nil && isNumber
+		})
+		if rounded {
+			warn("a condition compares with a whole number above 2^53, whose last digits are lost: the Go and JavaScript " +
+				"SDKs always lose them, but others, like the Python one, will not find the same users")
+		}
+		return false
+	})
+}
+
+func (im *importer) warn(flag, message string) {
+	im.warnings = append(im.warnings, vendors.Warning{Flag: flag, Message: message})
+}
+
 func (im *importer) flag(key string, n *nativeFlag) *flagfile.Flag {
 	f := &flagfile.Flag{
 		Variations:     make(map[string]any, len(n.Variations)),
@@ -155,6 +223,16 @@ func (im *importer) flag(key string, n *nativeFlag) *flagfile.Flag {
 			If: &flagfile.Condition{Op: opKey, Kind: t.ContextKind, Values: anyStrings(t.Values)},
 		})
 	}
+	if ignoredTargets(n) {
+		im.warn(key, "targets has two lists for the same variation: the Go SDK of LaunchDarkly only reads the first one, "+
+			"its Rust SDK reads both; this service follows the Go SDK and the other lists are not kept")
+	}
+	if slices.ContainsFunc(n.ContextTargets, func(t nativeTarget) bool {
+		return isUser(t.ContextKind) && len(t.Values) > 0
+	}) {
+		im.warn(key, "a list of users is in contextTargets: the Go SDK of LaunchDarkly reads it and its other SDKs "+
+			"ignore it; this service follows the Go SDK")
+	}
 	for i := range n.Rules {
 		r := im.serve(key, n.Rules[i].nativeServe)
 		r.Name, r.If = n.Rules[i].ID, clauses(n.Rules[i].Clauses)
@@ -173,6 +251,10 @@ func (im *importer) extra(key string, f *flagfile.Flag, n *nativeFlag) {
 		if defined {
 			f.Extra[name] = v
 		}
+	}
+	if n.Key != key {
+		f.Extra["key"] = n.Key
+		im.warn(key, fmt.Sprintf("its definition has another key, %q, that the SDKs use to place users; it is kept", n.Key))
 	}
 	set("clientSideAvailability", n.ClientSideAvailability, n.ClientSideAvailability != nil)
 	set("clientSide", true, n.ClientSide)
@@ -194,9 +276,7 @@ func (im *importer) extra(key string, f *flagfile.Flag, n *nativeFlag) {
 	}
 	for _, r := range f.Targeting {
 		if r.Kind != kindTarget && r.Split != nil && len(r.Split.Buckets) == 0 {
-			im.warnings = append(im.warnings, vendors.Warning{
-				Flag: key, Message: "a rule serves nothing: LaunchDarkly returns an error, and so do we",
-			})
+			im.warn(key, "a rule serves nothing: LaunchDarkly returns an error, and so do we")
 		}
 	}
 }
@@ -220,6 +300,19 @@ func effectiveTargets(n *nativeFlag) []nativeTarget {
 		out = append(out, t)
 	}
 	return out
+}
+
+// ignoredTargets tells if targets has a second list for a variation that contextTargets refers to: the Go SDK only
+// reads the first one.
+func ignoredTargets(n *nativeFlag) bool {
+	first := map[int]bool{}
+	for _, t := range n.Targets {
+		if first[int(t.Variation)] && len(t.Values) > 0 && len(n.ContextTargets) > 0 {
+			return true
+		}
+		first[int(t.Variation)] = true
+	}
+	return false
 }
 
 func isUser(kind string) bool { return kind == "" || kind == userKind }
@@ -267,6 +360,9 @@ func clauses(list []nativeClause) *flagfile.Condition {
 
 func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {
 	s := &flagfile.Segment{Extra: map[string]any{"salt": n.Salt, "version": n.Version}}
+	if n.Key != key {
+		s.Extra["key"] = n.Key
+	}
 	list := func(kind, op, contextKind string, values []string, exclude bool) {
 		s.Rules = append(s.Rules, flagfile.SegmentRule{
 			Kind: kind, Exclude: exclude,
@@ -279,10 +375,16 @@ func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {
 			"see only its rules"})
 		rule := flagfile.SegmentRule{Kind: kindUnbounded, Exclude: true}
 		if n.Generation != nil {
-			rule.If = &flagfile.Condition{Op: opMissingKind, Kind: n.UnboundedContextKind}
+			rule.If = &flagfile.Condition{Op: opMissingKind}
+			if n.UnboundedContextKind != nil {
+				rule.If.Kind = *n.UnboundedContextKind
+			}
 			s.Extra["generation"] = *n.Generation
 		}
-		s.Extra["unboundedContextKind"] = n.UnboundedContextKind
+		if n.UnboundedContextKind != nil {
+			// The Ruby SDK does not read an empty text like a missing one.
+			s.Extra["unboundedContextKind"] = *n.UnboundedContextKind
+		}
 		s.Rules = append(s.Rules, rule)
 	} else {
 		if len(n.Included) > 0 {

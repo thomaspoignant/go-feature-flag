@@ -3,6 +3,7 @@ package launchdarkly
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,11 @@ type context struct {
 	multi   bool
 	kinds   []string // in the order of evaluation; it has no influence on the result
 	singles map[string]map[string]any
+
+	// Keys of the flags and segments being evaluated, as written in their definitions.
+	flags, segments []string
+	// required are the keys of the direct prerequisites that were evaluated.
+	required []string
 }
 
 func parseContext(m map[string]any) (*context, error) {
@@ -43,6 +49,18 @@ func parseContext(m map[string]any) (*context, error) {
 		attrs, ok := v.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("%w: kind %q is not an object", errContext, k)
+		}
+		// A kind written inside wins over the name of the property, and an empty one means "user".
+		if inner, has := attrs["kind"]; has {
+			if k, ok = inner.(string); !ok {
+				return nil, fmt.Errorf("%w: invalid kind", errContext)
+			}
+		}
+		if k == "" {
+			k = userKind
+		}
+		if c.singles[k] != nil {
+			return nil, fmt.Errorf("%w: kind %q is there twice", errContext, k)
 		}
 		s, err := parseSingle(k, attrs)
 		if err != nil {
@@ -78,7 +96,12 @@ func parseSingle(kind string, m map[string]any) (map[string]any, error) {
 	out["anonymous"] = false
 	for k, v := range m {
 		switch k {
-		case "_meta", "":
+		case "_meta":
+			if !validMeta(v) {
+				return nil, fmt.Errorf("%w: invalid _meta", errContext)
+			}
+			continue
+		case "":
 			continue
 		case "name":
 			if _, ok := v.(string); !ok && v != nil {
@@ -95,6 +118,26 @@ func parseSingle(kind string, m map[string]any) (map[string]any, error) {
 	}
 	out["kind"] = kind
 	return out, nil
+}
+
+// validMeta checks what is not used to evaluate, because the SDKs refuse the whole context when it is wrong.
+func validMeta(v any) bool {
+	if v == nil {
+		return true
+	}
+	meta, ok := v.(map[string]any)
+	return ok && onlyStrings(meta["privateAttributes"])
+}
+
+func onlyStrings(v any) bool {
+	if v == nil {
+		return true
+	}
+	list, ok := v.([]any)
+	return ok && !slices.ContainsFunc(list, func(e any) bool {
+		_, isString := e.(string)
+		return !isString
+	})
 }
 
 // parseUser reads the format used before contexts existed.
@@ -125,6 +168,12 @@ func parseUser(m map[string]any) (map[string]any, error) {
 		default:
 			return nil, fmt.Errorf("%w: %s must be a string", errContext, k)
 		}
+	}
+	if _, ok := m["secondary"].(string); !ok && m["secondary"] != nil {
+		return nil, fmt.Errorf("%w: secondary must be a string", errContext)
+	}
+	if !onlyStrings(m["privateAttributeNames"]) {
+		return nil, fmt.Errorf("%w: privateAttributeNames must be a list of strings", errContext)
 	}
 	switch v := m["anonymous"].(type) {
 	case nil:

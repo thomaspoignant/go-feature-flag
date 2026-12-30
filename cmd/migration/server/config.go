@@ -28,6 +28,9 @@ type EnvironmentConfig struct {
 	// ServerKeys and ClientKeys are the keys the SDKs already use. ${NAME} is replaced by the environment variable.
 	ServerKeys []string `yaml:"serverKeys"`
 	ClientKeys []string `yaml:"clientKeys"`
+	// SecureMode refuses the client-side SDKs that do not send the hash of their context, for the vendors having it. The
+	// application makes the hash with a server key.
+	SecureMode bool `yaml:"secureMode"`
 	// File is a flag file written by the import command.
 	File string `yaml:"file"`
 	// Upstream is the vendor's own server: the service is then a cache in front of it.

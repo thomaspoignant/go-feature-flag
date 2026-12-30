@@ -1,6 +1,8 @@
 package launchdarkly
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"strings"
@@ -26,8 +28,15 @@ func (Vendor) Routes(mux *http.ServeMux, envs vendors.Environments) {
 	}
 	mux.HandleFunc("GET /all", server(streamAll))
 	mux.HandleFunc("GET /sdk/latest-all", server(pollAll))
+	mux.HandleFunc("GET /sdk/stream", server(streamTransfer))
+	mux.HandleFunc("GET /sdk/poll", server(pollTransfer))
+	// The PHP SDK keeps nothing between two requests: it asks for the flags and segments it needs one by one.
+	mux.HandleFunc("GET /sdk/flags", server(pollAllFlags))
+	mux.HandleFunc("GET /sdk/flags/{key}", server(pollItem(kindFlags)))
+	mux.HandleFunc("GET /sdk/segments/{key}", server(pollItem(kindSegments)))
 	mux.HandleFunc("POST /bulk", server(events))
 	mux.HandleFunc("POST /diagnostic", server(events))
+	clientRoutes(mux, envs)
 }
 
 // credential reads the SDK key. Some SDKs add the "api_key" scheme.
@@ -39,32 +48,62 @@ func credential(r *http.Request) string {
 	return h
 }
 
-func streamAll(w http.ResponseWriter, r *http.Request, env vendors.Served) {
-	put := func(s *vendors.Snapshot) []byte {
-		return s.Cached("put", func() []byte {
-			data := make([]byte, 0, len(s.Payload)+24)
-			data = append(data, `{"path":"/","data":`...)
-			data = append(data, s.Payload...)
-			data = append(data, '}')
-			return vendors.Event("put", "", data)
-		})
-	}
-	vendors.Stream(w, r, env, put, put)
-}
-
-func pollAll(w http.ResponseWriter, r *http.Request, env vendors.Served) {
+// current gives the snapshot to answer a polling request with. It is nil when the answer is already written: the
+// flags are not loaded, or the SDK already has them.
+func current(w http.ResponseWriter, r *http.Request, env vendors.Served) *vendors.Snapshot {
 	s := env.Current()
 	if s == nil {
 		http.Error(w, "flags are not loaded yet", http.StatusServiceUnavailable)
-		return
+		return nil
 	}
 	w.Header().Set("ETag", s.ETag)
 	w.Header().Set("Content-Type", "application/json")
 	if r.Header.Get("If-None-Match") == s.ETag {
 		w.WriteHeader(http.StatusNotModified)
-		return
+		return nil
 	}
-	_, _ = w.Write(s.Payload)
+	return s
+}
+
+func pollAll(w http.ResponseWriter, r *http.Request, env vendors.Served) {
+	if s := current(w, r, env); s != nil {
+		_, _ = w.Write(s.Payload)
+	}
+}
+
+func pollAllFlags(w http.ResponseWriter, r *http.Request, env vendors.Served) {
+	if s := current(w, r, env); s != nil {
+		var flags []byte
+		members(s.Payload, func(kind string, body []byte) bool {
+			flags = body
+			return kind != kindFlags
+		})
+		_, _ = w.Write(flags)
+	}
+}
+
+func pollItem(kind string) func(http.ResponseWriter, *http.Request, vendors.Served) {
+	return func(w http.ResponseWriter, r *http.Request, env vendors.Served) {
+		s := env.Current()
+		if s == nil {
+			http.Error(w, "flags are not loaded yet", http.StatusServiceUnavailable)
+			return
+		}
+		item, ok := snapshotItems(s)[kind][r.PathValue("key")]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		sum := sha256.Sum256(item)
+		etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(item)
+	}
 }
 
 // events accepts the usage data of the SDKs. They are not stored yet.

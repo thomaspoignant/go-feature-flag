@@ -13,6 +13,19 @@ const heartbeat = 25 * time.Second
 // Stream serves an environment as server-sent events until the client leaves. first gives the event sent on
 // connection and next the one sent at each change; an empty result sends nothing.
 func Stream(w http.ResponseWriter, r *http.Request, env Served, first, next func(*Snapshot) []byte) {
+	StreamChanges(w, r, env, func(previous, current *Snapshot) [][]byte {
+		if previous == nil {
+			return [][]byte{first(current)}
+		}
+		return [][]byte{next(current)}
+	})
+}
+
+// StreamChanges is Stream for the vendors that only send what changed: events gives what to write to a client that
+// already has previous, nil on connection. It is given in pieces, so that large ones are shared between clients.
+func StreamChanges(
+	w http.ResponseWriter, r *http.Request, env Served, events func(previous, current *Snapshot) [][]byte,
+) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -24,14 +37,19 @@ func Stream(w http.ResponseWriter, r *http.Request, env Served, first, next func
 	}
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
-	build, sent := first, int64(0)
+	var sent *Snapshot
 	for {
 		changed := env.Changed()
-		if snap := env.Current(); snap != nil && snap.Revision != sent {
-			if _, err := w.Write(build(snap)); err != nil || rc.Flush() != nil {
+		if snap := env.Current(); snap != nil && (sent == nil || snap.Revision != sent.Revision) {
+			for _, piece := range events(sent, snap) {
+				if _, err := w.Write(piece); err != nil {
+					return
+				}
+			}
+			if rc.Flush() != nil {
 				return
 			}
-			build, sent = next, snap.Revision
+			sent = snap
 		}
 		select {
 		case <-r.Context().Done():

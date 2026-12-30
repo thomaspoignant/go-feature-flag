@@ -61,22 +61,28 @@ type Snapshot struct {
 	// Revision grows at each change.
 	Revision int64
 
-	mu     sync.Mutex
-	cached map[string][]byte
+	mu      sync.Mutex
+	derived map[string]any
+}
+
+// Derived builds a value once per snapshot, whatever the number of SDKs that need it. build must not call it again.
+func (s *Snapshot) Derived(name string, build func() any) any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.derived[name]; ok {
+		return v
+	}
+	if s.derived == nil {
+		s.derived = map[string]any{}
+	}
+	v := build()
+	s.derived[name] = v
+	return v
 }
 
 // Cached builds a derived document once per snapshot, whatever the number of SDKs asking for it.
 func (s *Snapshot) Cached(name string, build func() []byte) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if data, ok := s.cached[name]; ok {
-		return data
-	}
-	if s.cached == nil {
-		s.cached = map[string][]byte{}
-	}
-	data := build()
-	s.cached[name] = data
+	data, _ := s.Derived(name, func() any { return build() }).([]byte)
 	return data
 }
 

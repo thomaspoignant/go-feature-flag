@@ -33,11 +33,21 @@ func (dialect) CheckRequirement(e *engine.Eval, r *flagfile.Requirement) (bool, 
 	if parent == nil {
 		return false, nil
 	}
+	ctx := prepared(e)
+	ctx.flags = append(ctx.flags, definedKey(e.FlagKey, e.FlagDef(e.FlagKey).Extra))
+	defer func() { ctx.flags = ctx.flags[:len(ctx.flags)-1] }()
+	if slices.Contains(ctx.flags, definedKey(r.Flag, parent.Extra)) {
+		return false, engine.ErrCycle
+	}
 	a, err := e.Flag(r.Flag)
+	_, nothingToServe := errors.AsType[*engine.ServeError](err)
+	if len(ctx.flags) == 1 && (err == nil || nothingToServe) {
+		ctx.required = append(ctx.required, definedKey(r.Flag, parent.Extra))
+	}
+	if nothingToServe {
+		return false, nil
+	}
 	if err != nil {
-		if _, ok := errors.AsType[*engine.ServeError](err); ok {
-			return false, nil
-		}
 		return false, err
 	}
 	return !parent.Disable && a.Variation != "" && slices.Contains(r.Variations, a.Variation), nil
@@ -64,7 +74,7 @@ func segmentMatcher(c *flagfile.Condition) engine.Matcher {
 			if !ok {
 				continue
 			}
-			in, err := e.Segment(key)
+			in, err := inSegment(e, key)
 			if err != nil {
 				return false, err
 			}
@@ -74,6 +84,20 @@ func segmentMatcher(c *flagfile.Condition) engine.Matcher {
 		}
 		return c.Negate, nil
 	}
+}
+
+func inSegment(e *engine.Eval, key string) (bool, error) {
+	def, ctx := e.Engine.File.Segments[key], prepared(e)
+	if def == nil {
+		return false, nil
+	}
+	defined := definedKey(key, def.Extra)
+	if slices.Contains(ctx.segments, defined) {
+		return false, engine.ErrCycle
+	}
+	ctx.segments = append(ctx.segments, defined)
+	defer func() { ctx.segments = ctx.segments[:len(ctx.segments)-1] }()
+	return e.Segment(key)
 }
 
 func keyMatcher(c *flagfile.Condition) (engine.Matcher, error) {
@@ -291,9 +315,11 @@ func newBucketer(s *flagfile.Split, scope engine.Scope) bucketer {
 	case s.Seed != nil:
 		b.prefix = strconv.FormatInt(*s.Seed, 10) + "."
 	case scope.Segment != "":
-		b.prefix = scope.Segment + "." + text(scope.File.Segments[scope.Segment].Extra, "salt") + "."
+		extra := scope.File.Segments[scope.Segment].Extra
+		b.prefix = definedKey(scope.Segment, extra) + "." + text(extra, "salt") + "."
 	default:
-		b.prefix = scope.Flag + "." + text(scope.File.Flags[scope.Flag].Extra, "salt") + "."
+		extra := scope.File.Flags[scope.Flag].Extra
+		b.prefix = definedKey(scope.Flag, extra) + "." + text(extra, "salt") + "."
 	}
 	if s.Attribute != "" && s.Method != methodExperiment {
 		b.ref, b.err = parseReference(s.Attribute, s.Kind)

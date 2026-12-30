@@ -79,6 +79,14 @@ func (e *environment) Name() string               { return e.cfg.Name }
 func (e *environment) Current() *vendors.Snapshot { return e.current.Load() }
 func (e *environment) HasUpstream() bool          { return e.cfg.Upstream != nil }
 
+// SecureKeys returns the keys that sign the contexts of client-side SDKs, and nothing when the secure mode is off.
+func (e *environment) SecureKeys() []string {
+	if !e.cfg.SecureMode {
+		return nil
+	}
+	return e.cfg.ServerKeys
+}
+
 func (e *environment) Changed() <-chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()
