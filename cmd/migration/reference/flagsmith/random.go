@@ -37,7 +37,8 @@ var (
 		"42.50", "007", "-7", "-0", "1e3", "1_000", " 42", "42 ", "inf", "NaN", "0x10", "nan", ".5", "5.", "+5", "FR", "été",
 		"12345678901234567890", 1e15, 1e16, 1e21, 1e-5, 0.1, 9007199254740993.0, "red",
 	}
-	values = []any{"red", "blue", "", 5, 0, true, false, nil, `{"a": 1}`, "5", 12.5}
+	values = []any{"red", "blue", "", 5, 0, true, false, nil, `{"a": 1}`, "5", 12.5, 1000000,
+		json.Number("9007199254740993")}
 )
 
 // RandomEnvironment implements prove.Reference.
@@ -92,9 +93,13 @@ func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 				})
 			}
 		}
+		traits := []any{}
+		for g.chance(3) {
+			traits = append(traits, obj{"trait_key": pick(g, traitNames...), "trait_value": pick(g, odd...)})
+		}
 		identities = append(identities, obj{
 			"identifier": id, "environment_api_key": "client-key", "created_date": "2024-01-01T00:00:00Z",
-			"identity_uuid": g.uuid(), "composite_key": "client-key_" + id, "identity_traits": []any{},
+			"identity_uuid": g.uuid(), "composite_key": "client-key_" + id, "identity_traits": traits,
 			"identity_features": list,
 		})
 	}
@@ -195,7 +200,7 @@ func (g *generator) condition(readable []obj) obj {
 	c := func(operator string, value any) obj {
 		return obj{"operator": operator, "value": value, "property_": property}
 	}
-	if len(readable) > 0 && g.chance(8) {
+	if len(readable) > 0 && g.chance(5) {
 		name := pick(g, readable...)["name"].(string)
 		field := pick(g, "enabled", "value", "variant", "reason", "name", "nothing")
 		property = pick(g, "$.flags['"+name+"']."+field, "$.features['"+name+"'].enabled")
@@ -203,7 +208,8 @@ func (g *generator) condition(readable []obj) obj {
 			property = "$.flags.missing.enabled"
 		}
 		return c(pick(g, "EQUAL", "EQUAL", "NOT_EQUAL", "IS_SET", "IS_NOT_SET", "IN", "CONTAINS"),
-			pick(g, "true", "false", "red", "variant-0", "5", "", "DEFAULT", "STATIC", "SPLIT; weight=50.0", name))
+			pick(g, "true", "false", "red", "variant-0", "5", "", "1000000", "9007199254740993", "DEFAULT",
+				"STATIC", "SPLIT; weight=50.0", name))
 	}
 	switch g.r.IntN(9) {
 	case 0:

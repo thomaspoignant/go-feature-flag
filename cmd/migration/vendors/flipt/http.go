@@ -520,7 +520,8 @@ func list(file *flagfile.File, key string) (listedFlag, *failure) {
 		return listedFlag{}, &failure{http.StatusInternalServerError, codeInvalid, fmt.Sprintf("flag %q: %s", key, err)}
 	}
 	ns := namespaceOf(file)
-	out := listedFlag{key, n.Name, n.Description, *n.Enabled, []listedVariant{}, ns, n.Type}
+	description := text(file.Flags[key].Extra, extraDescription)
+	out := listedFlag{key, *n.Name, description, *n.Enabled, []listedVariant{}, ns, n.Type}
 	if n.Type == typeBoolean {
 		return out, nil
 	}

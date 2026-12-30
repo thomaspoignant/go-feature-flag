@@ -30,58 +30,58 @@ type (
 		Key string `json:"key"`
 	}
 	nativeFlag struct {
-		Key         string          `json:"key"`
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Enabled     *bool           `json:"enabled"`
-		Type        string          `json:"type"`
-		Rules       []nativeRule    `json:"rules"`
-		Rollouts    []nativeRollout `json:"rollouts"`
-		Default     *nativeVariant  `json:"defaultVariant,omitempty"`
+		Key         string           `json:"key"`
+		Name        *string          `json:"name"`
+		Description *string          `json:"description,omitempty"`
+		Enabled     *bool            `json:"enabled"`
+		Type        string           `json:"type"`
+		Rules       []nativeRule     `json:"rules"`
+		Rollouts    []*nativeRollout `json:"rollouts"`
+		Default     *nativeVariant   `json:"defaultVariant,omitempty"`
 	}
 	nativeVariant struct {
 		ID         *string `json:"id"`
 		Key        *string `json:"key"`
-		Attachment string  `json:"attachment"`
+		Attachment *string `json:"attachment,omitempty"`
 	}
 	nativeRule struct {
-		ID            string               `json:"id"`
+		ID            lax                  `json:"id"`
 		Segments      []nativeSegment      `json:"segments"`
-		Rank          int                  `json:"rank"`
-		Operator      string               `json:"segmentOperator"`
+		Rank          rank                 `json:"rank"`
+		Operator      *string              `json:"segmentOperator"`
 		Distributions []nativeDistribution `json:"distributions"`
 	}
 	nativeSegment struct {
-		Key         string             `json:"key"`
-		Name        string             `json:"name"`
-		Description string             `json:"description"`
-		MatchType   string             `json:"matchType"`
+		Key         *string            `json:"key"`
+		Name        lax                `json:"name"`
+		Description lax                `json:"description"`
+		MatchType   *string            `json:"matchType"`
 		Constraints []nativeConstraint `json:"constraints"`
 	}
 	nativeConstraint struct {
-		ID       string  `json:"id"`
+		ID       lax     `json:"id"`
 		Type     *string `json:"type"`
 		Property *string `json:"property"`
 		Operator *string `json:"operator"`
 		Value    *string `json:"value"`
 	}
 	nativeDistribution struct {
-		ID         string   `json:"id"`
-		RuleID     string   `json:"ruleId"`
-		VariantID  string   `json:"variantId"`
+		ID         lax      `json:"id"`
+		RuleID     lax      `json:"ruleId"`
+		VariantID  lax      `json:"variantId"`
 		VariantKey *string  `json:"variantKey"`
-		Attachment string   `json:"variantAttachment"`
+		Attachment *string  `json:"variantAttachment,omitempty"`
 		Rollout    *float64 `json:"rollout"`
 	}
 	nativeRollout struct {
-		Type      string                `json:"type"`
-		Rank      int                   `json:"rank"`
+		Type      lax                   `json:"type"`
+		Rank      rank                  `json:"rank"`
 		Segment   *nativeRolloutSegment `json:"segment,omitempty"`
 		Threshold *nativeThreshold      `json:"threshold,omitempty"`
 	}
 	nativeRolloutSegment struct {
 		Value    *bool           `json:"value"`
-		Operator string          `json:"segmentOperator"`
+		Operator *string         `json:"segmentOperator"`
 		Segments []nativeSegment `json:"segments"`
 	}
 	nativeThreshold struct {
@@ -89,6 +89,25 @@ type (
 		Value      *bool    `json:"value"`
 	}
 )
+
+// lax is a text that the official engine does not read: anything else than a text is read as an empty one.
+type lax string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *lax) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) != nil {
+		s = ""
+	}
+	*l = lax(s)
+	return nil
+}
+
+// rank is only written: the engine goes through the rules in the order of the document.
+type rank int
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (*rank) UnmarshalJSON([]byte) error { return nil }
 
 // parseNative reads a snapshot. Like the official engine, it refuses a document where a needed field is missing.
 func parseNative(raw []byte) (*nativeSnapshot, error) {
@@ -103,8 +122,8 @@ func parseNative(raw []byte) (*nativeSnapshot, error) {
 		return nil, errors.New(`the field "flags" is missing`)
 	}
 	for i, f := range doc.Flags {
-		if f == nil || f.Key == "" || f.Enabled == nil {
-			return nil, fmt.Errorf(`flag %d: the fields "key" and "enabled" are needed`, i+1)
+		if f == nil || f.Key == "" || f.Enabled == nil || f.Name == nil {
+			return nil, fmt.Errorf(`flag %d: the fields "key", "name" and "enabled" are needed`, i+1)
 		}
 		if err := f.check(); err != nil {
 			return nil, fmt.Errorf("flag %q: %w", f.Key, err)
@@ -119,6 +138,9 @@ func (f *nativeFlag) check() error {
 	}
 	for i := range f.Rules {
 		r := &f.Rules[i]
+		if r.Operator == nil || r.Distributions == nil {
+			return fmt.Errorf("rule %d: segmentOperator and distributions are needed", i+1)
+		}
 		for _, d := range r.Distributions {
 			if d.VariantKey == nil || d.Rollout == nil {
 				return fmt.Errorf("rule %d: a distribution has no variantKey or rollout", i+1)
@@ -129,13 +151,16 @@ func (f *nativeFlag) check() error {
 		}
 	}
 	for i := range f.Rollouts {
-		r := &f.Rollouts[i]
+		r := f.Rollouts[i]
+		if r == nil {
+			return fmt.Errorf("rollout %d is empty", i+1)
+		}
 		if t := r.Threshold; t != nil && (t.Percentage == nil || t.Value == nil) {
 			return fmt.Errorf("rollout %d: a threshold has no percentage or value", i+1)
 		}
 		if s := r.Segment; s != nil {
-			if s.Value == nil {
-				return fmt.Errorf("rollout %d: a segment rollout has no value", i+1)
+			if s.Value == nil || s.Segments == nil {
+				return fmt.Errorf("rollout %d: a segment rollout needs value and segments", i+1)
 			}
 			if err := checkSegments(s.Segments); err != nil {
 				return fmt.Errorf("rollout %d: %w", i+1, err)
@@ -147,12 +172,12 @@ func (f *nativeFlag) check() error {
 
 func checkSegments(list []nativeSegment) error {
 	for _, s := range list {
-		if s.Constraints == nil {
-			return fmt.Errorf("the segment %q has no list of constraints", s.Key)
+		if s.Key == nil || s.MatchType == nil || s.Constraints == nil {
+			return errors.New("a segment has no key, matchType or list of constraints")
 		}
 		for i, c := range s.Constraints {
 			if c.Type == nil || c.Property == nil || c.Operator == nil || c.Value == nil {
-				return fmt.Errorf("segment %q, constraint %d: type, property, operator and value are needed", s.Key, i+1)
+				return fmt.Errorf("segment %q, constraint %d: type, property, operator and value are needed", *s.Key, i+1)
 			}
 		}
 	}

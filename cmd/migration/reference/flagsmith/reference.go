@@ -169,7 +169,7 @@ func goOverride(v any) any {
 	if v == nil {
 		return ""
 	}
-	return fmt.Sprint(v)
+	return fmt.Sprint(flagfile.Rounded(v)) // it only knows numbers of 64 bits
 }
 
 //go:embed core.py

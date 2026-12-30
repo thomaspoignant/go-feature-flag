@@ -301,6 +301,9 @@ func (st *state) lookup(e *engine.Eval, p *path) any {
 		}
 		if names[0] == "features" {
 			v = featureField(file, names[1], names[2])
+			if st.goSDK {
+				v = flagfile.Rounded(v)
+			}
 		} else if a := st.answer(e, names[1]); a != nil {
 			v = st.flagField(file, names[1], names[2], *a)
 		}
@@ -345,7 +348,16 @@ func featureField(file *flagfile.File, name, field string) any {
 func (st *state) flagField(file *flagfile.File, name, field string, a engine.Answer) any {
 	v, _ := a.Value.(map[string]any)
 	switch field {
-	case "enabled", "value":
+	case "value":
+		if st.goSDK {
+			value := flagfile.Rounded(v[field])
+			if a.Reason == engine.ReasonRule && targetsIdentities(&file.Flags[name].Targeting[a.Rule]) {
+				return goOverride(value)
+			}
+			return value
+		}
+		return v[field]
+	case "enabled":
 		return v[field]
 	case "name":
 		return name
@@ -358,6 +370,18 @@ func (st *state) flagField(file *flagfile.File, name, field string, a engine.Ans
 		}
 	}
 	return nil
+}
+
+func targetsIdentities(rule *flagfile.Rule) bool {
+	return rule.Kind == kindIdentity || rule.If != nil && rule.If.Op == opIdentifier
+}
+
+// goOverride is what the Go SDK makes of the value of an identity override: always a text, empty without a value.
+func goOverride(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
 }
 
 // describe gives the reason and the variant Flagsmith sends with an answer.
@@ -384,7 +408,7 @@ func (st *state) describe(file *flagfile.File, name string, a engine.Answer) (re
 		}
 	}
 	if a.Reason == engine.ReasonRule {
-		if rule.Kind == kindIdentity || rule.If != nil && rule.If.Op == opIdentifier {
+		if targetsIdentities(rule) {
 			return "TARGETING_MATCH; segment=identity_overrides", variant
 		}
 		if s := file.Segments[rule.If.Values[0].(string)]; s != nil { //nolint:forcetypeassert // checked by CompileOp

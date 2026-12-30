@@ -139,7 +139,7 @@ func TestRemoteEvaluation(t *testing.T) {
 				require.Empty(t, a.Error)
 				value := a.Value.(map[string]any)
 				require.Equal(t, value["enabled"], f.Enabled, "%s for %v", name, user)
-				require.Equal(t, value["value"], f.Value, "%s for %v", name, user)
+				require.Equal(t, flagfile.Rounded(value["value"]), f.Value, "%s for %v", name, user)
 				require.NotEmpty(t, f.Reason)
 			}
 		}

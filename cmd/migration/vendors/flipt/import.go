@@ -42,6 +42,7 @@ const (
 	extraName        = "name"
 	extraDescription = "description"
 	extraAttachments = "attachments" // by variation
+	extraVariantIDs  = "variantIds"  // by variation, of the default variants: SDKs list them
 	extraKey         = "key"         // of a segment, when it is not the one used in the file
 )
 
@@ -87,11 +88,13 @@ func (im *importer) warn(flag, segment, message string) {
 
 func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 	f := &flagfile.Flag{Variations: map[string]any{}, Extra: map[string]any{extraType: n.Type}}
-	if n.Name != "" && n.Name != n.Key {
-		f.Extra[extraName] = n.Name
+	if *n.Name != n.Key {
+		f.Extra[extraName] = *n.Name
 	}
-	if n.Description != "" {
-		f.Extra[extraDescription] = n.Description
+	if n.Description == nil {
+		f.Extra[extraDescription] = nil // SDKs list it only when it is there
+	} else if *n.Description != "" {
+		f.Extra[extraDescription] = *n.Description
 	}
 	if n.Type == typeBoolean {
 		im.boolean(n, f)
@@ -107,11 +110,12 @@ func (im *importer) flag(n *nativeFlag) *flagfile.Flag {
 	if n.Default != nil {
 		name := variant(f, *n.Default.Key, n.Default.Attachment)
 		f.DefaultRule.Variation, f.OffVariation = &name, &name
+		f.Extra[extraVariantIDs] = map[string]any{name: *n.Default.ID}
 	}
 	f.Disable = !*n.Enabled
 	for i := range n.Rules {
 		r := &n.Rules[i]
-		f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindRule, If: im.audience(n.Key, r.Operator, r.Segments)})
+		f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindRule, If: im.audience(n.Key, *r.Operator, r.Segments)})
 		im.distribute(n, f, r, &f.Targeting[i])
 	}
 	return f
@@ -147,8 +151,15 @@ func (im *importer) distribute(n *nativeFlag, f *flagfile.Flag, r *nativeRule, o
 }
 
 // variant registers a variant, and gives its name in the file.
-func variant(f *flagfile.Flag, key, attachment string) string {
+func variant(f *flagfile.Flag, key string, attachment *string) string {
 	attachments, _ := f.Extra[extraAttachments].(map[string]any)
+	// An empty attachment is left out of the file, and false says that the document had none: SDKs show the difference.
+	var stored any
+	if attachment == nil {
+		stored = false
+	} else if *attachment != "" {
+		stored = *attachment
+	}
 	base := key
 	if base == "" {
 		base = "empty"
@@ -159,19 +170,19 @@ func variant(f *flagfile.Flag, key, attachment string) string {
 		if !ok {
 			break
 		}
-		if known, _ := attachments[name].(string); v == key && known == attachment {
+		if v == key && attachments[name] == stored {
 			return name
 		}
 		name = base + "-" + strconv.Itoa(i)
 	}
 	f.Variations[name] = key
 	f.VariationOrder = append(f.VariationOrder, name)
-	if attachment != "" {
+	if stored != nil {
 		if attachments == nil {
 			attachments = map[string]any{}
 			f.Extra[extraAttachments] = attachments
 		}
-		attachments[name] = attachment
+		attachments[name] = stored
 	}
 	return name
 }
@@ -191,12 +202,21 @@ func (im *importer) boolean(n *nativeFlag, f *flagfile.Flag) {
 				Buckets: []flagfile.Bucket{{Variation: boolean(*r.Threshold.Value), Weight: *r.Threshold.Percentage}},
 			}})
 		case r.Segment != nil:
+			operator := operatorOr // unlike in a rule, it can be missing
+			if r.Segment.Operator != nil {
+				operator = *r.Segment.Operator
+			}
 			f.Targeting = append(f.Targeting, flagfile.Rule{
-				Kind: kindSegment, If: im.audience(n.Key, r.Segment.Operator, r.Segment.Segments),
+				Kind: kindSegment, If: im.audience(n.Key, operator, r.Segment.Segments),
 				Variation: flagfile.Ptr(boolean(*r.Segment.Value)),
 			})
 		default:
-			im.warn(n.Key, "", fmt.Sprintf("a rollout of type %q is empty: like in Flipt, it is ignored", r.Type))
+			// It must stay: a disabled flag gives another reason when it has no rollout at all.
+			im.warn(n.Key, "", fmt.Sprintf("a rollout of type %q is empty: like in Flipt, it is ignored. It is kept as a "+
+				"threshold of 0%%", r.Type))
+			f.Targeting = append(f.Targeting, flagfile.Rule{Kind: kindThreshold, Split: &flagfile.Split{
+				Method: methodThreshold, Buckets: []flagfile.Bucket{{Variation: boolean(*n.Enabled)}},
+			}})
 		}
 	}
 }
@@ -218,12 +238,12 @@ func (im *importer) audience(flag, operator string, list []nativeSegment) *flagf
 	}
 	for i := range list {
 		c.Values = append(c.Values, im.segment(flag, &list[i]))
-		if slices.ContainsFunc(list[:i], func(s nativeSegment) bool { return s.Key == list[i].Key }) {
+		if slices.ContainsFunc(list[:i], func(s nativeSegment) bool { return *s.Key == *list[i].Key }) {
 			im.warn(flag, "", fmt.Sprintf("a rule has several segments with the key %q (some servers of Flipt lose the keys): "+
 				"like today, the SDKs that evaluate locally only use the last one, and the evaluation API uses them all",
-				list[i].Key))
+				*list[i].Key))
 		}
-		if list[i].Key == "" && len(list[i].Constraints) == 0 {
+		if *list[i].Key == "" && len(list[i].Constraints) == 0 {
 			im.warn(flag, "", "a segment has no key and no constraint, so it matches everybody. The snapshots of Flipt 1.38 "+
 				"lose the first segment of each rollout: compare with the interface of Flipt, and correct the segment in the file")
 		}
@@ -233,14 +253,14 @@ func (im *importer) audience(flag, operator string, list []nativeSegment) *flagf
 
 // segment registers a segment, and gives its key in the file. The snapshot repeats it in each rule.
 func (im *importer) segment(flag string, n *nativeSegment) string {
-	id, err := json.Marshal([]any{n.Key, n.Name, n.Description, n.MatchType, definitions(n.Constraints)})
+	id, err := json.Marshal([]any{*n.Key, n.Name, n.Description, *n.MatchType, definitions(n.Constraints)})
 	if err != nil {
-		id = []byte(n.Key)
+		id = []byte(*n.Key)
 	}
 	if key, ok := im.segments[string(id)]; ok {
 		return key
 	}
-	base := n.Key
+	base := *n.Key
 	if base == "" {
 		base = flag + "-segment"
 	}
@@ -249,12 +269,12 @@ func (im *importer) segment(flag string, n *nativeSegment) string {
 		key = base + "-" + strconv.Itoa(i)
 	}
 	im.segments[string(id)] = key
-	s := &flagfile.Segment{Name: n.Name, Extra: map[string]any{}}
-	if key != n.Key {
-		s.Extra[extraKey] = n.Key
+	s := &flagfile.Segment{Name: string(n.Name), Extra: map[string]any{}}
+	if key != *n.Key {
+		s.Extra[extraKey] = *n.Key
 	}
 	if n.Description != "" {
-		s.Extra[extraDescription] = n.Description
+		s.Extra[extraDescription] = string(n.Description)
 	}
 	im.file.Segments[key] = s
 	list := make([]flagfile.Condition, len(n.Constraints))
@@ -267,7 +287,7 @@ func (im *importer) segment(flag string, n *nativeSegment) string {
 		}
 	}
 	rule := flagfile.SegmentRule{If: &flagfile.Condition{All: list}}
-	if n.MatchType != matchAll {
+	if *n.MatchType != matchAll {
 		rule.If = &flagfile.Condition{Any: list}
 	}
 	if len(list) == 0 {

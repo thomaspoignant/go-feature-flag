@@ -46,11 +46,14 @@ func renderFlag(file *flagfile.File, key string) (*nativeFlag, error) {
 		return nil, errors.New("the definition is empty")
 	}
 	n := &nativeFlag{
-		Key: key, Name: text(f.Extra, extraName), Description: text(f.Extra, extraDescription), Type: typeVariant,
-		Rules: []nativeRule{}, Rollouts: []nativeRollout{},
+		Key: key, Name: flagfile.Ptr(text(f.Extra, extraName)), Type: typeVariant,
+		Rules: []nativeRule{}, Rollouts: []*nativeRollout{},
 	}
-	if n.Name == "" {
-		n.Name = key
+	if _, ok := f.Extra[extraName].(string); !ok {
+		n.Name = &key
+	}
+	if d, ok := f.Extra[extraDescription]; !ok || d != nil {
+		n.Description = flagfile.Ptr(text(f.Extra, extraDescription))
 	}
 	if len(f.Requires) > 0 {
 		return nil, errors.New("requires does not exist in Flipt")
@@ -71,18 +74,23 @@ func renderFlag(file *flagfile.File, key string) (*nativeFlag, error) {
 	}
 	n.Enabled = flagfile.Ptr(!f.Disable)
 	if final != nil {
-		v, attachment, err := variantOf(f, *final)
+		v, _, err := variantOf(f, *final)
 		if err != nil {
 			return nil, err
 		}
-		n.Default = &nativeVariant{ID: flagfile.Ptr(key + "/" + *final), Key: &v, Attachment: attachment}
+		ids, _ := f.Extra[extraVariantIDs].(map[string]any)
+		id, ok := ids[*final].(string)
+		if !ok {
+			id = key + "/" + *final
+		}
+		n.Default = &nativeVariant{ID: &id, Key: &v, Attachment: sentAttachment(f, *final)}
 	}
 	for i := range f.Targeting {
 		r, err := renderRule(file, f, &f.Targeting[i], key+"/"+strconv.Itoa(i+1))
 		if err != nil {
 			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
-		r.Rank = i + 1
+		r.Rank = rank(i + 1)
 		n.Rules = append(n.Rules, r)
 	}
 	return n, nil
@@ -97,8 +105,17 @@ func variantOf(f *flagfile.Flag, name string) (key, attachment string, err error
 	return key, text(attachments, name), nil
 }
 
+// sentAttachment is nil when the document had no attachment at all.
+func sentAttachment(f *flagfile.Flag, name string) *string {
+	attachments, _ := f.Extra[extraAttachments].(map[string]any)
+	if attachments[name] == false {
+		return nil
+	}
+	return flagfile.Ptr(text(attachments, name))
+}
+
 func renderRule(file *flagfile.File, f *flagfile.Flag, r *flagfile.Rule, id string) (nativeRule, error) {
-	out := nativeRule{ID: id, Distributions: []nativeDistribution{}}
+	out := nativeRule{ID: lax(id), Distributions: []nativeDistribution{}}
 	var err error
 	if out.Operator, out.Segments, err = renderAudience(file, r.If); err != nil {
 		return out, err
@@ -117,13 +134,13 @@ func renderRule(file *flagfile.File, f *flagfile.Flag, r *flagfile.Rule, id stri
 		if math.IsNaN(b.Weight) || math.IsInf(b.Weight, 0) {
 			return out, errors.New("a weight is not a number")
 		}
-		v, attachment, err := variantOf(f, b.Variation)
+		v, _, err := variantOf(f, b.Variation)
 		if err != nil {
 			return out, err
 		}
 		out.Distributions = append(out.Distributions, nativeDistribution{
-			ID: id + "/" + strconv.Itoa(i+1), RuleID: id, VariantID: b.Variation, VariantKey: &v, Attachment: attachment,
-			Rollout: &b.Weight,
+			ID: lax(id + "/" + strconv.Itoa(i+1)), RuleID: lax(id), VariantID: lax(b.Variation), VariantKey: &v,
+			Attachment: sentAttachment(f, b.Variation), Rollout: &b.Weight,
 		})
 	}
 	return out, nil
@@ -149,7 +166,7 @@ func renderBoolean(file *flagfile.File, f *flagfile.Flag, n *nativeFlag, final *
 	}
 	for i := range f.Targeting {
 		r := &f.Targeting[i]
-		out := nativeRollout{Rank: i + 1}
+		out := &nativeRollout{Rank: rank(i + 1)}
 		switch {
 		case r.Split != nil:
 			if r.If != nil || r.Split.Method != methodThreshold || r.Split.Salt != "" || len(r.Split.Buckets) != 1 ||
@@ -207,10 +224,10 @@ func segmentKey(file *flagfile.File, key string) string {
 	return key
 }
 
-func renderAudience(file *flagfile.File, c *flagfile.Condition) (string, []nativeSegment, error) {
+func renderAudience(file *flagfile.File, c *flagfile.Condition) (*string, []nativeSegment, error) {
 	keys, all, err := segmentKeys(c)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	operator := operatorOr
 	if all {
@@ -220,33 +237,34 @@ func renderAudience(file *flagfile.File, c *flagfile.Condition) (string, []nativ
 	for _, key := range keys {
 		s := file.Segments[key]
 		if s == nil {
-			return "", nil, fmt.Errorf("the segment %q does not exist", key)
+			return nil, nil, fmt.Errorf("the segment %q does not exist", key)
 		}
 		n := nativeSegment{
-			Key: segmentKey(file, key), Name: s.Name, Description: text(s.Extra, extraDescription), MatchType: matchAll,
+			Key: flagfile.Ptr(segmentKey(file, key)), Name: lax(s.Name), Description: lax(text(s.Extra, extraDescription)),
+			MatchType:   flagfile.Ptr(matchAll),
 			Constraints: []nativeConstraint{},
 		}
 		list, one, err := constraints(s)
 		if err != nil {
-			return "", nil, fmt.Errorf("segment %q: %w", key, err)
+			return nil, nil, fmt.Errorf("segment %q: %w", key, err)
 		}
 		if one {
-			n.MatchType = matchAny
+			*n.MatchType = matchAny
 		}
 		for i := range list {
 			kind, operator, _ := strings.Cut(list[i].Op, ".")
 			value, err := constraintValue(&list[i])
 			if err != nil {
-				return "", nil, fmt.Errorf("segment %q: %w", key, err)
+				return nil, nil, fmt.Errorf("segment %q: %w", key, err)
 			}
 			n.Constraints = append(n.Constraints, nativeConstraint{
-				ID: key + "/" + strconv.Itoa(i+1), Type: flagfile.Ptr(nativeType(kind)), Property: &list[i].Attribute,
+				ID: lax(key + "/" + strconv.Itoa(i+1)), Type: flagfile.Ptr(nativeType(kind)), Property: &list[i].Attribute,
 				Operator: &operator, Value: &value,
 			})
 		}
 		out = append(out, n)
 	}
-	return operator, out, nil
+	return &operator, out, nil
 }
 
 // constraints gives the constraints of a segment, and if one is enough.

@@ -283,7 +283,8 @@ func authorized(t *testing.T, url, body string) *http.Request {
 // TestSharedToken serves two namespaces to SDKs which have one token, or none.
 func TestSharedToken(t *testing.T) {
 	doc := func(namespace, flag string) []byte {
-		return []byte(`{"namespace":{"key":"` + namespace + `"},"flags":[{"key":"` + flag + `","enabled":true,"type":"BOOLEAN_FLAG_TYPE"}]}`)
+		return []byte(`{"namespace":{"key":"` + namespace + `"},"flags":[{"key":"` + flag + `","name":"n",
+			"enabled":true,"type":"BOOLEAN_FLAG_TYPE"}]}`)
 	}
 	url := serve(t, map[string][]byte{
 		"[default/one, default/no-token]": doc("default", "a"),

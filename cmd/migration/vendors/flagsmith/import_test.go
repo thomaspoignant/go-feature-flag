@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -138,7 +140,10 @@ func TestWarnings(t *testing.T) {
 			assert.Contains(t, strings.Join(all, "\n"), tt.want)
 		})
 	}
-	_, warnings, err := flagsmith.Vendor{}.Import(document("[]"))
+	_, warnings, err := flagsmith.Vendor{}.Import([]byte(strings.Replace(string(document("[]")), `"old"`, `{"b":1}`, 1)))
+	require.NoError(t, err)
+	assert.Contains(t, fmt.Sprint(warnings), "malformed document: a value is an object")
+	_, warnings, err = flagsmith.Vendor{}.Import(document("[]"))
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
 }
@@ -278,4 +283,112 @@ func importAnything(raw []byte) bool {
 		}
 	}
 	return true
+}
+
+// TestLargeNumbers checks that a value keeps every digit, from the document of Flagsmith to the one sent to the SDKs
+// and to the answers of the API. Go and JavaScript cannot see the difference, but Python, Java or Ruby do.
+func TestLargeNumbers(t *testing.T) {
+	const large = "9007199254740993" // 2^53 + 1
+	tests := []struct{ name, old, new string }{
+		{"environment", `"feature_state_value": 100,`, `"feature_state_value": ` + large + `,`},
+		{"option", `"value": "green"`, `"value": ` + large},
+	}
+	example, err := os.ReadFile(filepath.Join("..", "..", "examples", "flagsmith", "production.original.json"))
+	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Contains(t, string(example), tt.old)
+			want := strings.Trim(strings.SplitN(tt.new, ": ", 2)[1], ",")
+			ours := roundTrip(t, []byte(strings.Replace(string(example), tt.old, tt.new, 1)))
+			assert.Contains(t, string(ours), want)
+		})
+	}
+	t.Run("overrides and answers", func(t *testing.T) {
+		raw := `{"id":1,"name":"e","api_key":"client-key","updated_at":"2024-01-01T00:00:00Z","project":{"id":1,"name":"p",
+			"organisation":{"id":1,"name":"o"},"segments":[{"id":7,"name":"s","rules":[{"type":"ALL","rules":[],"conditions":[
+			{"operator":"IS_SET","property_":"a","value":null}]}],"feature_states":[{"feature":{"id":1,"name":"f"},
+			"enabled":true,			"feature_state_value":9007199254740995,"feature_segment":{"priority":0}}]}]},"feature_states":[{"feature":{"id":1,
+			"name":"f"},"enabled":true,"feature_state_value":9007199254740993}],"identity_overrides":[
+			{"identifier":"x","identity_features":[{"feature":{"id":1,"name":"f"},"enabled":true,
+			"feature_state_value":9007199254740997}]}, {"identifier":"y","identity_features":[{"feature":{"id":1,"name":"f"},
+			"enabled":true,"feature_state_value":9007199254740996}]}]}`
+		ours := string(roundTrip(t, []byte(raw)))
+		for _, n := range []string{large, "9007199254740995", "9007199254740996", "9007199254740997"} {
+			assert.Contains(t, ours, `"feature_state_value":`+n)
+		}
+		url, _ := service(t, []byte(raw))
+		for query, n := range map[string]string{
+			"flags/": large, "identities/?identifier=x": "9007199254740997", "identities/?identifier=y": "9007199254740996",
+		} {
+			code, body := call(t, "GET", url+"/api/v1/"+query, clientKey, "")
+			assert.Equal(t, 200, code)
+			assert.Contains(t, body, `"feature_state_value":`+n)
+		}
+		_, body := call(t, "POST", url+"/api/v1/identities/", clientKey,
+			`{"identifier":"z","traits":[{"trait_key":"a","trait_value":1}]}`)
+		assert.Contains(t, body, `"feature_state_value":9007199254740995`)
+	})
+}
+
+// roundTrip imports a document, writes and reads the flag file, and gives our document.
+func roundTrip(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	file, _, err := flagsmith.Vendor{}.Import(raw)
+	require.NoError(t, err)
+	data, err := file.Marshal("yaml")
+	require.NoError(t, err)
+	file, err = flagfile.Parse(data)
+	require.NoError(t, err)
+	ours, err := flagsmith.Vendor{}.Render(file)
+	require.NoError(t, err)
+	return ours
+}
+
+// TestSameDocument covers what SDKs show of the document besides the answers: the order of the flags and of the
+// segments, the traits known by the Node.js SDK and the empty keys. The official SDKs compare more in reference/flagsmith.
+func TestSameDocument(t *testing.T) {
+	feature := func(id, name string) string {
+		return `{"feature":{"id":` + id + `,"name":"` + name + `"},"enabled":true,"feature_state_value":null,"django_id":` +
+			id + `,"multivariate_feature_state_values":[{"id":1,"percentage_allocation":50.0,"multivariate_feature_option":{"value":1,
+			"key":""}},{"id":2,"percentage_allocation":10.0,"multivariate_feature_option":{"value":5.0}}]}`
+	}
+	segment := func(id string) string {
+		return `{"id":` + id + `,"name":"s","rules":[{"type":"ALL","rules":[],"conditions":[]}],"feature_states":[]}`
+	}
+	raw := []byte(`{"id":1,"name":"e","api_key":"k","updated_at":"2024-01-01T00:00:00Z","project":{"id":1,"name":"p",
+		"organisation":{"id":1,"name":"o"},"segments":[` + segment("10") + `,` + segment("9") + `,` + segment("11") + `]},
+		"feature_states":[` + feature("2", "b") + `,` + feature("3", "a") + `,` + feature("1", "c") + `],
+		"identity_overrides":[{"identifier":"x","identity_features":[],"identity_traits":[
+		{"trait_key":"n","trait_value":5}]}]}`)
+	var env struct {
+		Project struct {
+			Segments []struct{ ID int }
+		}
+		Features []struct {
+			Feature struct{ Name string }
+			Options []struct {
+				Option map[string]any `json:"multivariate_feature_option"`
+			} `json:"multivariate_feature_state_values"`
+		} `json:"feature_states"`
+		Identities []struct {
+			Identifier string
+			Traits     json.RawMessage `json:"identity_traits"`
+		} `json:"identity_overrides"`
+	}
+	require.NoError(t, json.Unmarshal(roundTrip(t, raw), &env))
+	assert.Equal(t, []struct{ ID int }{{10}, {9}, {11}}, env.Project.Segments)
+	require.Len(t, env.Features, 3)
+	assert.Equal(t, "bac", env.Features[0].Feature.Name+env.Features[1].Feature.Name+env.Features[2].Feature.Name)
+	assert.Contains(t, env.Features[0].Options[0].Option, "key")
+	assert.NotContains(t, env.Features[0].Options[1].Option, "key")
+	require.Len(t, env.Identities, 1)
+	assert.JSONEq(t, `[{"trait_key":"n","trait_value":5}]`, string(env.Identities[0].Traits))
+
+	_, warnings, err := flagsmith.Vendor{}.Import(raw)
+	require.NoError(t, err)
+	assert.Contains(t, fmt.Sprint(warnings), "5.0 is served without decimals")
+	assert.NotContains(t, fmt.Sprint(warnings), "malformed document")
+	_, warnings, err = flagsmith.Vendor{}.Import([]byte(strings.Replace(string(raw), `"name":"s",`, "", 1)))
+	require.NoError(t, err)
+	assert.Contains(t, fmt.Sprint(warnings), `malformed document: segment without "name" (1 times)`)
 }

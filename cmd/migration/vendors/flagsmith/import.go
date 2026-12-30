@@ -39,6 +39,11 @@ const (
 	extraExperiment = "experiment"
 	extraHide       = "hideDisabledFlags"
 	extraComposite  = "useIdentityCompositeKeyForHashing"
+	// The order in which SDKs list the flags and the segments of a user, when it is not the one of the ids.
+	extraFlagOrder    = "flagOrder"
+	extraSegmentOrder = "segmentOrder"
+	// The traits of the document, by identity. Only the Node.js SDK reads them: it adds the ones of the application.
+	extraIdentityTraits = "identityTraits"
 )
 
 // Import implements vendors.Vendor.
@@ -56,6 +61,9 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 	}}
 	if err := im.run(); err != nil {
 		return nil, nil, fmt.Errorf("invalid Flagsmith environment document: %w", err)
+	}
+	for _, m := range malformed(raw) {
+		im.warn("", "", m)
 	}
 	slices.SortStableFunc(im.warnings, func(a, b vendors.Warning) int {
 		return cmp.Compare(a.Segment+a.Flag+a.Message, b.Segment+b.Flag+b.Message)
@@ -144,9 +152,31 @@ func (im *importer) run() error {
 			}
 		}
 	}
+	im.keepOrder()
 	im.environmentWarnings()
 	im.cycles()
 	return nil
+}
+
+// keepOrder remembers the order of the document.
+func (im *importer) keepOrder() {
+	var flags, segments []string
+	seen := map[string]bool{}
+	for _, fs := range im.env.FeatureStates {
+		if !seen[fs.Feature.Name] {
+			seen[fs.Feature.Name] = true
+			flags = append(flags, fs.Feature.Name)
+		}
+	}
+	for _, s := range im.env.Project.Segments {
+		segments = append(segments, strconv.Itoa(s.ID))
+	}
+	if !slices.Equal(flags, flagOrder(im.file)) {
+		im.file.Extra[extraFlagOrder] = anyStrings(flags)
+	}
+	if !slices.Equal(segments, segmentOrder(im.file)) {
+		im.file.Extra[extraSegmentOrder] = anyStrings(segments)
+	}
 }
 
 func (im *importer) environmentWarnings() {
@@ -180,10 +210,17 @@ func (im *importer) identities() map[string][]override {
 		last[id.Identifier] = i
 	}
 	out := map[string][]override{}
-	groups := map[string]int{}
+	groups, known := map[string]int{}, map[string]any{}
 	for i, id := range im.env.IdentityOverrides {
 		if last[id.Identifier] != i {
 			continue
+		}
+		if len(id.Traits) > 0 || len(id.Features) == 0 {
+			traits := map[string]any{}
+			for _, t := range id.Traits {
+				traits[t.Key] = t.Value.v
+			}
+			known[id.Identifier] = traits
 		}
 		seen := map[string]bool{}
 		for _, fs := range id.Features {
@@ -207,6 +244,9 @@ func (im *importer) identities() map[string][]override {
 			out[name] = append(out[name], override{state: fs, identities: []string{id.Identifier}})
 		}
 	}
+	if len(known) > 0 {
+		im.file.Extra[extraIdentityTraits] = known
+	}
 	return out
 }
 
@@ -224,6 +264,10 @@ func (im *importer) flag(name string, fs *nativeState, overrides []override) (*f
 	}
 	f.DefaultRule = &def
 	for i, o := range overrides {
+		if id := o.state.Feature.ID; id != fs.Feature.ID {
+			im.warn(name, "", fmt.Sprintf("malformed document: the feature has two ids, %d is used and not %d", fs.Feature.ID,
+				id))
+		}
 		var r flagfile.Rule
 		if o.segment == nil {
 			r, err = im.serve(name, f, fmt.Sprintf("override-%d", i+1), "", &nativeState{
@@ -245,7 +289,21 @@ func (im *importer) flag(name string, fs *nativeState, overrides []override) (*f
 }
 
 // add registers a variation: in Flagsmith an answer is a state and a value.
-func add(f *flagfile.Flag, name string, enabled bool, value any) string {
+func (im *importer) add(flag string, f *flagfile.Flag, name string, enabled bool, value nativeValue) string {
+	switch value.v.(type) {
+	case map[string]any, []any:
+		im.warn(flag, "", "malformed document: a value is an object or a list, the order of its keys is not kept")
+	}
+	if n, ok := value.v.(json.Number); ok {
+		if i, ok := new(big.Int).SetString(n.String(), 10); !ok || !i.IsInt64() && !i.IsUint64() {
+			im.warn(flag, "", fmt.Sprintf("the value %s needs more than 64 bits: only a flag file in JSON keeps its "+
+				"last digits, one in YAML loses them", n))
+		}
+	}
+	if value.decimals != "" {
+		im.warn(flag, "", fmt.Sprintf("the value %s is served without decimals: Python, Java and other languages that "+
+			"tell whole numbers from the others get an integer", value.decimals))
+	}
 	unique := name
 	for i := 2; ; i++ {
 		if _, ok := f.Variations[unique]; !ok {
@@ -253,7 +311,7 @@ func add(f *flagfile.Flag, name string, enabled bool, value any) string {
 		}
 		unique = fmt.Sprintf("%s-%d", name, i)
 	}
-	f.Variations[unique] = map[string]any{"enabled": enabled, "value": value}
+	f.Variations[unique] = map[string]any{"enabled": enabled, "value": value.v}
 	f.VariationOrder = append(f.VariationOrder, unique)
 	return unique
 }
@@ -265,7 +323,7 @@ func (im *importer) serve(
 	if e := fs.experiment(); e != nil {
 		r.Extra = map[string]any{extraExperiment: e}
 	}
-	control := add(f, name, fs.Enabled, fs.Value)
+	control := im.add(flag, f, name, fs.Enabled, fs.Value)
 	if len(fs.Options) == 0 {
 		r.Variation = &control
 		return r, nil
@@ -278,16 +336,33 @@ func (im *importer) serve(
 	if err != nil {
 		return r, err
 	}
+	switch fs.ID.v.(type) {
+	case nil, float64, json.Number:
+	default:
+		im.warn(flag, "", "malformed document: a django_id is not a number, the SDKs do not agree on the split")
+	}
+	if fs.ID.decimals != "" || fs.ID.v == 0.0 {
+		im.warn(flag, "", "malformed document: a django_id is 0 or has decimals, the SDKs do not agree on the split")
+	}
 	total := 0.0
 	for i, o := range options {
 		option := "option-" + strconv.Itoa(i+1)
 		b := flagfile.Bucket{Weight: float64(o.Weight)}
-		if o.Option.Key != "" {
-			option, b.Extra = o.Option.Key, map[string]any{extraKey: o.Option.Key}
+		if key := o.Option.Key; key != nil {
+			b.Extra = map[string]any{extraKey: *key}
+			if *key != "" {
+				option = *key
+			}
 		}
-		b.Variation = add(f, prefix+option, fs.Enabled, o.Option.Value)
+		b.Variation = im.add(flag, f, prefix+option, fs.Enabled, o.Option.Value)
 		split.Buckets = append(split.Buckets, b)
 		total += float64(o.Weight)
+		if o.ID != nil && *o.ID == 0 {
+			im.warn(flag, "", "malformed document: an option has the id 0, the SDKs do not agree on its place")
+		}
+		if o.Weight < 0 || o.Weight > 100 {
+			im.warn(flag, "", fmt.Sprintf("malformed document: a percentage of %v is not between 0 and 100", float64(o.Weight)))
+		}
 	}
 	if total > 100 {
 		im.warn(flag, "", "the options add up to more than 100%: like in Flagsmith, the last ones get fewer users")
@@ -366,7 +441,8 @@ func (im *importer) rule(segment string, n *nativeRule) flagfile.Condition {
 		return flagfile.Condition{Any: both}
 	case "NONE":
 	default:
-		im.warn("", segment, fmt.Sprintf("unknown type of rule %q, read as NONE", n.Type))
+		im.warn("", segment, fmt.Sprintf("malformed document: unknown type of rule %q, read as NONE like in the Go SDK. "+
+			"The rule fails in Python and matches nobody in Node.js", n.Type))
 	}
 	return flagfile.Condition{Not: &flagfile.Condition{Any: both}}
 }
@@ -386,7 +462,8 @@ func (im *importer) condition(segment string, n nativeCondition) flagfile.Condit
 			data = nil
 		}
 		c.Values = []any{string(data)}
-		im.warn("", segment, fmt.Sprintf("the value %s of a condition is not a text; it is read as one", data))
+		im.warn("", segment, fmt.Sprintf("malformed document: the value %s of a condition is not a text; it is read "+
+			"as one, but the SDKs do not agree", data))
 	}
 	for _, problem := range checkCondition(&c) {
 		im.warn("", segment, problem)

@@ -136,8 +136,8 @@ func TestWarnings(t *testing.T) {
 		{"segments with the same key", checkout(segment("s", "ALL", "")+","+segment("s", "ANY", ""), "OR", all), "last one"},
 		{"unknown segment operator", checkout(segment("s", "ALL", ""), "XOR", all), "read as OR"},
 		{"unknown type of flag", document(`{"key":"f","name":"f","enabled":true}`), "read as a variant flag"},
-		{"twice", document(`{"key":"f","enabled":true,"type":"BOOLEAN_FLAG_TYPE"},
-			{"key":"f","enabled":true,"type":"BOOLEAN_FLAG_TYPE"}`), "defined twice"},
+		{"twice", document(`{"key":"f","name":"f","enabled":true,"type":"BOOLEAN_FLAG_TYPE"},
+			{"key":"f","name":"f","enabled":true,"type":"BOOLEAN_FLAG_TYPE"}`), "defined twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -346,4 +346,95 @@ func importAnything(raw []byte) bool {
 		}
 	}
 	return true
+}
+
+// TestSameDocument covers what the JavaScript SDK shows of a snapshot besides the answers: it lists the flags with the
+// id of their default variant, and tells a missing text from an empty one. The SDK compares more in reference/flipt.
+func TestSameDocument(t *testing.T) {
+	flag := func(key, more string) string {
+		return `{"key":"` + key + `","name":"n","enabled":true,"type":"VARIANT_FLAG_TYPE",` + more + `"rules":[]}`
+	}
+	raw := document(flag("a", `"description":"","defaultVariant":{"id":"7f3c","key":"on","attachment":""},`) + "," +
+		flag("b", `"defaultVariant":{"id":"","key":"on"},`))
+	file, _, err := flipt.Vendor{}.Import(raw)
+	require.NoError(t, err)
+	data, err := file.Marshal("yaml")
+	require.NoError(t, err)
+	file, err = flagfile.Parse(data)
+	require.NoError(t, err)
+	ours, err := flipt.Vendor{}.Render(file)
+	require.NoError(t, err)
+	var doc struct{ Flags []map[string]any }
+	require.NoError(t, json.Unmarshal(ours, &doc))
+	require.Len(t, doc.Flags, 2)
+	assert.Equal(t, map[string]any{"id": "7f3c", "key": "on", "attachment": ""}, doc.Flags[0]["defaultVariant"])
+	assert.Equal(t, "", doc.Flags[0]["description"])
+	assert.Equal(t, map[string]any{"id": "", "key": "on"}, doc.Flags[1]["defaultVariant"])
+	assert.NotContains(t, doc.Flags[1], "description")
+}
+
+// TestLooseDocuments checks that a document is refused exactly when the official engine refuses it.
+func TestLooseDocuments(t *testing.T) {
+	valid := string(checkout(segment("s", "ALL", condition("STRING", "eq", "a")), "OR", all))
+	tests := []struct {
+		name, old, new string
+		refused        bool
+	}{
+		{"valid", "", "", false},
+		{"the id of a rule is a number", `"id":"1"`, `"id":1`, false},
+		{"a rank is a text", `"id":"1"`, `"rank":"x"`, false},
+		{"the type of a rollout is not a text", `"type":"THRESHOLD_ROLLOUT_TYPE"`, `"type":{}`, false},
+		{"a segment has no key", `"key":"s",`, ``, true},
+		{"a segment has no match type", `"matchType":"ALL_SEGMENT_MATCH_TYPE",`, ``, true},
+		{"the match type is a number", `"ALL_SEGMENT_MATCH_TYPE"`, `1`, true},
+		{"a rule has no operator", `"segmentOperator":"OR_SEGMENT_OPERATOR",`, ``, true},
+		{"a rollout has no operator", `"threshold":{"percentage":25,"value":true}`,
+			`"segment":{"value":true,"segments":[]}`, false},
+		{"the operator of a rollout is null", `"threshold":{"percentage":25,"value":true}`,
+			`"segment":{"value":true,"segments":[],"segmentOperator":null}`, false},
+		{"a rule has no distributions", `"distributions"`, `"d"`, true},
+		{"a rule is null", `"rules":[`, `"rules":[null,`, true},
+		{"a rollout is null", `"rollouts":[`, `"rollouts":[null,`, true},
+		{"a flag has no name", `"name":"checkout",`, ``, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Contains(t, valid, tt.old)
+			raw := []byte(strings.Replace(valid, tt.old, tt.new, 1))
+			_, _, err := flipt.Vendor{}.Import(raw)
+			assert.Equal(t, tt.refused, err != nil, "%v", err)
+			theirs, err := reference.Reference{}.New(raw)
+			assert.Equal(t, tt.refused, err != nil, "%v", err)
+			if err == nil {
+				theirs.Close()
+			}
+		})
+	}
+}
+
+// TestEmptyRollout checks a rollout without threshold and segment: nobody matches it, but the reason of a disabled flag
+// is not the one of a flag without rollouts.
+func TestEmptyRollout(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		raw := document(fmt.Sprintf(`{"key":"f","name":"f","enabled":%t,"type":"BOOLEAN_FLAG_TYPE",
+			"rollouts":[{"type":"THRESHOLD_ROLLOUT_TYPE"}]}`, enabled))
+		file, _, err := flipt.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		ours, err := flipt.Vendor{}.Render(file)
+		require.NoError(t, err)
+		for _, doc := range [][]byte{raw, ours} {
+			theirs, err := reference.Reference{}.New(doc)
+			require.NoError(t, err)
+			ours := evaluator(t, raw)
+			for i := range 200 {
+				u := user(fmt.Sprintf("user-%d", i), "", "client")
+				want := theirs.Evaluate("f", u)
+				assert.Equal(t, enabled, want.Value)
+				assert.Equal(t, "DEFAULT_EVALUATION_REASON", want.Reason)
+				got := reference.Reference{}.Normalize(file, "f", ours.Evaluate("f", u))
+				assert.Equal(t, want, got)
+			}
+			theirs.Close()
+		}
+	}
 }

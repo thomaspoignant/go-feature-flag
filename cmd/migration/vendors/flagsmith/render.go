@@ -1,12 +1,14 @@
 package flagsmith
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -45,7 +47,7 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 		env.CompositeKey = &v
 	}
 	segments := map[string]*nativeSegment{}
-	for _, key := range slices.Sorted(maps.Keys(file.Segments)) {
+	for _, key := range segmentOrder(file) {
 		s, err := renderSegment(key, file.Segments[key])
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", key, err)
@@ -55,7 +57,7 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 	}
 	ids := featureIDs(file)
 	identities := map[string]*nativeIdentity{}
-	for _, name := range slices.Sorted(maps.Keys(file.Flags)) {
+	for _, name := range flagOrder(file) {
 		r := renderer{flag: file.Flags[name], feature: &nativeFeature{
 			ID: ids[name], Name: name, Type: text(file.Flags[name].Extra, "type"),
 		}}
@@ -68,10 +70,54 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 		}
 		env.FeatureStates = append(env.FeatureStates, fs)
 	}
+	known, _ := file.Extra[extraIdentityTraits].(map[string]any)
+	for id, v := range known {
+		if identities[id] == nil {
+			identities[id] = newIdentity(apiKey, id)
+		}
+		traits, _ := v.(map[string]any)
+		for _, key := range slices.Sorted(maps.Keys(traits)) {
+			identities[id].Traits = append(identities[id].Traits, nativeTrait{Key: key, Value: nativeValue{v: traits[key]}})
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(identities)) {
 		env.IdentityOverrides = append(env.IdentityOverrides, *identities[id])
 	}
 	return env, nil
+}
+
+// flagOrder gives the names of the flags in the order of the document: the ones of the list of the file, then the
+// others by id.
+func flagOrder(file *flagfile.File) []string {
+	ids := featureIDs(file)
+	return listed(file.Extra[extraFlagOrder], slices.SortedFunc(maps.Keys(file.Flags), func(a, b string) int {
+		return cmp.Or(cmp.Compare(ids[a], ids[b]), strings.Compare(a, b))
+	}))
+}
+
+// segmentOrder does the same with the keys of the segments.
+func segmentOrder(file *flagfile.File) []string {
+	return listed(file.Extra[extraSegmentOrder], slices.SortedFunc(maps.Keys(file.Segments), func(a, b string) int {
+		x, _ := strconv.Atoi(a) // the keys that are not numbers are refused later
+		y, _ := strconv.Atoi(b)
+		return cmp.Or(cmp.Compare(x, y), strings.Compare(a, b))
+	}))
+}
+
+// listed puts the names of a list first.
+func listed(list any, names []string) []string {
+	first, _ := list.([]any)
+	if len(first) == 0 {
+		return names
+	}
+	rank := make(map[string]int, len(first))
+	for i, v := range first {
+		if name, ok := v.(string); ok {
+			rank[name] = i - len(first)
+		}
+	}
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(rank[a], rank[b]) })
+	return names
 }
 
 // featureIDs gives an id to the flags added by hand: the SDKs see a feature without one as unknown.
@@ -90,6 +136,13 @@ func featureIDs(file *flagfile.File) map[string]int {
 		used[out[name]] = true
 	}
 	return out
+}
+
+func newIdentity(apiKey, id string) *nativeIdentity {
+	return &nativeIdentity{
+		Identifier: id, Environment: apiKey, Composite: apiKey + "_" + id, Traits: []nativeTrait{},
+		CreatedDate: "2020-01-01T00:00:00Z", UUID: uuid("identity", apiKey, id), Features: []*nativeState{},
+	}
 }
 
 type renderer struct {
@@ -137,10 +190,7 @@ func (r *renderer) run(
 		}
 		for _, id := range values {
 			if identities[id] == nil {
-				identities[id] = &nativeIdentity{
-					Identifier: id, Environment: apiKey, Composite: apiKey + "_" + id, Traits: []any{},
-					CreatedDate: "2020-01-01T00:00:00Z", UUID: uuid("identity", apiKey, id),
-				}
+				identities[id] = newIdentity(apiKey, id)
 			}
 			copied := *o
 			copied.UUID = uuid("state", r.feature.Name, "identity", id)
@@ -192,22 +242,22 @@ func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
 			return nil, errors.New("a variation is needed")
 		}
 		fs.UUID = uuid("state", r.feature.Name, *rule.Variation)
-		fs.Enabled, fs.Value, err = r.variation(*rule.Variation)
+		fs.Enabled, fs.Value.v, err = r.variation(*rule.Variation)
 		return fs, err
 	}
 	if rule.Split.Method != methodSplit || len(rule.Split.Buckets) == 0 || rule.Split.Salt == "" {
 		return nil, fmt.Errorf("a split needs the method %q, a salt and buckets", methodSplit)
 	}
 	if id, err := strconv.Atoi(rule.Split.Salt); err == nil && id > 0 && strconv.Itoa(id) == rule.Split.Salt {
-		fs.ID = id
+		fs.ID.v = id
 	}
-	if fs.ID == nil {
+	if fs.ID.v == nil {
 		fs.UUID = rule.Split.Salt
 	} else {
 		fs.UUID = uuid("state", r.feature.Name, rule.Split.Salt)
 	}
 	buckets := rule.Split.Buckets
-	if fs.Enabled, fs.Value, err = r.variation(buckets[len(buckets)-1].Variation); err != nil {
+	if fs.Enabled, fs.Value.v, err = r.variation(buckets[len(buckets)-1].Variation); err != nil {
 		return nil, err
 	}
 	for i, b := range buckets[:len(buckets)-1] {
@@ -218,10 +268,14 @@ func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
 		if enabled != fs.Enabled {
 			return nil, errors.New("all the variations of a split must be enabled, or all disabled")
 		}
+		var key *string
+		if k, ok := b.Extra[extraKey].(string); ok {
+			key = &k
+		}
 		fs.Options = append(fs.Options, nativeOption{
 			ID: flagfile.Ptr(i + 1), Weight: weight(b.Weight), UUID: uuid("option", r.feature.Name, rule.Split.Salt,
 				strconv.Itoa(i)),
-			Option: &nativeOptionValue{ID: i + 1, Value: value, Key: text(b.Extra, extraKey)},
+			Option: &nativeOptionValue{ID: i + 1, Value: nativeValue{v: value}, Key: key},
 		})
 	}
 	return fs, nil

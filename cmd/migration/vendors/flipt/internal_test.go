@@ -97,7 +97,9 @@ func TestClientLimits(t *testing.T) {
 	users := map[string]string{} // by flag
 	for tries := 0; len(doc.Flags) < 100; tries++ {
 		require.Less(t, tries, 1_000_000)
-		key, rule := "flag-"+strconv.Itoa(len(doc.Flags)), nativeRule{ID: "1", Operator: operatorAnd}
+		key, rule := "flag-"+strconv.Itoa(len(doc.Flags)), nativeRule{
+			ID: "1", Operator: flagfile.Ptr(operatorAnd), Segments: []nativeSegment{},
+		}
 		var weights []float32
 		for v := range 2 + r.IntN(6) {
 			w := float64(1+r.IntN(1000)) / 10
@@ -116,7 +118,7 @@ func TestClientLimits(t *testing.T) {
 			}
 		}
 		doc.Flags = append(doc.Flags, &nativeFlag{
-			Key: key, Enabled: flagfile.Ptr(true), Type: typeVariant, Rules: []nativeRule{rule},
+			Key: key, Name: &key, Enabled: flagfile.Ptr(true), Type: typeVariant, Rules: []nativeRule{rule},
 		})
 	}
 	raw, err := json.Marshal(doc)

@@ -3,7 +3,10 @@ package flagsmith
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
 // Those types describe the environment document of Flagsmith (GET /api/v1/environment-document/).
@@ -41,11 +44,11 @@ type nativeOrganisation struct {
 }
 
 type nativeState struct {
-	ID       any                   `json:"django_id"`
+	ID       nativeValue           `json:"django_id"`
 	UUID     string                `json:"featurestate_uuid,omitempty"`
 	Feature  *nativeFeature        `json:"feature"`
 	Enabled  bool                  `json:"enabled"`
-	Value    any                   `json:"feature_state_value"`
+	Value    nativeValue           `json:"feature_state_value"`
 	Segment  *nativeFeatureSegment `json:"feature_segment"`
 	Options  []nativeOption        `json:"multivariate_feature_state_values"`
 	Metadata map[string]any        `json:"metadata,omitempty"`
@@ -81,10 +84,32 @@ func (w weight) MarshalJSON() ([]byte, error) {
 }
 
 type nativeOptionValue struct {
-	ID    int    `json:"id,omitempty"`
-	Value any    `json:"value"`
-	Key   string `json:"key,omitempty"`
+	ID    int         `json:"id,omitempty"`
+	Value nativeValue `json:"value"`
+	Key   *string     `json:"key,omitempty"`
 }
+
+// nativeValue is the value of a feature. It keeps every digit of the large whole numbers.
+type nativeValue struct {
+	v any
+	// decimals is the original text of a whole number written with decimals, like 5.0.
+	decimals string
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *nativeValue) UnmarshalJSON(data []byte) (err error) {
+	n.decimals = ""
+	if n.v, err = flagfile.DecodeValue(data); err != nil {
+		return err
+	}
+	if f, ok := n.v.(float64); ok && f == math.Trunc(f) && math.Abs(f) < 1e21 && strings.ContainsAny(string(data), ".eE") {
+		n.decimals = string(data)
+	}
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler.
+func (n nativeValue) MarshalJSON() ([]byte, error) { return json.Marshal(n.v) }
 
 type nativeSegment struct {
 	ID     int            `json:"id"`
@@ -111,8 +136,13 @@ type nativeIdentity struct {
 	CreatedDate string         `json:"created_date"`
 	UUID        string         `json:"identity_uuid"`
 	Composite   string         `json:"composite_key"`
-	Traits      []any          `json:"identity_traits"`
+	Traits      []nativeTrait  `json:"identity_traits"`
 	Features    []*nativeState `json:"identity_features"`
+}
+
+type nativeTrait struct {
+	Key   string      `json:"trait_key"`
+	Value nativeValue `json:"trait_value"`
 }
 
 func parseNative(raw []byte) (*nativeEnvironment, error) {
@@ -160,11 +190,13 @@ func parseNative(raw []byte) (*nativeEnvironment, error) {
 
 // hashKey is what the bucketing of the multivariate options starts from.
 func (s *nativeState) hashKey() string {
-	switch id := s.ID.(type) {
+	switch id := s.ID.v.(type) {
 	case float64:
 		if id != 0 {
 			return plain(id)
 		}
+	case json.Number:
+		return id.String()
 	case string:
 		if id != "" {
 			return id

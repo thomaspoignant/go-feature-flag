@@ -134,6 +134,10 @@ OpenFeature providers do not know these fields.
   not enough for them.
 - LaunchDarkly: usage events are accepted and dropped. The members of big segments are not in the imported document;
   the import prints a warning for each of them.
+- Flagsmith: its Go SDK and the Python core of its server read an identity override in another way when a segment uses
+  the value of a flag. The own answers of this service are those of the Python core. `prove` compares with the Go SDK, or
+  with the Python core when `MIGRATION_FLAGSMITH_PYTHON` names an interpreter having it. Some malformed documents are
+  refused, others are accepted with a warning.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
 - Flipt: its server and the engine inside its SDKs do not always agree. In a file given to `prove --users`, add

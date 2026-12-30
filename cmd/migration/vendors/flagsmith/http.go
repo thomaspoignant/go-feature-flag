@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -174,7 +173,7 @@ func (q *request) flags(ctx map[string]any) ([]sentFlag, error) {
 	st := prepared.(*state) //nolint:forcetypeassert // set by Prepare
 	ids, hide := featureIDs(file), flagged(file.Extra, extraHide)
 	out := make([]sentFlag, 0, len(file.Flags))
-	for _, name := range slices.Sorted(maps.Keys(file.Flags)) {
+	for _, name := range flagOrder(file) {
 		def := file.Flags[name]
 		if q.client && flagged(def.Extra, extraServerOnly) {
 			continue
