@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
 
@@ -21,7 +23,10 @@ func newCheck() *cobra.Command {
 
 The service refuses a whole file when a part of it is invalid, and goes on with the previous flags: a flag that you wanted
 to switch off is then still on. This command fails in the same cases. It also lists the flags that "disable: true" cannot
-switch off until they have an offVariation.`,
+switch off until they have an offVariation.
+
+Users are also generated from the conditions of the file, and the vendor's own evaluator, reading the document that the
+SDKs would receive, must give the same answers as the service.`,
 		Example: "  migration check production.yaml && cp production.yaml /etc/flags/",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -49,12 +54,46 @@ func checkOne(cmd *cobra.Command, path string) error {
 	if _, err := vendors.NewEngine(file); err != nil {
 		return err
 	}
-	if _, err := v.Render(file); err != nil {
+	document, err := v.Render(file)
+	if err != nil {
+		return err
+	}
+	if err := sameAnswers(cmd, v, file, document); err != nil {
 		return err
 	}
 	cmd.Printf("%s: valid, %d flags, %d segments\n", path, len(file.Flags), len(file.Segments))
 	printNoOff(cmd, v, file)
 	return nil
+}
+
+const (
+	checkUsers   = 3000
+	checkAnswers = 1_000_000 // fewer users are generated for the files with many flags
+)
+
+// sameAnswers looks for the parts of an edited file that the service uses and that the document for the SDKs cannot
+// hold: browsers would then get another answer than servers, for example.
+func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, document []byte) error {
+	ref, err := prove.Get(v.Name())
+	if err != nil || len(file.Flags) == 0 {
+		return err
+	}
+	report, err := prove.Run(v, ref, prove.Options{
+		Raw: document, File: file, Random: max(20, min(checkUsers, checkAnswers/len(file.Flags))), MaxDifferences: 3,
+	})
+	if err != nil {
+		return fmt.Errorf("the document for the SDKs is not valid: %w", err)
+	}
+	if len(report.Differences) == 0 {
+		return nil
+	}
+	for _, d := range report.Differences {
+		user, _ := json.Marshal(d.User)
+		want, _ := json.Marshal(d.Expected.Value)
+		got, _ := json.Marshal(d.Got.Value)
+		cmd.Printf("  %s: the SDKs give %s, this service gives %s\n    user %s\n", d.Flag, want, got, user)
+	}
+	return errors.New("the SDKs and this service would not give the same answers")
 }
 
 func printNoOff(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File) {

@@ -74,7 +74,9 @@ flags are exported by LaunchDarkly or Flipt as disabled with nothing to serve: `
 and applications use their own default value.
 
 Check a file after each edit: the service refuses a whole file for one mistake, and a flag that you wanted to switch off
-would then stay on. `check` fails in the same cases, and lists the flags that need an `offVariation`.
+would then stay on. `check` fails in the same cases, and lists the flags that need an
+`offVariation`. It also generates users from the file and fails when the SDKs, reading the document they would receive,
+would not give the same answers as the service.
 
 ```bash
 migration check production.yaml

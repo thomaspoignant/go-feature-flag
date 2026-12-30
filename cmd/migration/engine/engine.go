@@ -82,6 +82,18 @@ type Resolver interface {
 	Resolve(file *flagfile.File) (*flagfile.File, error)
 }
 
+// Finisher is implemented by the dialects that change the answer of a flag, for example the type of its value for
+// one SDK. It must not change the value it receives, which is the one of the flag file. Eval.FlagKey is the flag.
+type Finisher interface {
+	Finish(e *Eval, a Answer) Answer
+}
+
+// Delegator is implemented by the dialects whose rules can serve the answer of another flag. The other vendors have
+// nothing like it, so their SDKs would never see it.
+type Delegator interface {
+	Delegates()
+}
+
 // Scope says what is being compiled: a flag or a segment.
 type Scope struct {
 	File    *flagfile.File
@@ -313,6 +325,9 @@ func (e *Eval) Flag(key string) (Answer, error) {
 	e.FlagKey = key
 	e.flags = append(e.flags, key)
 	a, err := e.eval(f)
+	if d, ok := e.Engine.dialect.(Finisher); ok && err == nil {
+		a = d.Finish(e, a)
+	}
 	e.flags = e.flags[:len(e.flags)-1]
 	e.FlagKey = previous
 	if err != nil {

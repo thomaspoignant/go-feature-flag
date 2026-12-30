@@ -24,6 +24,7 @@ func TestCheck(t *testing.T) {
 		{"valid", replace(flags, ", offVariation: b"), "valid, 2 flags, 0 segments\n", ""},
 		{"switched off", replace(flags, ", offVariation: b, disable: true"), "valid", ""},
 		{"nothing to serve", replace(flags, ", disable: true"), "", "set offVariation"},
+		{"a rule that serves another flag", replace(flags, ", targeting: [{flag: beta}]"), "", "cannot serve another flag"},
 		{"unknown vendor", "formatVersion: 1\nsource: {vendor: nobody}\n", "", "nobody"},
 		{"not a flag file", "{", "", "flags.yaml"},
 	}

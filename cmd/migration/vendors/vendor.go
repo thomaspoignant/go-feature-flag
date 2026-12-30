@@ -157,5 +157,17 @@ func NewEngine(file *flagfile.File) (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := v.Dialect().(engine.Delegator); !ok {
+		for key, f := range file.Flags {
+			if f == nil {
+				continue
+			}
+			delegates := func(r flagfile.Rule) bool { return r.Flag != "" }
+			if slices.ContainsFunc(f.Targeting, delegates) || (f.DefaultRule != nil && delegates(*f.DefaultRule)) {
+				return nil, fmt.Errorf("flag %q: a rule cannot serve another flag, the SDKs of %s have nothing like it", key,
+					file.Source.Vendor)
+			}
+		}
+	}
 	return engine.New(file, v.Dialect())
 }
