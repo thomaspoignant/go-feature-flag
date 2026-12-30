@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.9.0...modules/core/v0.9.1) (2026-12-30)
+
+
+### 🐛 Bug Fixes
+
+* **core:** classify percentage rollouts by positive weights ([#6819](https://github.com/thomaspoignant/go-feature-flag/issues/6819)) ([fc39384](https://github.com/thomaspoignant/go-feature-flag/commit/fc393844c5455ee312b81ec78f572ac3431ea678))
+
 ## [0.9.0](https://github.com/thomaspoignant/go-feature-flag/compare/modules/core/v0.8.5...modules/core/v0.9.0) (2026-12-29)
 
 
