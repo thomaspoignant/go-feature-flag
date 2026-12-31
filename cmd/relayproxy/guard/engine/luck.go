@@ -10,7 +10,7 @@ type luck struct {
 // check forgets the users if the source does not know them anymore.
 func (l *luck) check(s Sample) {
 	switch {
-	case len(s.Users) > 0:
+	case s.Users != nil:
 		l.known = true
 	case s.Control.Total+s.Treatment.Total > 0:
 		*l = luck{}

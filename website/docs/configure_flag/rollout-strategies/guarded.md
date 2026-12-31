@@ -254,7 +254,7 @@ A big problem is proven in a few seconds, a small one needs more users.
 
 **A step needs time and data.**
 The percentage goes up when `stepDuration` is over, `minSamples` outcomes were seen, and nothing looks suspicious. When something looks suspicious but is not proven, the step waits longer.
-Before each step a second, independent test compares the variations again. The percentage never goes up while the new variation looks worse. If it still looks worse after two more `stepDuration` for errors, or three `maxStepDuration` for latency and conversion, the release is rolled back.
+Before each step a second, independent test compares the variations again. The percentage never goes up while the new variation looks worse. If it still looks worse after two more `stepDuration` for errors, or three `maxStepDuration` for latency and conversion, the release is rolled back. A difference that comes and goes gets twice this time.
 
 **The whole service is watched too.**
 A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back only if the problem stops and comes back with the new variation. Otherwise the release continues when the incident is over.

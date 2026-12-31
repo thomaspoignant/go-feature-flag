@@ -22,7 +22,8 @@ type Sample struct {
 	Treatment Arm       `json:"treatment"`
 	Bounds    []float64 `json:"bounds,omitempty"`
 	// Users are the same outcomes, user by user, when the source knows them. Without them, a few users who are unlike the
-	// others cannot always be told from a harmful release.
+	// others cannot always be told from a harmful release. It is empty but not nil when the source knows the users, and
+	// none of these outcomes has one.
 	Users []Outcome `json:"-"`
 }
 

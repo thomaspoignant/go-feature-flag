@@ -239,7 +239,6 @@ func TestTraces_PerUser(t *testing.T) {
 	}
 }
 
-// The shapes of the traces of the OpenTelemetry Demo 3.2.0.
 func TestTraces_Users(t *testing.T) {
 	b := newBench(t, source.TracesOptions{}, metricOf(engine.KindConversion, plan.Traces{Converted: "order"}),
 		plan.Metric{Name: "latency", Type: engine.KindLatency, Traces: &plan.Traces{}},
@@ -276,6 +275,30 @@ func TestTraces_Users(t *testing.T) {
 	assert.Nil(t, got.Users, "most of the visits do not say who they are from")
 }
 
+// A deployment can lose the attribute that says who the user is.
+func TestTraces_UsersAreNotSentAnymore(t *testing.T) {
+	b := newBench(t, source.TracesOptions{}, metricOf(engine.KindConversion, plan.Traces{Converted: "order"}))
+	next := 0
+	visits := func(count int, user string) engine.Sample {
+		for range count {
+			next++
+			b.send(export("web", next, root(evaluated("a", user))))
+		}
+		return b.poll(2 * time.Second).Samples["m"]
+	}
+	for range 5 {
+		assert.Len(t, visits(100, "u").Users, 100)
+	}
+	got := visits(10, "")
+	assert.Equal(t, 10.0, got.Control.Total)
+	assert.NotNil(t, got.Users, "most of the visits still have a user")
+	assert.Empty(t, got.Users, "a visit without a user is not one more user")
+	assert.Nil(t, visits(50, "").Users)
+	assert.Nil(t, b.poll(2 * time.Second).Samples["m"].Users, "nor when nobody comes")
+	assert.Len(t, visits(60, "u").Users, 60)
+}
+
+// The shapes of the traces of the OpenTelemetry Demo 3.2.0.
 func TestTraces_OpenTelemetryDemo(t *testing.T) {
 	legacy := func(name string, kv ...any) *tracepb.Span_Event {
 		return event(name, append(kv, "feature_flag.key", flagKey, "feature_flag.variant", "b")...)

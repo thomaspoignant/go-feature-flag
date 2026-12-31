@@ -15,6 +15,21 @@ type lastCheck struct {
 	blocks []compared
 	// outcomes of the new variation in blocks
 	outcomes float64
+	// doubted and refused are when the check first refused to leave the step, whatever the difference and with a certain
+	// one. It can come and go with a few outcomes, that does not start the wait again.
+	doubted, refused time.Time
+}
+
+// expired is true when the check has refused to leave the step for too long. An uncertain difference gets twice the
+// time, but not forever.
+func (l *lastCheck) expired(at time.Time, certain bool, longest time.Duration) bool {
+	if l.doubted.IsZero() {
+		l.doubted = at
+	}
+	if certain && l.refused.IsZero() {
+		l.refused = at
+	}
+	return (certain && at.Sub(l.refused) >= longest) || at.Sub(l.doubted) >= 2*longest
 }
 
 // difference is what a check found. It is certain when it is a reason to undo the release if it lasts,

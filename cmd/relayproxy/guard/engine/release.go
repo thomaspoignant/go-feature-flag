@@ -103,7 +103,6 @@ type Release struct {
 	gaps      []float64 // the differences that were explained
 	trials    []int     // on the current step, for each monitor
 	checks    []*lastCheck
-	refused   time.Time // when a check first refused to leave the step
 	second    secondOpinion
 	// unrelated are the metrics of the incidents that went on without the new variation, probing how long it has been
 	// withdrawn for each metric. Both are for the current step.
@@ -188,8 +187,9 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 	}
 	r.unrelated, r.probing = make([]bool, len(metrics)), make([]time.Duration, len(metrics))
 	r.served = r.servedBy(r.state)
-	if r.served > 0 && !r.planned(r.served) {
-		r.second = secondOpinion{asked: true, metric: -1} // who asked, and why, is lost
+	if r.served > plan.Percentage(0) {
+		// Nobody knows if new users were already asked, and what the first ones showed.
+		r.second = secondOpinion{asked: true, metric: -1}
 	}
 	return r
 }
@@ -279,13 +279,14 @@ func (r *Release) enter(next State) {
 		return
 	}
 	r.askNewUsers(next, served)
-	r.served, r.samples, r.refused = served, 0, time.Time{}
+	r.served, r.samples = served, 0
 	clear(r.acquitted)
 	clear(r.trials)
 	clear(r.unrelated)
 	clear(r.probing)
 	for _, c := range r.checks {
 		c.forget()
+		c.doubted, c.refused = time.Time{}, time.Time{}
 	}
 }
 
@@ -410,7 +411,7 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 		if worse.text == "" || r.harmlessFor(i, worse) {
 			continue
 		}
-		if worse.certain && r.second.asked && r.second.metric == i && !r.second.answered {
+		if worse.certain && r.confirmed(i, worse) {
 			d.Cause = &d.Evidence[i]
 			r.change(d, at, StatusRolledBack, r.state.Step, "the users who just got the new variation confirm it: "+worse.text)
 			return
@@ -424,14 +425,9 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 			d.Next.Percentage = percentage
 			return
 		}
-		if !worse.certain {
-			r.refused = time.Time{}
-		} else if r.refused.IsZero() {
-			r.refused = at
-		}
 		d.Change, d.Next = false, r.state
 		d.Waiting = "the new variation looks worse than the old one: " + worse.text
-		if worse.certain && at.Sub(r.refused) >= r.longestRefusal(c.metric.Kind) {
+		if c.expired(at, worse.certain, r.longestRefusal(c.metric.Kind)) {
 			for i := range d.Evidence {
 				if d.Evidence[i].Metric == c.metric.Name {
 					d.Cause = &d.Evidence[i]
@@ -441,7 +437,6 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 		}
 		return
 	}
-	r.refused = time.Time{}
 }
 
 // longestRefusal is short for the errors. Users differ much more by their speed and by what they buy: with the same
@@ -607,12 +602,12 @@ func (r *Release) soon() bool {
 // cause (it saturates a database, it fills a queue), withdrawing it cures the service.
 func (r *Release) shared(at time.Time, d *Decision) bool {
 	_, symptom := r.sick()
-	in := r.incident
+	in, smaller := r.incident, ""
 	if in != nil && !in.probed.IsZero() && !in.innocent && r.health[in.metric].excess() < returned*in.excess {
-		symptom = "" // too small to be the same incident
+		symptom, smaller = "", symptom // too small to be the same incident
 	}
 	if symptom == "" {
-		return r.recovering(at, d)
+		return r.recovering(at, d, smaller)
 	}
 	if in == nil {
 		in = r.newIncident(at)
@@ -654,8 +649,8 @@ func (r *Release) onset() float64 {
 	return math.Min(math.Max(r.onsets*spent/(spent+healthy), spent/(spent+again.Seconds())), 1)
 }
 
-// recovering waits a bit after an incident, in case it comes back.
-func (r *Release) recovering(at time.Time, d *Decision) bool {
+// recovering waits a bit after an incident, in case it comes back. symptom is what is left of it.
+func (r *Release) recovering(at time.Time, d *Decision, symptom string) bool {
 	if r.incident == nil {
 		r.healthy += r.tick
 		return false
@@ -667,7 +662,17 @@ func (r *Release) recovering(at time.Time, d *Decision) bool {
 		r.incident = nil
 		return false
 	}
-	d.Waiting = "the service just recovered from an incident"
+	h := r.health[r.incident.metric]
+	switch {
+	case symptom != "":
+		d.Waiting = "a service-wide incident goes on, smaller than before: " + symptom
+	case !h.measurable():
+		d.Waiting = "a service-wide incident, there is too little traffic to know if it is over"
+	case h.excess() >= curedShare*r.incident.excess:
+		d.Waiting = "a service-wide incident is less visible, but nothing says that it is over"
+	default:
+		d.Waiting = "the service looks healthy again, waiting to see if the incident comes back"
+	}
 	return true
 }
 

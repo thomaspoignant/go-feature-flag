@@ -21,6 +21,10 @@ const (
 	failureMemory  = time.Minute
 	timingInterval = 15 * time.Second
 
+	// identityMemory is how many outcomes tell if the services say who the users are: a new version of one of them may
+	// not do it anymore.
+	identityMemory = 50
+
 	bucketGrowth = 1.1
 	fastest      = 0.001
 	slowest      = 60
@@ -138,7 +142,7 @@ type traceMetric struct {
 	name   string
 	kind   engine.Kind
 	sample engine.Sample
-	// identified and anonymous are how many outcomes came with a user, and without.
+	// identified and anonymous are how many of the last outcomes, about identityMemory, came with a user, and without.
 	identified, anonymous float64
 	// users are not counted before this time.
 	users map[uint64]time.Time
@@ -283,7 +287,7 @@ func (s *traceSource) Poll(_ context.Context, now time.Time) (engine.Observation
 			cumulate(m.sample.Control.Buckets)
 			cumulate(m.sample.Treatment.Buckets)
 			if m.anonymous > m.identified {
-				m.sample.Users = nil // comparing traces as if they were users would prove too much
+				m.sample.Users = nil // the few users who are known do not represent the others
 			}
 			out.Samples[m.name] = m.sample
 		}
@@ -304,6 +308,9 @@ func (s *traceSource) reset() {
 	s.exposures, s.reports = engine.Exposures{}, engine.Exposures{}
 	for _, m := range s.metrics {
 		m.sample = engine.Sample{}
+		if m.kind != engine.KindErrors {
+			m.sample.Users = []engine.Outcome{}
+		}
 		if m.kind == engine.KindLatency {
 			m.sample.Bounds = slices.Clone(durationBounds)
 			m.sample.Control.Buckets = make([]float64, len(durationBounds))
@@ -335,12 +342,8 @@ func (s *traceSource) decide(now time.Time, t *trace, expired bool) {
 			t.reported = true
 			s.count(&s.reports, t.variant)
 		}
-		if t.rank < len(userAttributes) {
-			m.identified++
-		} else {
-			m.anonymous++
-		}
-		m.record(now, t.user, o, t.variant == s.plan.To, s.receiver.opts.MaxUsers)
+		m.identify(t.rank < len(userAttributes))
+		m.record(now, t, o, t.variant == s.plan.To, s.receiver.opts.MaxUsers)
 	}
 }
 
@@ -352,7 +355,18 @@ func (s *traceSource) count(e *engine.Exposures, variant string) {
 	}
 }
 
-func (m *traceMetric) record(now time.Time, user uint64, o *outcome, treatment bool, maxUsers int) {
+func (m *traceMetric) identify(known bool) {
+	m.identified *= 1 - 1.0/identityMemory
+	m.anonymous *= 1 - 1.0/identityMemory
+	if known {
+		m.identified++
+	} else {
+		m.anonymous++
+	}
+}
+
+func (m *traceMetric) record(now time.Time, t *trace, o *outcome, treatment bool, maxUsers int) {
+	user := t.user
 	a := &m.sample.Control
 	if treatment {
 		a = &m.sample.Treatment
@@ -367,7 +381,7 @@ func (m *traceMetric) record(now time.Time, user uint64, o *outcome, treatment b
 			converted = 1
 		}
 		a.Bad += converted
-		m.sample.Users = append(m.sample.Users, engine.Outcome{User: user, Treatment: treatment, Total: 1, Bad: converted})
+		m.tell(t, engine.Outcome{User: user, Treatment: treatment, Total: 1, Bad: converted})
 	case engine.KindErrors:
 		if o.failed {
 			a.Bad++
@@ -377,11 +391,17 @@ func (m *traceMetric) record(now time.Time, user uint64, o *outcome, treatment b
 		if i, _ := slices.BinarySearch(durationBounds, o.duration); i < len(a.Buckets) {
 			a.Buckets[i]++
 		}
-		m.sample.Users = append(m.sample.Users,
-			engine.Outcome{User: user, Treatment: treatment, Total: 1, Seconds: o.duration})
+		m.tell(t, engine.Outcome{User: user, Treatment: treatment, Total: 1, Seconds: o.duration})
 		m.remember(user, now.Add(timingInterval), maxUsers)
 	}
 	a.Total++
+}
+
+// tell gives an outcome to the engine with its user. A trace is not a user: comparing traces would prove too much.
+func (m *traceMetric) tell(t *trace, o engine.Outcome) {
+	if t.rank < len(userAttributes) {
+		m.sample.Users = append(m.sample.Users, o)
+	}
 }
 
 func (m *traceMetric) remember(user uint64, until time.Time, maxUsers int) {

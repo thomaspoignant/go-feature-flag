@@ -31,12 +31,12 @@ func (r *Release) trialOf(i int, d difference, e Evidence) *trial {
 	return &trial{monitor: i, evidence: e, column: d.bound}
 }
 
-// moreUsers is the percentage that gives a second opinion, or 0.
+// moreUsers is the percentage that gives a second opinion, or 0. It is never one of the steps: this is how all the
+// controllers know that the question was asked.
 func (r *Release) moreUsers(kind Kind) float64 {
-	next, more := r.next()
 	percentage := math.Min(moreUsersTimes*r.served, moreUsersLimit)
-	if more {
-		percentage = math.Min(percentage, r.plan.Percentage(next))
+	if next, more := r.next(); more && percentage >= r.plan.Percentage(next) {
+		percentage = (r.served + r.plan.Percentage(next)) / 2
 	}
 	if kind == KindErrors || r.second.asked || percentage <= r.served {
 		return 0
@@ -74,8 +74,7 @@ func (r *Release) askNewUsers(next State, served float64) {
 		return
 	}
 	for i, c := range r.checks {
-		w, m := c.worse(r.plan.MinSamples), r.monitors[i]
-		if w.certain && c.metric.Kind != KindErrors && !m.lucky(w.detector(m)) {
+		if w := c.worse(r.plan.MinSamples); w.serious() && c.metric.Kind != KindErrors && !r.harmlessFor(i, w) {
 			r.second = secondOpinion{asked: true, metric: i, first: w}
 			return
 		}
@@ -83,31 +82,52 @@ func (r *Release) askNewUsers(next State, served float64) {
 	r.second = secondOpinion{asked: true, metric: -1}
 }
 
-// harmlessFor is true when a difference is known to come from who got the new variation.
+// harmlessFor is true when a difference is known to come from who got the new variation. That the users are too few to
+// prove a harm is not enough when the difference is serious: it can delay a rollback, not let the release go on.
 func (r *Release) harmlessFor(i int, d difference) bool {
-	if m := r.monitors[i]; m.lucky(d.detector(m)) {
+	if m := r.monitors[i]; !d.serious() && m.lucky(d.detector(m)) {
 		return true
 	}
 	if r.innocent(i, d.counts) {
 		return true
 	}
 	s := r.second
-	return s.asked && s.metric == i && (s.answered || !r.confirmed(d))
+	switch {
+	case !s.asked || s.metric != i:
+		return false
+	case s.answered: // the first users are still there, but diluted: a difference closer to the first one is a new one
+		return d.gap() < (1+s.kept(d.counts))/2*s.first.gap()
+	default:
+		return !r.sameOpinion(d)
+	}
 }
 
-// confirmed compares the users who were added with the first ones, who keep the new variation.
-func (r *Release) confirmed(d difference) bool {
-	sums := r.checks[r.second.metric].sums()
-	first := r.second.first
+// gap is the difference between the rates of the variations.
+func (d difference) gap() float64 { return math.Abs(d.counts.TreatmentRate() - d.counts.ControlRate()) }
+
+// confirmed is true when the new users show the same difference, and who they are does not explain it.
+func (r *Release) confirmed(i int, d difference) bool {
+	m := r.monitors[i]
+	return r.second.asked && !r.second.answered && r.second.metric == i && r.sameOpinion(d) && !m.lucky(d.detector(m))
+}
+
+// sameOpinion compares the users who were added with the first ones, who keep the new variation.
+func (r *Release) sameOpinion(d difference) bool {
+	sums, first := r.checks[r.second.metric].sums(), r.second.first
 	if first.bound >= len(sums) {
 		return d.certain
 	}
 	now := sums[first.bound]
-	share := func(c Counts) float64 { return c.TreatmentTotal / (c.TreatmentTotal + c.ControlTotal) }
 	gap := func(c Counts) float64 { return c.TreatmentRate() - c.ControlRate() }
-	kept := math.Min(share(first.counts)/share(now), 0.9)
+	kept := r.second.kept(now)
 	added := (gap(now) - kept*gap(first.counts)) / (1 - kept)
 	return added/gap(first.counts) >= sameOpinion
+}
+
+// kept is the share of the first users among the ones who have the new variation now.
+func (s secondOpinion) kept(now Counts) float64 {
+	share := func(c Counts) float64 { return c.TreatmentTotal / (c.TreatmentTotal + c.ControlTotal) }
+	return math.Min(share(s.first.counts)/share(now), 0.9)
 }
 
 // detector is the one that looks at the same outcomes.

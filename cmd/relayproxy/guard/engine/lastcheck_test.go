@@ -33,6 +33,31 @@ func TestLastCheckWithAHandfulOfOutcomes(t *testing.T) {
 	}
 }
 
+// A difference that is only certain from time to time does not start the wait again.
+func TestARefusalEnds(t *testing.T) {
+	const longest = 10 * time.Minute
+	tests := []struct {
+		name    string
+		certain func(minute int) bool
+		want    int
+	}{
+		{"always certain", func(int) bool { return true }, 10},
+		{"from time to time", func(i int) bool { return i%3 == 1 }, 13},
+		{"never", func(int) bool { return false }, 20},
+		{"late", func(i int) bool { return i >= 5 }, 15},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, minute := lastCheck{}, 0
+			for !l.expired(epoch.Add(time.Duration(minute)*time.Minute), tt.certain(minute), longest) {
+				minute++
+				require.Less(t, minute, 60)
+			}
+			assert.Equal(t, tt.want, minute)
+		})
+	}
+}
+
 // fill adds 60 outcomes per second to a ledger, and a constant rate of failures.
 func fill(l *ledger, from, seconds int, bad float64) {
 	for i := from; i < from+seconds; i++ {

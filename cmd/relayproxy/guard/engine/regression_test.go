@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,5 +273,80 @@ func TestAProbeSaysWhatToResume(t *testing.T) {
 	for _, wrong := range []float64{-5, 400, math.NaN()} {
 		probe.Resume = wrong
 		assert.Equal(t, 60.0, engine.NewRelease(edited, probe, time.Second).Served(), "as before this field")
+	}
+}
+
+// One failure out of one every 7 seconds, and none with the old variation, does not need minutes.
+func TestOverwhelmingEvidenceAtLowTraffic(t *testing.T) {
+	p := testPlan()
+	p.StepDuration, p.PerUser = 2*time.Minute, true
+	r := engine.NewRelease(p, engine.State{}, time.Second)
+	started, second := 0, 0
+	for ; second < 1200 && !r.State().Status.Final(); second++ {
+		served := r.State().Percentage > 0
+		if served && started == 0 {
+			started = second
+		}
+		arm := func(total, failed float64) engine.Arm {
+			return engine.Arm{Total: total, Bad: failed, Buckets: []float64{0, total, total, total, total}}
+		}
+		control, treatment := arm(4, 0), arm(0, 0)
+		if served && second%7 == 0 {
+			treatment = arm(1, 1)
+		}
+		o := engine.Observation{At: epoch.Add(time.Duration(second) * time.Second), Samples: map[string]engine.Sample{
+			"errors":     {Control: control, Treatment: treatment},
+			"latency":    {Control: control, Treatment: treatment, Bounds: bounds},
+			"conversion": {Control: control, Treatment: treatment}}}
+		if d := r.Tick(o); d.Change {
+			r.Commit(d.Next)
+		}
+	}
+	assert.Equal(t, engine.StatusRolledBack, r.State().Status)
+	assert.Contains(t, r.State().Reason, "errors: failures 100.00%")
+	assert.Less(t, second-started, 45)
+}
+
+// The reason of a wait does not say that an incident is over while it goes on.
+func TestTheReasonOfAnIncident(t *testing.T) {
+	tests := []struct {
+		name  string
+		after func(s *service) // what the service becomes once the new variation was withdrawn
+		want  string
+	}{
+		{"it is over", func(s *service) { s.errors = [2]float64{0.01, 0.01} }, "looks healthy again"},
+		{"a part of it goes on", func(s *service) { s.errors = [2]float64{0.12, 0.12} }, "goes on, smaller than before"},
+		{"nobody comes anymore", func(s *service) { s.rps, s.errors = 0.5, [2]float64{0.4, 0.4} }, "too little traffic"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := healthyService()
+			d := newDriver(testPlan(), engine.State{}, s)
+			second, withdrawn, resumed := 0, false, 0
+			d.before = func(float64) {
+				second++
+				withdrawn = withdrawn || d.release.State().Status == engine.StatusProbing
+				switch {
+				case resumed > 0:
+					tt.after(s)
+				case second >= 80 && d.release.State().Percentage > 0:
+					s.errors = [2]float64{0.4, 0.4}
+				default:
+					s.errors = [2]float64{0.01, 0.01}
+				}
+			}
+			found := false
+			for range 400 {
+				d.tick()
+				if withdrawn && d.release.State().Status == engine.StatusRamping {
+					resumed++
+				}
+				found = found || strings.Contains(d.last.Waiting, tt.want)
+				if resumed > 15 && tt.name != "it is over" { // the last seconds show it
+					assert.NotContains(t, d.last.Waiting, "looks healthy again")
+				}
+			}
+			assert.True(t, found)
+		})
 	}
 }

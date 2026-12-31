@@ -146,12 +146,29 @@ func TestDetectorFindsHarm(t *testing.T) {
 	assert.Equal(t, epoch.Add(time.Minute), s.since)
 	assert.Equal(t, Counts{ControlTotal: 600, ControlBad: 6, TreatmentTotal: 30, TreatmentBad: 18}, s.counts)
 
-	d.observe(epoch.Add(66*time.Second), Counts{ControlTotal: 10, TreatmentTotal: 2}, 1.5)
+	d.observe(epoch.Add(66*time.Second), Counts{ControlTotal: 20, TreatmentTotal: 2}, 1.5)
 	assert.Equal(t, 32.0, d.suspicion().counts.TreatmentTotal, "ticks without failure are part of the run")
 
 	d.forget()
 	assert.True(t, math.IsInf(d.evidence(), -1))
 	assert.Zero(t, d.suspicion())
+}
+
+// With one outcome per tick there is nothing to compare it with, so the ticks of a small service are put together.
+func TestDetectorWithFewOutcomes(t *testing.T) {
+	d := newDetector([]float64{3, 10, 50, 400}, 600, 1)
+	for i := range 90 {
+		c := Counts{ControlTotal: 1}
+		if i%9 == 8 {
+			c = Counts{TreatmentTotal: 1, TreatmentBad: 1}
+		}
+		d.observe(epoch.Add(time.Duration(i)*time.Second), c, 1.5)
+	}
+	assert.Greater(t, d.evidence(), math.Log(4000), "10 failures of 10, and none with the old variation")
+
+	d.step()
+	assert.Zero(t, d.block, "what comes after a step is not compared with what was before")
+	assert.True(t, d.opened.IsZero())
 }
 
 func TestDetectorHugeTicks(t *testing.T) {

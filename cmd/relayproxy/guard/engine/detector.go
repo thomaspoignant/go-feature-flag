@@ -61,6 +61,11 @@ type detector struct {
 	stepped      bool   // the next informative tick is the first one of a step
 	carry        Counts // what the rounding left out: some sources interpolate their counters
 
+	// block is what was not judged yet since opened. Its outcomes are compared with each other.
+	block     Counts
+	opened    time.Time
+	tolerated float64
+
 	logE  []float64 // per alternative, log of the budgeted sum over all the possible starts
 	cusum []run     // per alternative, the most likely start of the harm
 }
@@ -88,10 +93,32 @@ func newDetector(alternatives []float64, horizon, temper float64) *detector {
 	return d
 }
 
+const (
+	// A failure proves little next to a handful of successes of the old variation, so a tick of a small service waits
+	// for the next ones: until there are blockEnough outcomes to compare a new one with, or for blockLongest. When it
+	// ends does not depend on what is bad, which keeps the test valid.
+	blockEnough  = 20
+	blockLongest = 15 * time.Second
+)
+
 // observe adds a tick. The bad outcomes are compared given their total number (Fisher's conditional test).
 // tolerated is the odds ratio below which the release is considered harmless, it is at least 1.
 func (d *detector) observe(at time.Time, c Counts, tolerated float64) {
-	tolerated = math.Log(tolerated)
+	if d.opened.IsZero() {
+		d.opened = at
+	}
+	d.block, d.tolerated = d.block.add(c), math.Log(tolerated)
+	if (d.block.ControlTotal >= blockEnough && d.block.TreatmentTotal >= 1) || at.Sub(d.opened) >= blockLongest {
+		d.close()
+	}
+}
+
+// close judges the current block.
+func (d *detector) close() {
+	at, c, tolerated := d.opened, d.block, d.tolerated
+	if d.opened, d.block = (time.Time{}), (Counts{}); at.IsZero() {
+		return
+	}
 	whole := d.whole(c)
 	n0, x0 := whole.ControlTotal, math.Min(whole.ControlBad, whole.ControlTotal)
 	n1, x1 := whole.TreatmentTotal, math.Min(whole.TreatmentBad, whole.TreatmentTotal)
@@ -118,10 +145,14 @@ func (d *detector) whole(c Counts) Counts {
 func nearest(x float64) float64 { return math.Floor(x + 0.5) }
 
 // step announces that the percentage changed.
-func (d *detector) step() { d.stepped = true }
+func (d *detector) step() {
+	d.close()
+	d.stepped = true
+}
 
 // forget drops the evidence. It can only make the test more careful.
 func (d *detector) forget() {
+	d.opened, d.block = time.Time{}, Counts{}
 	for i := range d.logE {
 		d.logE[i], d.cusum[i] = math.Inf(-1), run{}
 	}
