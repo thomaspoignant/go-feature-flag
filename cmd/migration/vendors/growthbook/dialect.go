@@ -95,7 +95,13 @@ func newDialect() *dialect {
 var (
 	_ engine.Dialect           = &dialect{}
 	_ engine.ConditionCompiler = &dialect{}
+	_ engine.Nester            = &dialect{}
 )
+
+// Nested implements engine.Nester.
+func (*dialect) Nested(op string) bool {
+	return op == opPrerequisite || op == opElemMatch || op == opAll || op == opSize
+}
 
 // Prepare implements engine.Dialect.
 func (*dialect) Prepare(ctx map[string]any) (any, error) { return plain(ctx), nil }
@@ -280,9 +286,6 @@ func (d *dialect) compileValue(c *flagfile.Condition, scope engine.Scope) (test,
 		return d.compileNested(c, scope)
 	case opRegex, opRegexIgnore:
 		return compileRegex(c)
-	}
-	if len(c.All) > 0 {
-		return nil, errors.New("nested conditions are not possible here")
 	}
 	want, err := one(c)
 	if err != nil {

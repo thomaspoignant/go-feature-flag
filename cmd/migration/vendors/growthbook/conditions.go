@@ -104,8 +104,10 @@ func (r conditionReader) entry(key string, arg any) (flagfile.Condition, error) 
 		if key == operatorAnd {
 			return group1(cs), nil
 		}
-		// An empty list is true.
 		some := flagfile.Condition{Any: cs}
+		if len(cs) == 0 {
+			some = flagfile.Condition{} // true for everybody
+		}
 		if key == operatorNor {
 			return flagfile.Condition{Not: &some}, nil
 		}

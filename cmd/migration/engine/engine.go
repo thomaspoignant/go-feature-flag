@@ -169,6 +169,9 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 			f.rules = append(f.rules, r)
 		}
 		if def.DefaultRule != nil {
+			if def.DefaultRule.If != nil {
+				return nil, fmt.Errorf("flag %q: %w", key, errDefaultRule)
+			}
 			r, err := en.compileRule(def.DefaultRule, Scope{File: file, Flag: key})
 			if err != nil {
 				return nil, fmt.Errorf("flag %q, default rule: %w", key, err)
@@ -181,6 +184,9 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 }
 
 func (en *Engine) compileRule(def *flagfile.Rule, scope Scope) (rule, error) {
+	if err := en.checkRule(def); err != nil {
+		return rule{}, err
+	}
 	m, err := en.condition(def.If, scope)
 	if err != nil {
 		return rule{}, err
@@ -197,6 +203,9 @@ func (en *Engine) compileRule(def *flagfile.Rule, scope Scope) (rule, error) {
 func always(*Eval) (bool, error) { return true, nil }
 
 func (en *Engine) condition(c *flagfile.Condition, scope Scope) (Matcher, error) {
+	if err := en.checkForm(c); err != nil {
+		return nil, err
+	}
 	if x, ok := en.dialect.(ConditionCompiler); ok && c != nil {
 		return x.CompileCondition(c, scope)
 	}
