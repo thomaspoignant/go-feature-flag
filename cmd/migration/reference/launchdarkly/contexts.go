@@ -147,10 +147,9 @@ func (a *aims) user(r *rand.Rand) map[string]any {
 	if r.IntN(10) > 0 {
 		d.attrs("user")
 	}
-	for kind, attrs := range d {
-		if _, ok := attrs["key"].(string); !ok || attrs["key"] == "" {
-			// Hash of the kind keeps the result independent from the order of the map.
-			attrs["key"] = fmt.Sprintf("%s-%08x", kind, r.Uint32()^uint32(len(kind))) // #nosec G115
+	for _, kind := range slices.Sorted(maps.Keys(d)) { // the order of a map changes, and a seed must give the same users
+		if key, ok := d[kind]["key"].(string); !ok || key == "" {
+			d[kind]["key"] = fmt.Sprintf("%s-%08x", kind, r.Uint32())
 		}
 	}
 	out := d.context(r)
@@ -200,6 +199,10 @@ func (d draft) context(r *rand.Rand) map[string]any {
 			return attrs
 		}
 	}
+	return d.multi()
+}
+
+func (d draft) multi() map[string]any {
 	out := map[string]any{"kind": "multi"}
 	for kind, attrs := range d {
 		out[kind] = attrs
@@ -395,4 +398,50 @@ func other(r *rand.Rand, v any) any {
 		list = append(list, strings.ToUpper(s), s+" ", []any{s})
 	}
 	return list[r.IntN(len(list))]
+}
+
+// Mix implements prove.Mixer: a context with one kind, or an old user, becomes a part of one with several kinds.
+func (Reference) Mix(a, b map[string]any) map[string]any {
+	out := kindsOf(a)
+	for kind, attrs := range kindsOf(b) {
+		both := maps.Clone(attrs)
+		for name, v := range out[kind] {
+			if _, ok := both[name]; !ok {
+				both[name] = v
+			}
+		}
+		out[kind] = both
+	}
+	return out.multi()
+}
+
+// kindsOf reads the attributes of each kind of a context. What the SDK would refuse is left out.
+func kindsOf(c map[string]any) draft {
+	without := func(attrs map[string]any, names ...string) map[string]any {
+		out := maps.Clone(attrs)
+		for _, name := range names {
+			delete(out, name)
+		}
+		return out
+	}
+	switch kind, isText := c["kind"].(string); {
+	case kind == "multi":
+		d := draft{}
+		for name, v := range c {
+			if attrs, ok := v.(map[string]any); ok {
+				d[name] = maps.Clone(attrs)
+			}
+		}
+		return d
+	case isText:
+		return draft{kindOf(kind): without(c, "kind")}
+	}
+	attrs := without(c, "kind", "custom")
+	custom, _ := c["custom"].(map[string]any)
+	for name, v := range custom {
+		if _, ok := attrs[name]; !ok {
+			attrs[name] = v
+		}
+	}
+	return draft{"user": attrs}
 }

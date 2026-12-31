@@ -32,7 +32,7 @@ func oddValues(r *rand.Rand, random int) (numbers, dates, versions, addresses, t
 		all := list(s)
 		return all[r.IntN(len(all))]
 	}
-	numbers = list("12|11|13|012|+13|-13|13.|.5|-.5|+.5|1e3|1E3|1e+3|1e-3|1e400|-1e400|1e-400|0x10|0X10|0b11|0o17|" +
+	numbers = list("12|11|13|012|+13|-13|13.|.5|-.5|+.5|1e3|1E3|1e+3|1e-3|1e400|-1e400|1e9999999999|-1e9999999999|1e-400|0x10|0X10|0b11|0o17|" +
 		"0x1p5|1p5|1_3|1_000|Infinity|-Infinity|+Infinity|infinity|INFINITY|-infinity|Inf|-Inf|+Inf|inf|" +
 		"-inf|+inf|INF|NaN|nan|-0|0| 13|13 |\t13|13\n| 11|11 | |abc|13abc|1,3|12.0|12.00000000000000001|" +
 		"12.0000000000000000000001|1 3|+-13|--13|+ 13|1e|e3|.|-|+|1.2.3|13f|13n|true|null|١٣|\u00a013|" +

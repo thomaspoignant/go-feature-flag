@@ -37,9 +37,25 @@ migration prove --original production.original.json --file production.yaml --use
 
 Every user is evaluated by the vendor's own open source evaluator, by our engine, and by the vendor's evaluator reading
 the document we send to its SDKs. All must give the same value, variation and reason. Differences are printed with
-their cause, and so are the rules that no user reached, because nothing is proven for them. The command fails when an
-answer differs. With `--users`, give one evaluation context in JSON per line.
+their cause. The command fails when an answer differs. With `--users`, give one evaluation context in JSON per line.
 Everything runs on your machine: this command makes no network connection.
+
+Generated users (`--random`) miss some rules: the ones that need several unusual attributes, or an outcome of 0.1%. So
+the command then builds users for each rule and each outcome of a split that nobody reached. It changes one attribute at
+a time until our engine reaches the part, and compares these users like the others, on both paths. This takes at most
+about as long as the generated users; `--aim 5` spends five times more, `--aim 0` nothing. There is none with
+`--random 0`.
+
+What is still not reached is in the report, in three lists:
+
+- no user can reach it, with the reason: a weight of 0, a flag that is off, a rule hidden by another one, conditions that
+  contradict each other, an answer that a required flag never gives. There is nothing to prove, but look at these rules:
+  they are often mistakes in the project;
+- users reached it, but the evaluator of the vendor cannot be compared for them: not proven;
+- no user was found: not proven. One may exist.
+
+When the last two are empty, the report says "Every rule and every outcome that a user can reach was exercised." With
+`--json`, see `unreached` for each flag; `certain` is true for the first list.
 
 ## 3. Serve
 

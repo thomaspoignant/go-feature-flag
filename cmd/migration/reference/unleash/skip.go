@@ -4,6 +4,7 @@ package unleash
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -338,7 +339,10 @@ func (c *constraint) disagreement(u fields) string {
 	case kind == "NUM":
 		got, _, err := big.ParseFloat(value, 10, 0, big.ToNearestEven)
 		valid = err == nil
-		if value == "Infinity" || value == "+Infinity" || value == "-Infinity" || valid && !c.sameAsFloat64(got, value) {
+		_, err = strconv.ParseFloat(value, 64)
+		tooBig := !valid && errors.Is(err, strconv.ErrRange) // 1e9999999999 is an infinity, and no number for the Go SDK
+		if value == "Infinity" || value == "+Infinity" || value == "-Infinity" || tooBig ||
+			valid && !c.sameAsFloat64(got, value) {
 			return unusual
 		}
 	case kind == "SEMVER":

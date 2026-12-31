@@ -2,6 +2,7 @@
 package prove
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -84,6 +86,9 @@ type Options struct {
 	// MaxDifferences is how many differences are detailed, 20 by default. All of them are counted.
 	MaxDifferences int
 	Workers        int
+	// Aim is the work spent, after the random users, on users aimed at the rules and variations not reached yet. 1, the
+	// default, is about as long as the random users at most. A negative number, or no random user, turns it off.
+	Aim float64
 }
 
 // Difference is an answer that would change for a user.
@@ -95,6 +100,7 @@ type Difference struct {
 	Expected Outcome        `json:"expected"`
 	Got      Outcome        `json:"got"`
 	Why      string         `json:"why"`
+	number   int            // of the user
 }
 
 // FlagReport is the result for a flag.
@@ -103,8 +109,11 @@ type FlagReport struct {
 	Different int64 `json:"different"`
 	// OnlyReason counts the differences that have the same value and variation, for the vendors with a ReasonText.
 	OnlyReason int64 `json:"onlyReason,omitempty"`
-	// NeverServed lists the rules and variations that no user reached: they are not proven.
+	// NeverServed lists the rules and variations that were compared for no user: they are not proven.
 	NeverServed []string `json:"neverServed,omitempty"`
+	// Unreached says why no user reached a part of the flag. It has everything in NeverServed, and also the variations
+	// of weight 0 and the flags that are off.
+	Unreached []Unreached `json:"unreached,omitempty"`
 	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
 	NotCompared map[string]int64 `json:"notCompared,omitempty"`
 }
@@ -114,13 +123,16 @@ type Report struct {
 	Vendor         string                 `json:"vendor"`
 	Reference      string                 `json:"reference"`
 	Users          int64                  `json:"users"`
+	Aimed          int64                  `json:"aimed,omitempty"` // users aimed at a part not reached yet, among Users
 	UsersIdentical int64                  `json:"usersIdentical"`
 	Answers        int64                  `json:"answers"`
 	Identical      int64                  `json:"identical"`
 	NotCompared    int64                  `json:"notCompared,omitempty"`
 	Flags          map[string]*FlagReport `json:"flags"`
 	Differences    []Difference           `json:"differences,omitempty"`
-	Warnings       []vendors.Warning      `json:"warnings,omitempty"`
+	// AimStopped tells that the clock stopped the search of aimed users. Another run can then find more of them.
+	AimStopped bool              `json:"aimStopped,omitempty"`
+	Warnings   []vendors.Warning `json:"warnings,omitempty"`
 }
 
 // Exact tells if every answer was identical.
@@ -128,10 +140,12 @@ func (r *Report) Exact() bool { return r.Answers > 0 && r.Answers == r.Identical
 
 type worker struct {
 	report   Report
-	reached  map[string]map[string]bool
-	texts    bool // see ReasonText
+	reached  map[string]map[string]int  // number of the first user who reached each part
+	compared map[string]map[string]bool // the parts reached by a user whose answer was compared
+	texts    bool                       // see ReasonText
 	want     Evaluator
 	rendered Evaluator
+	number   int // of the user being compared
 }
 
 // Run compares both sides.
@@ -185,11 +199,11 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	total := len(opts.Users) + opts.Random
 	ws := make([]*worker, opts.Workers)
 	for i := range ws {
-		w := &worker{reached: map[string]map[string]bool{}}
+		w := &worker{reached: map[string]map[string]int{}, compared: map[string]map[string]bool{}}
 		_, w.texts = ref.(ReasonText)
 		w.report.Flags = map[string]*FlagReport{}
 		for _, f := range flags {
-			w.report.Flags[f], w.reached[f] = &FlagReport{}, map[string]bool{}
+			w.report.Flags[f], w.reached[f], w.compared[f] = &FlagReport{}, map[string]int{}, map[string]bool{}
 		}
 		if w.want, err = ref.New(opts.Raw); err != nil {
 			return nil, fmt.Errorf("vendor evaluator: %w", err)
@@ -201,23 +215,80 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 		defer w.rendered.Close()
 		ws[i] = w
 	}
+	run := &run{
+		en: en, file: file, ref: ref, flags: flags, opts: opts, workers: ws,
+		random: func(n int) map[string]any {
+			// One generator per user: the result does not depend on the number of workers.
+			return random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
+		},
+	}
+	run.reasons = newReasons(run)
+	started := time.Now()
+	run.compare(total, func(n int) (map[string]any, []string) {
+		return run.user(n), flags
+	})
+	stopped := run.aim(time.Since(started))
+	r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
+	r.Aimed, r.AimStopped = int64(len(run.aimed)), stopped
+	run.explain(r)
+	return r, nil
+}
+
+// run is what the users are compared with.
+type run struct {
+	en      *engine.Engine
+	file    *flagfile.File
+	ref     Reference
+	flags   []string
+	opts    Options
+	workers []*worker
+	random  func(n int) map[string]any
+	done    int // users compared
+	aimed   []aimedUser
+	reasons *reasons
+}
+
+// user gives a user again, by number.
+func (run *run) user(n int) map[string]any {
+	given := len(run.opts.Users)
+	switch {
+	case n < given:
+		return run.opts.Users[n]
+	case n < given+run.opts.Random:
+		return run.random(n)
+	}
+	return run.aimed[n-given-run.opts.Random].user
+}
+
+// reached tells if a user reached a part of a flag, and gives the number of the first one.
+func (run *run) reached(flag, label string) (first int, ok bool) {
+	for _, w := range run.workers {
+		if n, found := w.reached[flag][label]; found && (!ok || n < first) {
+			first, ok = n, true
+		}
+	}
+	return first, ok
+}
+
+func (run *run) isReached(flag, label string) bool {
+	_, ok := run.reached(flag, label)
+	return ok
+}
+
+// compare shares users between the workers. next gives a user, and the flags to compare.
+func (run *run) compare(users int, next func(n int) (map[string]any, []string)) {
 	var wg sync.WaitGroup
-	for i, w := range ws {
+	for i, w := range run.workers {
 		wg.Go(func() {
-			for n := i; n < total; n += len(ws) {
-				var user map[string]any
-				if n < len(opts.Users) {
-					user = opts.Users[n]
-				} else {
-					// One generator per user: the result does not depend on the number of workers.
-					user = random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
-				}
-				w.user(en, file, ref, flags, user, opts.MaxDifferences)
+			for n := i; n < users; n += len(run.workers) {
+				user, flags := next(n)
+				w.number = run.done + n
+				w.user(run.en, run.file, run.ref, flags, user, run.opts.MaxDifferences)
 			}
 		})
 	}
 	wg.Wait()
-	return merge(ws, vendor.Name(), ref.Version(), warnings, file, opts.MaxDifferences), nil
+	run.done += users
 }
 
 func (w *worker) user(
@@ -228,11 +299,11 @@ func (w *worker) user(
 	for _, f := range flags {
 		want := w.want.Evaluate(f, user)
 		answer := en.Evaluate(f, user)
-		w.reach(f, answer)
 		why, sdk := "", false
 		if skipper != nil {
 			why, sdk = skipper.Skip(f, user)
 		}
+		w.reach(f, answer, why == "")
 		ok := true
 		if why == "" {
 			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
@@ -264,13 +335,25 @@ func (w *worker) skip(f, why string, sdk bool) {
 	fr.NotCompared[why] += n
 }
 
-func (w *worker) reach(f string, a engine.Answer) {
-	rule := a.Reason
+func (w *worker) reach(f string, a engine.Answer, compared bool) {
+	rule, outcome := labels(a)
+	for _, label := range []string{rule, outcome} {
+		if _, ok := w.reached[f][label]; !ok {
+			w.reached[f][label] = w.number
+		}
+		if compared {
+			w.compared[f][label] = true
+		}
+	}
+}
+
+// labels names the part of the flag that gave an answer, without and with the variation.
+func labels(a engine.Answer) (rule, outcome string) {
+	rule = a.Reason
 	if a.Reason == engine.ReasonRule {
 		rule = ruleLabel(a.Rule)
 	}
-	w.reached[f][rule] = true
-	w.reached[f][rule+" → "+a.Variation] = true
+	return rule, rule + " → " + a.Variation
 }
 
 func ruleLabel(i int) string { return fmt.Sprintf("rule %d", i+1) }
@@ -291,7 +374,7 @@ func (w *worker) compare(
 	}
 	if len(w.report.Differences) < maxDiff {
 		w.report.Differences = append(w.report.Differences, Difference{
-			Flag: f, Path: path, User: user, Expected: want, Got: got, Why: explain(path, want, got, a),
+			Flag: f, Path: path, User: user, Expected: want, Got: got, Why: explain(path, want, got, a), number: w.number,
 		})
 	}
 	return false
@@ -334,10 +417,9 @@ func explain(path string, want, got Outcome, a engine.Answer) string {
 }
 
 func merge(
-	ws []*worker, vendor, version string, warnings []vendors.Warning, file *flagfile.File, maxDiff int,
+	ws []*worker, vendor, version string, warnings []vendors.Warning, maxDiff int,
 ) *Report {
 	r := &Report{Vendor: vendor, Reference: version, Warnings: warnings, Flags: map[string]*FlagReport{}}
-	reached := map[string]map[string]bool{}
 	for _, w := range ws {
 		r.Users += w.report.Users
 		r.UsersIdentical += w.report.UsersIdentical
@@ -347,7 +429,7 @@ func merge(
 		r.Differences = append(r.Differences, w.report.Differences...)
 		for f, fr := range w.report.Flags {
 			if r.Flags[f] == nil {
-				r.Flags[f], reached[f] = &FlagReport{}, map[string]bool{}
+				r.Flags[f] = &FlagReport{}
 			}
 			r.Flags[f].Compared += fr.Compared
 			r.Flags[f].Different += fr.Different
@@ -358,50 +440,15 @@ func merge(
 				}
 				r.Flags[f].NotCompared[why] += n
 			}
-			for k := range w.reached[f] {
-				reached[f][k] = true
-			}
 		}
 	}
-	slices.SortStableFunc(r.Differences, func(a, b Difference) int { return strings.Compare(a.Flag, b.Flag) })
+	// Each worker keeps its first differences, so the first ones of all do not depend on the number of workers.
+	slices.SortStableFunc(r.Differences, func(a, b Difference) int { return cmp.Compare(a.number, b.number) })
 	if len(r.Differences) > maxDiff {
 		r.Differences = r.Differences[:maxDiff]
 	}
-	for f, fr := range r.Flags {
-		if def := file.Flags[f]; def != nil {
-			fr.NeverServed = missing(def, reached[f])
-		}
-	}
+	slices.SortStableFunc(r.Differences, func(a, b Difference) int { return strings.Compare(a.Flag, b.Flag) })
 	return r
-}
-
-func missing(def *flagfile.Flag, reached map[string]bool) []string {
-	if def.Disable {
-		return nil
-	}
-	var out []string
-	check := func(label string, r *flagfile.Rule) {
-		if r == nil {
-			return
-		}
-		if !reached[label] {
-			out = append(out, label)
-			return
-		}
-		if r.Split == nil || r.Flag != "" {
-			return
-		}
-		for _, b := range r.Split.Buckets {
-			if b.Weight > 0 && b.Variation != "" && !reached[label+" → "+b.Variation] {
-				out = append(out, label+" → "+b.Variation)
-			}
-		}
-	}
-	for i := range def.Targeting {
-		check(ruleLabel(i), &def.Targeting[i])
-	}
-	check(engine.ReasonDefault, def.DefaultRule)
-	return slices.Compact(out)
 }
 
 // Clone copies a context through JSON, as if it came from an HTTP request.

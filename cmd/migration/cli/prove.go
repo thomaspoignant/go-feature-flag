@@ -34,8 +34,12 @@ func newProve() *cobra.Command {
 		Long: `Replay users through the vendor's own evaluator and through the flag file, and list every difference.
 
 Each user is evaluated twice: by our engine, and by the vendor's evaluator reading the document that we send to its
-SDKs. Generated users are aimed at the conditions of the flags. The rules that no user reached are listed: they are not
-proven. The command fails when an answer differs.`,
+SDKs. Generated users get their values from the conditions of the flags. Then more users are built for each rule and
+each outcome of a split that nobody reached yet, and they are compared in the same way.
+
+The report lists what is still not reached. For some parts the reason is certain: a weight of 0, a rule hidden by
+another one, conditions that contradict each other. For the others no user was found: they are not proven. The command
+fails when an answer differs.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,
@@ -46,6 +50,8 @@ proven. The command fails when an answer differs.`,
 	f.StringVar(&o.file, "file", "", "flag file to check")
 	f.StringVar(&o.users, "users", "", "your users, one evaluation context in JSON per line")
 	f.IntVar(&o.run.Random, "random", 100_000, "number of generated users")
+	f.Float64Var(&o.run.Aim, "aim", 1, "work spent on users built for the parts not reached yet, relative to --random: "+
+		"1 takes at most about as long as the generated users, 0 is off")
 	f.Uint64Var(&o.run.Seed, "seed", 1, "seed of the generated users")
 	f.IntVar(&o.run.MaxDifferences, "show", 20, "number of differences to show")
 	f.IntVar(&o.run.Workers, "workers", 0, "number of parallel workers, one per CPU by default")
@@ -68,7 +74,9 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 	if err != nil {
 		return err
 	}
-	o.run.File = file
+	if o.run.File = file; o.run.Aim == 0 {
+		o.run.Aim = -1 // zero is the default for prove.Options
+	}
 	if o.run.Raw, err = os.ReadFile(o.original); err != nil {
 		return err
 	}
@@ -130,16 +138,16 @@ func printReport(w io.Writer, r *prove.Report) {
 	}
 	p("  users      %d, %d with %s identical (%s)", r.Users, r.UsersIdentical, what, percent(r.UsersIdentical, r.Users))
 	p("  answers    %d, %d identical (%s)", r.Answers, r.Identical, percent(r.Identical, r.Answers))
+	if r.Aimed > 0 {
+		p("  aimed      %d of these users were built for a rule or an outcome that nobody had reached", r.Aimed)
+	}
 	if r.NotCompared > 0 {
 		p("  skipped    %d answers could not be compared, they are not proven (see below)", r.NotCompared)
 	}
-	exact, unproven := 0, 0
+	exact := 0
 	for _, f := range r.Flags {
 		if f.Different == 0 && len(f.NotCompared) == 0 {
 			exact++
-		}
-		if len(f.NeverServed) > 0 {
-			unproven++
 		}
 	}
 	p("  flags      %d, %d fully identical", len(r.Flags), exact)
@@ -152,13 +160,8 @@ func printReport(w io.Writer, r *prove.Report) {
 			}
 		}
 	}
-	if unproven > 0 {
-		p("\nNo user reached these parts, so they are not proven:")
-		for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
-			if list := r.Flags[key].NeverServed; len(list) > 0 {
-				p("  %s: %s", key, strings.Join(list, ", "))
-			}
-		}
+	if r.Answers > 0 {
+		printUnreached(w, r)
 	}
 	for _, warning := range r.Warnings {
 		p("\nWarning %s%s: %s", warning.Flag, warning.Segment, warning.Message)
@@ -169,6 +172,53 @@ func printReport(w io.Writer, r *prove.Report) {
 	for _, d := range r.Differences {
 		user, _ := json.Marshal(d.User)
 		p("  %s: %s\n    user     %s\n    expected %s\n    got      %s", d.Flag, d.Why, user, show(d.Expected), show(d.Got))
+	}
+}
+
+// printUnreached lists what nobody reached: first what is not proven, then what no user can reach.
+func printUnreached(w io.Writer, r *prove.Report) {
+	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
+	var notFound, notCompared, impossible []string
+	list := func(key string, parts []string) string {
+		return fmt.Sprintf("  %s: %s", key, strings.Join(parts, ", "))
+	}
+	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
+		var parts, skipped []string
+		for _, u := range r.Flags[key].Unreached {
+			switch {
+			case u.Certain:
+				impossible = append(impossible, fmt.Sprintf("  %s: %s, %s", key, u.Part, u.Why))
+			case u.Why == prove.NotCompared:
+				skipped = append(skipped, u.Part)
+			default:
+				if _, hint, ok := strings.Cut(u.Why, prove.NotFound+": "); ok {
+					u.Part += " (" + hint + ")"
+				}
+				parts = append(parts, u.Part)
+			}
+		}
+		if len(parts) > 0 {
+			notFound = append(notFound, list(key, parts))
+		}
+		if len(skipped) > 0 {
+			notCompared = append(notCompared, list(key, skipped))
+		}
+	}
+	if len(notCompared) > 0 {
+		p("\nUsers reached these parts, but none of their answers could be compared, so they are not proven:\n%s",
+			strings.Join(notCompared, "\n"))
+	}
+	if len(notFound)+len(notCompared) == 0 {
+		p("\nEvery rule and every outcome that a user can reach was exercised.")
+	}
+	if len(notFound) > 0 {
+		p("\nNo user was found for these parts, so they are not proven:\n%s", strings.Join(notFound, "\n"))
+		if r.AimStopped {
+			p("  The search for these users was stopped because it took too long: run it again with a larger --aim.")
+		}
+	}
+	if len(impossible) > 0 {
+		p("\nNo user can reach these parts:\n%s", strings.Join(impossible, "\n"))
 	}
 }
 

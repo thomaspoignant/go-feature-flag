@@ -43,6 +43,9 @@ func TestImportThenProve(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "3000 with every flag identical (100%)")
 
+	assert.Contains(t, out, "Every rule and every outcome that a user can reach was exercised.")
+	assert.Contains(t, out, "legacy-search: every rule, the flag is switched off")
+
 	users := filepath.Join(dir, "users.ndjson")
 	require.NoError(t, os.WriteFile(users, []byte("{\"key\":\"alice\"}\n\n{\"key\":\"zoe\"}\n"), 0o600))
 	out, err = run(t, "prove", "--original", original, "--file", file, "--users", users, "--random", "0")
@@ -63,6 +66,49 @@ func TestImportThenProve(t *testing.T) {
 	out, err = run(t, "prove", "--original", original, "--file", file, "--users", users, "--random", "0", "--json")
 	require.ErrorIs(t, err, cli.ErrDifferent)
 	assert.True(t, strings.HasPrefix(out, "{"))
+}
+
+func TestProveShowsWhatIsNotReached(t *testing.T) {
+	dir := t.TempDir()
+	document := `{"features": {"flag": {"defaultValue": 0, "rules": [
+		{"condition": {"age": {"$gte": 18}, "plan": "pro"}, "force": 1, "coverage": 0.002, "hashAttribute": "id"},
+		{"condition": {"age": {"$gt": 65, "$lt": 18}}, "force": 2},
+		{"condition": {"a": {"$regex": "^b"}, "$not": {"a": {"$regex": "b"}}}, "force": 3}
+	]}}}`
+	raw := filepath.Join(dir, "raw.json")
+	require.NoError(t, os.WriteFile(raw, []byte(document), 0o600))
+	_, err := run(t, "import", "growthbook", "--input", raw, "--out", dir)
+	require.NoError(t, err)
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	file, original := files[0], strings.TrimSuffix(files[0], ".yaml")+".original.json"
+	const contradiction = "No user can reach these parts:\n  flag: rule 2, its conditions contradict each other"
+	tests := []struct {
+		name  string
+		args  []string
+		want  []string
+		never []string
+	}{
+		{"aimed", []string{"--random", "50"}, []string{
+			"of these users were built for a rule", "so they are not proven:\n  flag: rule 3\n", contradiction,
+		}, []string{"was exercised"}},
+		{"not aimed", []string{"--random", "50", "--aim", "0"}, []string{"flag: rule 1, rule 3\n", contradiction},
+			[]string{"were built", "was exercised"}},
+		{"json", []string{"--random", "50", "--json"}, []string{`"neverServed"`, `"certain": true`, `"aimed"`}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run(t, append([]string{"prove", "--original", original, "--file", file}, tt.args...)...)
+			require.NoError(t, err)
+			for _, want := range tt.want {
+				assert.Contains(t, out, want)
+			}
+			for _, never := range tt.never {
+				assert.NotContains(t, out, never)
+			}
+		})
+	}
 }
 
 func TestErrors(t *testing.T) {

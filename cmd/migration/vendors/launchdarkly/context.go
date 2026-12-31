@@ -148,7 +148,12 @@ func onlyStrings(v any) bool {
 	})
 }
 
-// parseUser reads the format used before contexts existed.
+// userAttributes are at the top of a user in the format used before contexts existed. They can also be in "custom".
+var userAttributes = []string{"avatar", "country", "email", "firstName", "ip", "lastName"} //nolint:gochecknoglobals
+
+// parseUser reads the format used before contexts existed. A map has no order: an attribute that is both at the top and
+// in "custom" gets the value that LaunchDarkly gives when the names are written in alphabetical order. See keepLast for
+// the users that the SDKs send.
 func parseUser(m map[string]any) (map[string]any, error) {
 	key, ok := m[attrKey].(string)
 	if !ok {
@@ -168,11 +173,14 @@ func parseUser(m map[string]any) (map[string]any, error) {
 	} else if m["custom"] != nil {
 		return nil, fmt.Errorf("%w: custom must be an object", errContext)
 	}
-	for _, k := range []string{attrName, "firstName", "lastName", "email", "country", "avatar", "ip"} {
+	custom, _ := m["custom"].(map[string]any)
+	for _, k := range append([]string{attrName}, userAttributes...) {
 		switch v := m[k].(type) {
 		case nil:
 		case string:
-			out[k] = v
+			if _, twice := custom[k]; !twice || k > "custom" {
+				out[k] = v
+			}
 		default:
 			return nil, fmt.Errorf("%w: %s must be a string", errContext, k)
 		}

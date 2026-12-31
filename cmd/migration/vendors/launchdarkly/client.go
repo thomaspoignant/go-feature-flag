@@ -306,7 +306,51 @@ func readContext(data []byte) (map[string]any, error) {
 		return nil, errors.New("the context is not an object")
 	}
 	_, err := parseContext(ctx)
+	keepLast(data, ctx)
 	return ctx, err
+}
+
+// keepLast removes from a user in the format before contexts what LaunchDarkly ignores when an attribute is both at the
+// top and in "custom": the last one of the text wins.
+func keepLast(data []byte, ctx map[string]any) {
+	custom, ok := ctx["custom"].(map[string]any)
+	if _, isContext := ctx[attrKind]; isContext || !ok {
+		return
+	}
+	last := lastPlaces(data)
+	for _, k := range userAttributes {
+		inside, twice := custom[k]
+		switch {
+		case !twice || ctx[k] == nil:
+		case last[k] > last["custom"]:
+			delete(custom, k)
+		default:
+			delete(ctx, k)
+			if inside == nil {
+				delete(custom, k)
+			}
+		}
+	}
+}
+
+// lastPlaces gives the order of the fields of a JSON object.
+func lastPlaces(data []byte) map[string]int {
+	out := map[string]int{}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return out
+	}
+	for place := 1; decoder.More(); place++ {
+		name, err := decoder.Token()
+		var value json.RawMessage
+		if err != nil || decoder.Decode(&value) != nil {
+			return out
+		}
+		if k, ok := name.(string); ok {
+			out[k] = place
+		}
+	}
+	return out
 }
 
 // fullKey identifies a context, with the kind of each of its parts. It is what the application signs in secure mode.

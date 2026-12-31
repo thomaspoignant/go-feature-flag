@@ -82,6 +82,7 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 	}
 	report, err := prove.Run(v, ref, prove.Options{
 		Raw: document, File: file, Random: max(20, min(checkUsers, checkAnswers/len(file.Flags))), MaxDifferences: 3,
+		Aim: -1, // it must stay fast
 	})
 	if err != nil {
 		return fmt.Errorf("the document for the SDKs is not valid: %w", err)
