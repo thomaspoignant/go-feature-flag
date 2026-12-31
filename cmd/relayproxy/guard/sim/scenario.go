@@ -96,6 +96,10 @@ type Setup struct {
 	Relays int `json:"relays"`
 	// Restart is when the first controller loses its memory, counted from the first probe. 0 never does.
 	Restart time.Duration `json:"restart"`
+	// Skew is how much the clock of each controller is ahead of the next one.
+	Skew time.Duration `json:"skew"`
+	// Dies is when the first controller stops for good, counted from the first probe. 0 never does.
+	Dies time.Duration `json:"dies"`
 	// FalseRollback is passed to the plan.
 	FalseRollback float64 `json:"falseRollback"`
 }

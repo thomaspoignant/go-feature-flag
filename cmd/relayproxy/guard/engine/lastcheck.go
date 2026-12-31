@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -11,14 +12,14 @@ import (
 type lastCheck struct {
 	metric MetricPlan
 	bounds []float64
-	ticks  []compared
-	// outcomes of the new variation in ticks
+	blocks []compared
+	// outcomes of the new variation in blocks
 	outcomes float64
 }
 
 type compared struct {
-	at     time.Time
-	counts []Counts // one per bound for a latency, a single one otherwise
+	from, at time.Time // the first and the last tick
+	counts   []Counts  // one per bound for a latency, a single one otherwise
 }
 
 const (
@@ -29,6 +30,8 @@ const (
 	doubtfulChance  = 0.05
 	// exactOutcomes is how many bad outcomes the exact test can handle, the score is as good above.
 	exactOutcomes = 5000
+	// checkBlocks is in how many blocks the outcomes of a step are grouped.
+	checkBlocks = 100
 )
 
 // observe adds the outcomes of a tick where the new variation was served. It forgets what is older than a step, as long
@@ -40,9 +43,9 @@ func (l *lastCheck) observe(at time.Time, s Sample, p Plan) {
 		if len(s.Bounds) == 0 || len(s.Control.Buckets) != len(s.Bounds) || len(s.Treatment.Buckets) != len(s.Bounds) {
 			return
 		}
-		if len(l.bounds) != len(s.Bounds) {
+		if !slices.Equal(l.bounds, s.Bounds) {
 			l.forget()
-			l.bounds = s.Bounds
+			l.bounds = slices.Clone(s.Bounds)
 		}
 		c = make([]Counts, len(s.Bounds))
 		for i := range c {
@@ -50,28 +53,36 @@ func (l *lastCheck) observe(at time.Time, s Sample, p Plan) {
 				TreatmentTotal: s.Treatment.Total, TreatmentBad: s.Treatment.Total - s.Treatment.Buckets[i]}
 		}
 	}
-	l.ticks = append(l.ticks, compared{at, c})
+	if n := len(l.blocks); n > 0 && at.Sub(l.blocks[n-1].from) < p.StepDuration/checkBlocks {
+		last := &l.blocks[n-1]
+		last.at = at
+		for i := range c {
+			last.counts[i] = last.counts[i].add(c[i])
+		}
+	} else {
+		l.blocks = append(l.blocks, compared{at, at, c})
+	}
 	l.outcomes += s.Treatment.Total
 	for {
-		age, leaving := at.Sub(l.ticks[0].at), l.ticks[0].counts[0].TreatmentTotal
+		age, leaving := at.Sub(l.blocks[0].at), l.blocks[0].counts[0].TreatmentTotal
 		if age <= p.StepDuration || (age <= p.MaxStepDuration && l.outcomes-leaving < p.MinSamples) {
 			return
 		}
 		l.outcomes -= leaving
-		l.ticks = l.ticks[1:]
+		l.blocks = l.blocks[1:]
 	}
 }
 
-func (l *lastCheck) forget() { l.ticks, l.outcomes = nil, 0 }
+func (l *lastCheck) forget() { l.blocks, l.outcomes = nil, 0 }
 
 // worse describes a difference that chance does not explain, or returns an empty string. It is certain when the
 // difference is a reason to undo the release if it lasts, not only to wait.
 func (l *lastCheck) worse(minSamples float64) (difference string, certain bool) {
-	if len(l.ticks) == 0 {
+	if len(l.blocks) == 0 {
 		return "", false
 	}
-	sums := make([]Counts, len(l.ticks[0].counts))
-	for _, t := range l.ticks {
+	sums := make([]Counts, len(l.blocks[0].counts))
+	for _, t := range l.blocks {
 		for i, c := range t.counts {
 			sums[i] = sums[i].add(c)
 		}

@@ -301,6 +301,10 @@ func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 		}
 		return nil
 	}
+	served := 0.0 // before the plan was edited
+	if r, ok := c.releases[k]; ok && !restarted(r, f.Plan) {
+		served = r.engine.Served()
+	}
 	c.drop(k)
 	var source guard.Source // none when the release is over
 	if !state.Status.Final() {
@@ -309,8 +313,10 @@ func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 			return err
 		}
 	}
-	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source,
-		engine: engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval), unwritten: f.Plan.State == nil}
+	e := engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval)
+	e.LimitTo(served) // the end of a probe must not expose more users than before it
+	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source, engine: e,
+		unwritten: f.Plan.State == nil}
 	return nil
 }
 

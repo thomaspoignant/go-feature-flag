@@ -49,7 +49,7 @@ func (l *ledger) sum(from, to time.Time, column int) (total, bad float64) {
 		return sort.Search(len(l.rows), func(i int) bool { return l.rows[i].at.After(t) }) - 1
 	}
 	a, b := index(from), index(to)
-	if b < 0 || b <= a || column >= len(l.rows[b].bad) {
+	if b < 0 || b <= a || column < 0 || column >= len(l.rows[b].bad) {
 		return 0, 0
 	}
 	total, bad = l.rows[b].total, l.rows[b].bad[column]

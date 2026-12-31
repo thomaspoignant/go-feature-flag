@@ -41,10 +41,13 @@ func (r *Relays) Tick(at time.Time, t Tick, ok bool) (done, rolledBack bool, rea
 		r.setup.Restart = 0
 	}
 	for i, e := range r.engines {
+		if i == 0 && r.setup.Dies > 0 && !r.probed.IsZero() && at.Sub(r.probed) >= r.setup.Dies {
+			continue
+		}
 		if (r.ticks+i)%readEvery == 0 && !same(e.State(), r.file) {
 			e.Commit(r.file)
 		}
-		d := e.Tick(observation(at, t, ok))
+		d := e.Tick(observation(at.Add(r.setup.Skew*time.Duration(len(r.engines)-1-i)), t, ok))
 		if !d.Change {
 			continue
 		}

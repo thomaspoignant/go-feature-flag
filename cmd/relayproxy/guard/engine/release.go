@@ -78,16 +78,23 @@ type Release struct {
 	monitors []*monitor
 	health   []*health
 
+	// The dates of the state come from the clock of whoever wrote it, which can be wrong: they only identify it. Every
+	// duration is measured with the times of the observations of this process.
 	created  time.Time
 	last     time.Time
+	entered  time.Time // when this process learned about the current state
+	exposed  time.Time // when the new variation was first served, zero before
+	arrivals arrivals
 	inState  time.Duration // how long the current state has been observed by this process, telemetry included
 	lastData time.Time
 	seen     bool
 	samples  float64 // outcomes of the new variation in the current step
 	latched  *Decision
-	rose     bool // the last change served the new variation to more users
+	rose     bool    // the last change served the new variation to more users
+	served   float64 // percentage of the current step, also while a probe withdraws it
 	incident *incident
 	trial    *trial
+	proposed proposal
 	// acquitted are the monitors whose evidence was caused by a few users, until more users get the new variation.
 	acquitted []bool
 	trials    []int // on the current step, for each monitor
@@ -99,6 +106,14 @@ type Release struct {
 	probing   []time.Duration
 	healthy   time.Duration // how long the service has been observed without an incident
 	onsets    float64       // how many incidents started
+}
+
+// proposal is what a decision changes besides the state. It only happens once the decision is written.
+type proposal struct {
+	trial     *trial
+	excess    float64 // the incident that a probe starts from
+	innocent  bool    // the incident goes on without the new variation
+	acquitted bool    // the trial acquits its metric
 }
 
 // incident is a degradation of the whole service.
@@ -167,7 +182,41 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 		}
 	}
 	r.unrelated, r.probing = make([]bool, len(metrics)), make([]time.Duration, len(metrics))
+	r.served = r.servedBy(r.state)
 	return r
+}
+
+// Served is the percentage of the current step, also while a probe withdraws the new variation.
+func (r *Release) Served() float64 { return r.served }
+
+// LimitTo tells a release resumed during a probe what was served before it, when the caller knows it: the state only
+// has the index of the step, which means something else if the steps were edited.
+func (r *Release) LimitTo(served float64) {
+	if r.state.Status == StatusProbing && served > 0 {
+		r.served = min(r.served, served)
+	}
+}
+
+// servedBy is what a state serves, or what it served before the probe.
+func (r *Release) servedBy(s State) float64 {
+	switch {
+	case s.Status != StatusProbing:
+		return s.Percentage
+	case s.Step < 0 || s.Step >= len(r.plan.Steps):
+		return r.plan.Percentage(0) // the steps were edited
+	default:
+		return r.plan.Percentage(s.Step)
+	}
+}
+
+// next is the first step above what is served. There is none when the last one has been served.
+func (r *Release) next() (step int, ok bool) {
+	for i := range r.plan.Steps {
+		if r.plan.Percentage(i) > r.served {
+			return i, true
+		}
+	}
+	return len(r.plan.Steps) - 1, false
 }
 
 // State is the last committed state.
@@ -182,29 +231,24 @@ func (r *Release) Commit(next State) {
 	if next.Step != r.state.Step || next.Status != r.state.Status {
 		r.samples = 0
 	}
-	r.adopt(next)
-	if r.state.Status == StatusProbing && r.incident != nil {
+	if r.state.Status == StatusProbing && r.trial == nil && r.incident != nil {
 		r.probing[r.incident.metric] += r.inState
 	}
+	r.adopt(next)
+	r.proposed = proposal{}
 	if next.Step != r.state.Step || next.Status != r.state.Status || next.Percentage != r.state.Percentage ||
 		!next.Since.Equal(r.state.Since) {
-		r.inState = 0
+		r.inState, r.entered = 0, r.last
 	}
-	if next.Step != r.state.Step {
-		clear(r.acquitted)
-		clear(r.trials)
-		clear(r.unrelated)
-		clear(r.probing)
-		r.refused = time.Time{}
-		for _, c := range r.checks {
-			c.forget()
-		}
-	}
+	r.enter(next)
 	if next.Percentage != r.state.Percentage {
 		r.rose = next.Percentage > r.state.Percentage
 		for _, m := range r.monitors {
 			m.step()
 		}
+	}
+	if next.Percentage > 0 && r.exposed.IsZero() {
+		r.exposed = r.last
 	}
 	r.state = next
 	if r.latched != nil && !next.Status.Final() {
@@ -215,20 +259,49 @@ func (r *Release) Commit(next State) {
 	r.latched = nil
 }
 
+// enter forgets what is only true for a step when a state serves another one.
+func (r *Release) enter(next State) {
+	served := r.served
+	if next.Status != StatusProbing || next.Step != r.state.Step {
+		served = r.servedBy(next)
+	}
+	if next.Step == r.state.Step && served == r.served {
+		return
+	}
+	r.served, r.samples, r.refused = served, 0, time.Time{}
+	clear(r.acquitted)
+	clear(r.trials)
+	clear(r.unrelated)
+	clear(r.probing)
+	for _, c := range r.checks {
+		c.forget()
+	}
+}
+
 // Tick adds the telemetry of a tick and decides what to do.
 func (r *Release) Tick(o Observation) Decision {
 	if r.created.IsZero() {
-		r.created, r.last, r.lastData = o.At, o.At, o.At
+		r.created, r.last, r.lastData, r.entered = o.At, o.At, o.At, o.At
+		if r.state.Percentage > 0 || r.state.Status == StatusProbing {
+			r.exposed = o.At
+			if r.served > r.plan.Percentage(0) {
+				r.exposed = o.At.Add(-r.plan.WarmUp) // it was served on another step before the restart
+			}
+		}
 	}
+	r.proposed = proposal{}
 	if r.state.Status.Final() {
 		return Decision{Next: r.state}
 	}
-	if o.At.Sub(r.lastData) <= r.plan.BlindAfter {
+	if o.At.Sub(r.lastData) <= r.blindAfter() {
 		r.inState += o.At.Sub(r.last) // nobody watched the rest of the time
 	}
 	r.last = o.At
 	if r.observe(o) {
-		r.lastData = o.At
+		if r.seen {
+			r.arrivals.add(o.At.Sub(r.lastData))
+		}
+		r.lastData, r.seen = o.At, true
 	}
 	d := Decision{Next: r.state}
 	for _, m := range r.monitors {
@@ -254,7 +327,7 @@ func (r *Release) Tick(o Observation) Decision {
 		d.Change, d.Next = false, r.state
 		d.Waiting = "waiting for fresh telemetry: " + stale
 	}
-	if d.Change && (d.Next.Step > r.state.Step || d.Next.Status == StatusCompleted) {
+	if d.Change && (d.Next.Percentage > r.served || d.Next.Status == StatusCompleted) {
 		r.checkLast(o.At, &d)
 	}
 	if d.Change && d.Next.Status == StatusRolledBack {
@@ -265,7 +338,10 @@ func (r *Release) Tick(o Observation) Decision {
 }
 
 func (r *Release) observe(o Observation) bool {
-	ph := phase{percentage: r.state.Percentage, sinceStep: r.inState, sinceStart: o.At.Sub(r.state.Started)}
+	ph := phase{percentage: r.state.Percentage, sinceStep: r.inState}
+	if !r.exposed.IsZero() {
+		ph.sinceStart = o.At.Sub(r.exposed)
+	}
 	fresh, counted := false, false
 	var traffic Sample
 	for i, m := range r.monitors {
@@ -302,14 +378,13 @@ func (r *Release) observe(o Observation) bool {
 			r.samples += s.Treatment.Total
 		}
 	}
-	r.seen = r.seen || fresh
 	return fresh
 }
 
 // stale returns a metric whose last sample is older than usual: nobody gets the new variation without a fresh look.
 func (r *Release) stale(at time.Time) string {
 	for _, m := range r.monitors {
-		if m.metric.Kind != kindTraffic && (m.fresh.IsZero() || at.Sub(m.fresh) > m.every+r.tick*3/2) {
+		if m.metric.Kind != kindTraffic && (m.fresh.IsZero() || at.Sub(m.fresh) > m.arrivals.interval()+r.tick*3/2) {
 			return m.metric.Name
 		}
 	}
@@ -360,6 +435,9 @@ func (r *Release) change(d *Decision, at time.Time, status Status, step int, rea
 	switch status {
 	case StatusRamping:
 		d.Next.Percentage = r.plan.Percentage(step)
+		if r.state.Status == StatusProbing {
+			d.Next.Percentage = r.served // never more than before the probe
+		}
 		if d.Next.Started.IsZero() || r.state.Status == StatusWatching {
 			d.Next.Started = at
 		}
@@ -376,14 +454,15 @@ func (r *Release) watch(at time.Time, d *Decision) {
 	switch {
 	case !r.seen:
 		d.Waiting = "no telemetry yet, nobody gets the new variation until it can be watched"
-	case at.Sub(r.lastData) > r.plan.BlindAfter:
+	case at.Sub(r.lastData) > r.blindAfter():
 		d.Waiting = "the telemetry stopped"
 	case at.Sub(r.created) < r.plan.Baseline:
 		d.Waiting = "learning what is normal"
 	case symptom != "":
 		d.Waiting = "the service is unhealthy before the release: " + symptom
 	default:
-		r.change(d, at, StatusRamping, 0, "the telemetry is flowing")
+		step, _ := r.next()
+		r.change(d, at, StatusRamping, step, "the telemetry is flowing")
 	}
 }
 
@@ -402,13 +481,34 @@ func (r *Release) concluded(at time.Time, d *Decision) bool {
 	return false
 }
 
+const (
+	// missedArrivals is how many arrivals in a row must be missing before the telemetry is said to have stopped.
+	missedArrivals = 3
+	// slowestExpected is the interval assumed until it is known: it is the default of the scrapes of Prometheus.
+	slowestExpected = time.Minute
+)
+
+// blindAfter is the one of the plan, unless the telemetry is slower than that when it works.
+func (r *Release) blindAfter() time.Duration {
+	return max(r.plan.BlindAfter, missedArrivals*max(r.arrivals.interval(), r.tick))
+}
+
+// rollbackWhenBlind is never shorter than blindAfter.
+func (r *Release) rollbackWhenBlind() time.Duration {
+	after := max(r.plan.RollbackWhenBlind, r.blindAfter())
+	if !r.arrivals.known() {
+		return max(after, missedArrivals*slowestExpected)
+	}
+	return after
+}
+
 // blind holds the percentage while nobody can tell what the release does.
 func (r *Release) blind(at time.Time, d *Decision) bool {
 	silent := at.Sub(r.lastData)
-	if silent <= r.plan.BlindAfter {
+	if silent <= r.blindAfter() {
 		return false
 	}
-	if r.plan.RollbackWhenBlind > 0 && silent > r.plan.RollbackWhenBlind {
+	if r.plan.RollbackWhenBlind > 0 && silent > r.rollbackWhenBlind() {
 		r.change(d, at, StatusRolledBack, r.state.Step,
 			fmt.Sprintf("no telemetry for %s, the release cannot be watched", silent.Round(time.Second)))
 		return true
@@ -432,6 +532,7 @@ func (r *Release) ramp(at time.Time, d *Decision) {
 	if r.samples < r.plan.MinSamples {
 		reason = fmt.Sprintf("only %.0f outcomes at %g%%, not enough to judge", r.samples, r.state.Percentage)
 	}
+	next, more := r.next()
 	switch {
 	case r.inState < r.plan.StepDuration:
 		d.Waiting = "observing the step"
@@ -440,18 +541,18 @@ func (r *Release) ramp(at time.Time, d *Decision) {
 		d.Waiting = fmt.Sprintf("%.0f outcomes of the new variation, %.0f are needed", r.samples, r.plan.MinSamples)
 	case r.fairest() && r.inState < r.plan.MaxStepDuration && !r.powerful():
 		d.Waiting = "not enough conversions yet to notice a drop"
-	case r.state.Step < len(r.plan.Steps)-1:
-		r.change(d, at, StatusRamping, r.state.Step+1, reason)
+	case more:
+		r.change(d, at, StatusRamping, next, reason)
 	default:
-		r.change(d, at, StatusCompleted, r.state.Step, reason)
+		r.change(d, at, StatusCompleted, next, reason)
 	}
 }
 
 // fairest is true on the step that splits the audience the most evenly: it is where the conversions teach the most.
 func (r *Release) fairest() bool {
-	split := func(step int) float64 { p := r.plan.Percentage(step); return min(p, 100-p) }
+	split := func(p float64) float64 { return min(p, 100-p) }
 	for i := range r.plan.Steps {
-		if split(i) > split(r.state.Step) {
+		if split(r.plan.Percentage(i)) > split(r.state.Percentage) {
 			return false
 		}
 	}
@@ -463,7 +564,13 @@ func (r *Release) powerful() bool {
 }
 
 // soon is true when the percentage changed so recently that what happens now may be a consequence.
-func (r *Release) soon() bool { return r.inState <= r.plan.Settle+healthWindow }
+func (r *Release) soon() bool {
+	late := time.Duration(0)
+	for _, m := range r.monitors {
+		late = max(late, m.delayed())
+	}
+	return r.inState <= r.plan.Settle+healthWindow+late
+}
 
 // shared handles the incidents that hurt both variations: comparing them says nothing. If the new variation is the
 // cause (it saturates a database, it fills a queue), withdrawing it cures the service.
@@ -481,7 +588,7 @@ func (r *Release) shared(at time.Time, d *Decision) bool {
 	}
 	r.goesOn(at)
 	switch {
-	case !in.innocent && r.probing[in.metric] >= probingLimit*r.plan.Probe:
+	case !in.innocent && r.probing[in.metric] >= probingLimit*(r.plan.Probe+r.monitors[in.metric].delayed()):
 		d.Waiting = "a service-wide incident, the new variation has been withdrawn for too long already: " + symptom
 	case in.innocent:
 		d.Waiting = "a service-wide incident that the release does not cause: " + symptom
@@ -497,13 +604,12 @@ func (r *Release) shared(at time.Time, d *Decision) bool {
 
 func (r *Release) withdraw(at time.Time, d *Decision, symptom string) {
 	in := r.incident
-	in.excess = r.health[in.metric].excess()
 	if !in.probed.IsZero() && in.chance <= coincidence {
 		r.change(d, at, StatusRolledBack, r.state.Step,
 			"the whole service degrades each time the new variation is served: "+symptom)
 		return
 	}
-	in.probed = at
+	r.proposed.excess = r.health[in.metric].excess()
 	r.change(d, at, StatusProbing, r.state.Step,
 		"the whole service degraded, withdrawing the new variation to find out if it is the cause: "+symptom)
 }
@@ -549,15 +655,16 @@ func (r *Release) probe(at time.Time, d *Decision) {
 		}
 		return
 	}
-	h := r.health[in.metric]
+	h, late := r.health[in.metric], r.monitors[in.metric].delayed()
 	// The time is not the same for each probe, so an incident that comes and goes regularly does not stay in step.
-	least := r.plan.Settle + healthWindow + time.Duration(in.probed.UnixNano()/int64(r.tick)*7%11)*time.Second
+	extra := uint64(r.state.Since.Unix()) * 7 % 11 //nolint:gosec // any number, the same for all the controllers
+	least := r.plan.Settle + healthWindow + time.Duration(extra)*time.Second
 	switch {
-	case r.inState < least || !h.covers(r.state.Since.Add(r.plan.Settle)):
+	case r.inState < least || !h.covers(r.entered.Add(r.plan.Settle+late)):
 	case h.measurable() && h.cured(in.excess):
 		r.change(d, at, StatusRamping, r.state.Step, "the service recovered, serving the new variation again to confirm")
-	case r.inState > r.plan.Probe+r.plan.Settle && h.measurable(), r.inState > r.plan.MaxStepDuration:
-		in.innocent = true
+	case r.inState > r.plan.Probe+r.plan.Settle+2*late && h.measurable(), r.inState > r.plan.MaxStepDuration:
+		r.proposed.innocent = true
 		r.change(d, at, StatusRamping, r.state.Step, "still degraded without the new variation, the release is not the cause")
 	}
 }
@@ -574,33 +681,58 @@ func (r *Release) longestProbe() time.Duration {
 // adopt follows the incident or the trial through a new state. Whichever controller decided it, all of them see the
 // same telemetry and draw the same conclusions.
 func (r *Release) adopt(next State) {
-	mine := r.trial != nil
-	if next.Status != StatusProbing {
-		r.trial = nil
+	in, p := r.incident, r.proposed
+	if next.Status == StatusProbing {
+		r.adoptProbe(next)
+		return
 	}
-	in := r.incident
+	t := r.trial
+	r.trial = nil
+	if next.Status != StatusRamping || r.state.Status != StatusProbing {
+		return
+	}
 	switch {
-	case next.Status == StatusProbing && r.trial == nil:
-		if in == nil {
-			in = r.newIncident(next.Since)
+	case t != nil:
+		if p.acquitted {
+			r.acquitted[t.monitor] = true
 		}
-		if in != nil {
-			r.goesOn(next.Since)
-			in.probed = next.Since
-		}
-	case next.Status != StatusRamping || r.state.Status != StatusProbing:
-	case mine:
 	case in == nil:
 		if metric, symptom := r.sick(); symptom != "" {
 			r.unrelated[metric] = true
 		}
-	case r.health[in.metric].cured(in.excess):
+	case !p.innocent && r.health[in.metric].cured(in.excess):
 		// what has lasted for long is unlikely to stop just now
-		withdrawn, lasted := r.inState.Seconds(), (in.probed.Sub(in.start) + healthWindow).Seconds()
+		withdrawn := max(r.inState, r.plan.Settle+healthWindow).Seconds()
+		lasted := (max(in.probed.Sub(in.start), 0) + healthWindow).Seconds()
 		in.chance *= withdrawn / (withdrawn + lasted)
-		in.over = next.Since
+		in.over = r.last
 	default:
 		in.innocent, r.unrelated[in.metric] = true, true
+	}
+}
+
+// adoptProbe starts a trial if this is what was proposed, or else blames a service-wide incident.
+func (r *Release) adoptProbe(next State) {
+	if r.state.Status == StatusProbing && next.Step == r.state.Step && r.trial != nil {
+		return
+	}
+	if t := r.proposed.trial; t != nil && next.Step == r.state.Step {
+		r.trial = t
+		r.trials[t.monitor]++
+		return
+	}
+	r.trial = nil
+	in := r.incident
+	if in == nil {
+		in = r.newIncident(r.last)
+	}
+	if in == nil {
+		return
+	}
+	r.goesOn(r.last)
+	in.probed = r.last
+	if r.proposed.excess > 0 {
+		in.excess = r.proposed.excess
 	}
 }
 

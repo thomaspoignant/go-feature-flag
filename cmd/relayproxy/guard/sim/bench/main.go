@@ -31,6 +31,8 @@ func main() {
 	harsh := flag.Bool("harsh", false, "draw the harsher catalogue")
 	relays := flag.Int("relays", 1, "number of controllers that run the release")
 	restart := flag.Duration("restart", 0, "restart a controller that long after the first probe")
+	skew := flag.Duration("skew", 0, "how much the clock of each controller is ahead of the next one")
+	dies := flag.Duration("dies", 0, "stop the first controller that long after the first probe")
 	scrape := flag.Duration("scrape", 0, "time between two scrapes of the telemetry, 0 reads it each second")
 	verbose := flag.Bool("v", false, "print the releases that went wrong")
 	scenarios := flag.String("scenarios", "", "JSON array of scenarios to run instead of the generated ones")
@@ -38,7 +40,7 @@ func main() {
 	flag.Parse()
 
 	setup := sim.Setup{StepDuration: *step, PerUser: *perUser, Scrape: *scrape,
-		Relays: *relays, Restart: *restart}.WithDefaults()
+		Relays: *relays, Restart: *restart, Skew: *skew, Dies: *dies}.WithDefaults()
 	var jobs []job
 	if *scenarios != "" {
 		jobs = readJobs(*scenarios, *seed)
@@ -75,7 +77,7 @@ func newPolicy(name string, setup sim.Setup) sim.Policy {
 		return &sim.Clock{Setup: setup}
 	case name == "pager":
 		return sim.NewPager(setup)
-	case setup.Relays > 1 || setup.Restart > 0:
+	case setup.Relays > 1 || setup.Restart > 0 || setup.Dies > 0:
 		return sim.NewRelays(setup)
 	default:
 		return sim.NewGuarded(setup)

@@ -195,3 +195,22 @@ func TestScenarioJSON(t *testing.T) {
 	assert.Equal(t, want, got)
 	assert.Error(t, json.Unmarshal([]byte(`{"swingPeriod":"soon"}`), &got))
 }
+
+// The first controller has a clock 10 minutes ahead and dies in the middle of the first probe.
+func TestSkewedWriterDies(t *testing.T) {
+	for _, skew := range []time.Duration{-10 * time.Minute, 0, 10 * time.Minute} {
+		t.Run(skew.String(), func(t *testing.T) {
+			setup := fast()
+			setup.Relays, setup.Skew, setup.Dies = 2, skew, 3*time.Second
+			undone := 0
+			for seed := range uint64(25) {
+				shared := sim.Scenario{Service: shop(), Harmful: true,
+					Effects: []sim.Effect{{FromLoad: 25, Shared: true, Errors: 0.5}}}
+				if r := sim.Run(shared, setup, sim.NewRelays(setup), seed, 30*time.Minute, nil); r.RolledBack {
+					undone++
+				}
+			}
+			assert.GreaterOrEqual(t, undone, 24)
+		})
+	}
+}

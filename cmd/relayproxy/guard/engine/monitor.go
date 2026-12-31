@@ -72,9 +72,10 @@ type monitor struct {
 	ledger  ledger
 	crowd   crowd
 	last    time.Time
-	fresh   time.Time     // the last sample with outcomes
-	every   time.Duration // between two of them
+	fresh   time.Time // the last sample with outcomes
 	tick    time.Duration
+
+	arrivals arrivals
 
 	traffic traffic
 
@@ -150,8 +151,7 @@ func (m *monitor) step() {
 func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	if s.Control.Total+s.Treatment.Total > 0 {
 		if !m.fresh.IsZero() {
-			// the longest interval of late, the telemetry may only change at each scrape
-			m.every = min(max(at.Sub(m.fresh), m.every*9/10), m.plan.BlindAfter)
+			m.arrivals.add(at.Sub(m.fresh))
 		}
 		m.fresh = at
 	}
@@ -240,6 +240,10 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 	}
 	if !slices.Equal(m.bounds, s.Bounds) {
 		m.bounds, m.history, m.cuts = slices.Clone(s.Bounds), make([]float64, len(s.Bounds)+1), nil
+		m.ledger = ledger{}
+		for _, d := range m.detectors {
+			d.forget() // the counts of different bounds do not add up
+		}
 	}
 	if len(s.Bounds) == 0 {
 		return
@@ -430,12 +434,16 @@ func claim(c Counts) float64 {
 	return (c.TreatmentBad - c.TreatmentTotal*c.ControlRate()) / (c.TreatmentTotal + c.ControlTotal)
 }
 
-// column is where the ledger has the outcomes of a detector.
+// column is where the ledger has the outcomes of a detector, or -1.
 func (m *monitor) column(i int) int {
-	if m.metric.Kind == KindLatency {
+	switch {
+	case m.metric.Kind != KindLatency:
+		return 0
+	case i >= len(m.cuts):
+		return -1 // the bounds of the histogram just changed
+	default:
 		return m.cuts[i].control
 	}
-	return 0
 }
 
 // explained is true when the choice of the users, or a single client, can explain a difference.

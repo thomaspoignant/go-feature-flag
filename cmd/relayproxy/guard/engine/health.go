@@ -151,6 +151,9 @@ func (h *health) now() Counts {
 
 // cured is true when an incident, that added excess to the share of bad outcomes, is over.
 func (h *health) cured(excess float64) bool {
+	if !h.measurable() || excess <= 0 {
+		return false
+	}
 	now := h.now()
 	sick := now.ControlTotal * (h.before() + excess)
 	evidence := sick - now.ControlBad

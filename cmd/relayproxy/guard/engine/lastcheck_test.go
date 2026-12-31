@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLastCheckWithAHandfulOfOutcomes(t *testing.T) {
@@ -62,12 +63,14 @@ func TestTrialVerdict(t *testing.T) {
 			fill(&m.ledger, 60, 41, 2.7) // 4 points more than before, of the whole service
 			fill(&m.ledger, 101, tt.seconds, tt.without)
 			r.trial = &trial{claim: 0.04, with: window{second(60), second(100)}}
-			r.inState = r.trialTime(m)
+			r.inState, r.entered, r.last = r.trialTime(m), second(100), second(100+tt.seconds)
 			d := Decision{Next: r.state}
 			r.judge(second(100+tt.seconds), &d)
 			assert.True(t, d.Change)
 			assert.Equal(t, tt.want, d.Next.Status, d.Next.Reason)
 			assert.Contains(t, d.Next.Reason, tt.reason)
+			assert.False(t, r.acquitted[0], "nothing changes before the decision is written")
+			r.Commit(d.Next)
 			assert.Equal(t, tt.acquits, r.acquitted[0])
 		})
 	}
@@ -78,4 +81,60 @@ func TestHarmIsNotNoise(t *testing.T) {
 	fill(l, 0, 120, 0.3)
 	fill(l, 120, 60, 3)
 	assert.InDelta(t, 1, l.steadiness(window{epoch.Add(120 * time.Second), epoch.Add(180 * time.Second)}, 0), 0.3)
+}
+
+func TestHistoriesAreBounded(t *testing.T) {
+	p := Plan{StepDuration: 24 * time.Hour, Metrics: []MetricPlan{{Name: "latency", Kind: KindLatency}}}.WithDefaults()
+	bounds := []float64{0.1, 1}
+	r := NewRelease(p, State{Status: StatusRamping, Percentage: 1}, time.Second)
+	arm := Arm{Total: 100, Buckets: []float64{50, 99}}
+	for i := range 40000 {
+		r.Tick(Observation{At: epoch.Add(time.Duration(i) * time.Second),
+			Samples: map[string]Sample{"latency": {Bounds: bounds, Control: arm, Treatment: arm}}})
+	}
+	c, m, h := r.checks[0], r.monitors[0], r.health[0]
+	assert.Equal(t, 4000000.0, c.outcomes, "nothing is lost")
+	assert.LessOrEqual(t, len(c.blocks), 101)
+	assert.LessOrEqual(t, len(m.ledger.rows), 2000)
+	assert.LessOrEqual(t, len(h.window), 11)
+}
+
+// Without a single outcome to compare, a trial has no reason to undo the release.
+func TestTrialWithoutData(t *testing.T) {
+	p := Plan{Metrics: []MetricPlan{{Name: "errors", Kind: KindErrors}}, IgnoreTraffic: true}
+	r := NewRelease(p, State{Status: StatusProbing}, time.Second)
+	r.trial = &trial{claim: 0.04, with: window{epoch, epoch.Add(time.Minute)}}
+	r.inState = r.trialTime(r.monitors[0])
+	d := Decision{Next: r.state}
+	r.judge(epoch.Add(3*time.Minute), &d)
+	assert.Equal(t, StatusRamping, d.Next.Status)
+}
+
+// The number of bounds can stay the same: what was counted with the previous ones does not add up.
+func TestBoundsChange(t *testing.T) {
+	p := testLatencyPlan()
+	r := NewRelease(p, State{Status: StatusRamping, Percentage: 25}, time.Second)
+	m, second := r.monitors[0], 0
+	tick := func(bounds []float64, slower float64) {
+		second++
+		r.Tick(Observation{At: epoch.Add(time.Duration(second) * time.Second), Samples: map[string]Sample{"latency": {
+			Bounds:    bounds,
+			Control:   Arm{Total: 300, Buckets: []float64{150, 290}},
+			Treatment: Arm{Total: 100, Buckets: []float64{100 - slower, 97}}}}})
+	}
+	for range 60 {
+		tick([]float64{0.1, 1}, 50)
+	}
+	tick([]float64{0.1, 1}, 80)
+	require.Positive(t, m.evidence().suspicion)
+	require.GreaterOrEqual(t, m.column(0), 0)
+	tick([]float64{0.2, 2}, 50)
+	assert.Zero(t, m.evidence().suspicion)
+	assert.Equal(t, -1, m.column(0))
+	assert.Len(t, m.ledger.rows, 1)
+	assert.Len(t, r.checks[0].blocks, 1)
+}
+
+func testLatencyPlan() Plan {
+	return Plan{Metrics: []MetricPlan{{Name: "latency", Kind: KindLatency}}, IgnoreTraffic: true}
 }

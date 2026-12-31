@@ -386,6 +386,30 @@ func TestController_SeveralFilesInAFlagset(t *testing.T) {
 	assert.Equal(t, engine.StatusCompleted, first.state(t).Status)
 }
 
+// The file says 0% during a probe: only the running release knows what was served before.
+func TestController_StepsEditedDuringAProbe(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 12, ctl)
+	ramping := store.state(t)
+	require.Equal(t, engine.StatusRamping, ramping.Status)
+	require.InDelta(t, 10, ramping.Percentage, 0)
+
+	probing := engine.State{Status: engine.StatusProbing, Step: ramping.Step, Since: c.at, Reason: "a probe"}
+	content, err := flagfile.Apply(store.content, "yaml", "checkout", "", probing)
+	require.NoError(t, err)
+	store.content = content
+	ctl.load(t.Context())
+	require.InDelta(t, 10, ctl.releases[ctl.opts.Targets[0].key("checkout", "")].engine.Served(), 0)
+
+	store.content = []byte(strings.Replace(string(content), "steps: [10, 50, 100]", "steps: [80, 100]", 1))
+	ctl.load(t.Context())
+	got := ctl.releases[ctl.opts.Targets[0].key("checkout", "")].engine
+	assert.Equal(t, engine.StatusProbing, got.State().Status)
+	assert.InDelta(t, 10, got.Served(), 0)
+}
+
 func TestController_DisabledFlag(t *testing.T) {
 	disabled := flags + "  disable: true\n"
 	store := &memory{content: []byte(disabled)}

@@ -47,8 +47,7 @@ func (r *Release) doubt(at time.Time, d *Decision) bool {
 		if m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
 			continue
 		}
-		r.trial = t
-		r.trials[i]++
+		r.proposed.trial = t
 		r.change(d, at, StatusProbing, r.state.Step,
 			"withdrawing the new variation to find out if it is the cause or a few users: "+e.String())
 		return true
@@ -61,22 +60,23 @@ func (r *Release) judge(at time.Time, d *Decision) {
 	t := r.trial
 	m := r.monitors[t.monitor]
 	d.Waiting = "measuring the service without the new variation"
-	if r.inState <= r.settled(m) {
+	settled := r.settled(m) + m.delayed()
+	if r.inState <= settled {
 		return
 	}
-	without := window{r.state.Since.Add(r.settled(m)), at}
+	without := window{r.entered.Add(settled), at}
 	support := m.ledger.support(t.claim, t.with, without, t.column)
 	acquitted := max(support, m.ledger.support(t.claim*smallerClaim, t.with, without, t.column)) <= -trialAcquits
-	over := r.inState >= r.trialTime(m)
+	over := r.inState >= r.trialTime(m)+m.delayed()
 	switch {
-	case support >= trialEvidence || (over && support >= 0):
+	case support >= trialEvidence || (over && support > 0):
 		d.Cause = &t.evidence
 		r.change(d, at, StatusRolledBack, r.state.Step, t.evidence.String()+", and the service is better without it")
 	case over && !acquitted:
 		r.change(d, at, StatusRamping, r.state.Step,
 			"the service is not known well enough to blame the release or a few users")
 	case acquitted:
-		r.acquitted[t.monitor] = true
+		r.proposed.acquitted = true
 		r.change(d, at, StatusRamping, r.state.Step, "a few users explain the difference, the release is not the cause")
 	}
 }
