@@ -3,8 +3,7 @@ package statsig
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
-	"strings"
+	"slices"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
@@ -25,6 +24,13 @@ type nativeSpecs struct {
 	// IDListContents is not sent by Statsig, which has one more endpoint for the lists. The import command adds it:
 	// for each list, the hashed ids in their order.
 	IDListContents map[string][]string `json:"id_list_contents,omitempty"`
+	part
+}
+
+// part is what we keep of an object of the document next to its native fields.
+type part struct {
+	text  json.RawMessage
+	wrong []string // the fields that the Go SDK cannot read
 }
 
 // nativeSettings are the fields kept as they are in the extra fields of the flag file.
@@ -65,6 +71,14 @@ type nativeSpec struct {
 	Rules        []nativeRule    `json:"rules"`
 	DefaultValue json.RawMessage `json:"defaultValue"`
 	nativeSpecSettings
+	part
+}
+
+func (s *nativeSpec) UnmarshalJSON(data []byte) error {
+	type plain nativeSpec
+	wrong := lenient(data, (*plain)(s))
+	s.part = part{slices.Clone(data), wrong}
+	return nil
 }
 
 // nativeSpecSettings are the fields kept as they are in the extra fields of the flag.
@@ -72,7 +86,7 @@ type nativeSpecSettings struct {
 	Salt                string   `json:"salt"`
 	IDType              string   `json:"idType"`
 	Entity              string   `json:"entity"`
-	ExplicitParameters  []string `json:"explicitParameters,omitempty"`
+	ExplicitParameters  []string `json:"explicitParameters,omitzero"` // empty is not the same as none
 	IsActive            *bool    `json:"isActive,omitempty"`
 	HasSharedParams     *bool    `json:"hasSharedParams,omitempty"`
 	TargetAppIDs        []string `json:"targetAppIDs,omitempty"`
@@ -91,6 +105,14 @@ type nativeRule struct {
 	IDType         string            `json:"idType"`
 	ConfigDelegate string            `json:"configDelegate,omitempty"`
 	nativeRuleSettings
+	part
+}
+
+func (r *nativeRule) UnmarshalJSON(data []byte) error {
+	type plain nativeRule
+	wrong := lenient(data, (*plain)(r))
+	r.part = part{slices.Clone(data), wrong}
+	return nil
 }
 
 // nativeRuleSettings are the fields kept as they are in the extra fields of the rule.
@@ -100,17 +122,33 @@ type nativeRuleSettings struct {
 	IsExperimentGroup *bool  `json:"isExperimentGroup,omitempty"`
 	IsControlGroup    *bool  `json:"isControlGroup,omitempty"`
 	SamplingRate      *int   `json:"samplingRate,omitempty"`
-	// EmptySalt is not a field of Statsig: the document has an empty salt, that SDKs do not understand the same way.
-	EmptySalt bool `json:"emptySalt,omitempty"`
 }
 
 type nativeCondition struct {
 	Type             string         `json:"type"`
-	Operator         string         `json:"operator"`
-	Field            string         `json:"field"`
+	Operator         orNull         `json:"operator"`
+	Field            orNull         `json:"field"`
 	TargetValue      any            `json:"targetValue"`
 	AdditionalValues map[string]any `json:"additionalValues"`
 	IDType           string         `json:"idType"`
+	part
+}
+
+func (c *nativeCondition) UnmarshalJSON(data []byte) error {
+	type plain nativeCondition
+	wrong := lenient(data, (*plain)(c))
+	c.part = part{slices.Clone(data), wrong}
+	return nil
+}
+
+// orNull is a text that Statsig writes null when it is empty. The Python SDK drops the flags whose operator is "".
+type orNull string
+
+func (t orNull) MarshalJSON() ([]byte, error) {
+	if t == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(string(t))
 }
 
 // nativeCMAB is an Autotune AI experiment, a contextual multi-armed bandit.
@@ -124,6 +162,14 @@ type nativeCMAB struct {
 	Groups            []nativeGroup              `json:"groups"`
 	Config            map[string]nativeGroupStat `json:"config,omitzero"` // empty is not the same as none
 	nativeSpecSettings
+	part
+}
+
+func (c *nativeCMAB) UnmarshalJSON(data []byte) error {
+	type plain nativeCMAB
+	wrong := lenient(data, (*plain)(c))
+	c.part = part{slices.Clone(data), wrong}
+	return nil
 }
 
 type nativeGroup struct {
@@ -141,16 +187,15 @@ type nativeGroupStat struct {
 }
 
 func parseNative(raw []byte) (*nativeSpecs, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
+	raw, lost, err := fromV2(raw)
+	if err != nil {
 		return nil, err
 	}
-	if _, ok := top["condition_map"]; ok {
-		return nil, errors.New("this is the v2 format, use the document of /v1/download_config_specs")
-	}
-	var d nativeSpecs
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, err
+	d := nativeSpecs{}
+	d.wrong = append(lenient(raw, &d), lost...)
+	d.text = raw
+	if slices.Contains(d.wrong, "") {
+		return nil, errors.New("it is not a JSON object")
 	}
 	if !d.HasUpdates {
 		return nil, errors.New(`"has_updates" is not true, the SDKs ignore such a document`)
@@ -158,56 +203,20 @@ func parseNative(raw []byte) (*nativeSpecs, error) {
 	return &d, nil
 }
 
-// unknownFields lists the fields of the document that are not kept, once each. It also tells if a condition has a whole
-// number that a float64 rounds.
-func unknownFields(raw []byte) (out []string, rounded bool) {
-	known := map[string]string{
-		"": " has_updates time feature_gates dynamic_configs layer_configs cmab_configs id_lists layers diagnostics" +
-			" sdk_keys_to_app_ids hashed_sdk_keys_to_app_ids hashed_sdk_keys_to_entities hashed_sdk_key_used" +
-			" sdk_flags sdk_configs app_id session_replay_info id_list_contents ",
-		"spec": " name type salt enabled rules defaultvalue idtype explicitparameters entity isactive hassharedparams" +
-			" targetappids forwardallexposures version usenewlayereval samplerate higherisbetter" +
-			" targetinggatename groups config ",
-		"rule": " name id groupname salt passpercentage conditions returnvalue idtype configdelegate" +
-			" isexperimentgroup samplingrate iscontrolgroup ",
-		"condition": " type operator field targetvalue additionalvalues idtype ",
-	}
-	seen := map[string]bool{}
-	check := func(level string, o map[string]json.RawMessage) {
-		for k := range o {
-			if strings.Contains(known[level], " "+strings.ToLower(k)+" ") || seen[level+"."+k] {
-				continue
-			}
-			seen[level+"."+k] = true
-			out = append(out, strings.TrimPrefix(level+"."+k, "."))
-		}
-	}
-	each := func(data json.RawMessage, visit func(map[string]json.RawMessage)) {
-		var list []map[string]json.RawMessage
-		if json.Unmarshal(data, &list) == nil {
-			for _, o := range list {
-				visit(o)
-			}
-		}
-	}
-	var top map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &top) // already parsed once
-	check("", top)
-	for _, k := range []string{"feature_gates", "dynamic_configs", "layer_configs"} {
-		each(top[k], func(spec map[string]json.RawMessage) {
-			check("spec", spec)
-			each(spec["rules"], func(rule map[string]json.RawMessage) {
-				check("rule", rule)
-				each(rule["conditions"], func(c map[string]json.RawMessage) {
-					check("condition", c)
-					v, err := flagfile.DecodeValue(c["targetValue"])
-					rounded = rounded || err == nil && !reflect.DeepEqual(v, flagfile.Rounded(v))
-				})
-			})
-		})
-	}
-	return out, rounded
-}
+// Fields that the Go SDK knows, in lower case.
+const (
+	// The key in hashed_sdk_key_used is the one of the application that downloaded the document: SDKs refuse a
+	// document made for another key, but not one without this field.
+	knownTop = " has_updates time feature_gates dynamic_configs layer_configs cmab_configs id_lists layers diagnostics" +
+		" sdk_keys_to_app_ids hashed_sdk_keys_to_app_ids hashed_sdk_keys_to_entities hashed_sdk_key_used" +
+		" sdk_flags sdk_configs app_id session_replay_info id_list_contents "
+	knownSpec = " name type salt enabled rules defaultvalue idtype explicitparameters entity isactive hassharedparams" +
+		" targetappids forwardallexposures version usenewlayereval "
+	knownAutotune = knownSpec + "samplerate higherisbetter targetinggatename groups config "
+	knownRule     = " name id groupname salt passpercentage conditions returnvalue idtype configdelegate" +
+		" isexperimentgroup samplingrate iscontrolgroup "
+	knownCondition = " type operator field targetvalue additionalvalues idtype "
+)
 
 // object reads a value the way the SDK does: anything but an object becomes an empty object. It keeps every digit.
 func object(raw json.RawMessage) map[string]any {

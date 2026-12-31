@@ -3,6 +3,7 @@ package statsig
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -37,13 +38,13 @@ type gateAnswer struct {
 
 type configAnswer struct {
 	baseAnswer
-	Value              any      `json:"value"`
-	Group              string   `json:"group"`
-	IsDeviceBased      bool     `json:"is_device_based"`
-	IsExperimentActive *bool    `json:"is_experiment_active,omitempty"`
-	IsUserInExperiment *bool    `json:"is_user_in_experiment,omitempty"`
-	ExplicitParameters []string `json:"explicit_parameters,omitzero"`
-	GroupName          string   `json:"group_name,omitempty"`
+	Value              any       `json:"value"`
+	Group              string    `json:"group"`
+	IsDeviceBased      bool      `json:"is_device_based"`
+	IsExperimentActive *bool     `json:"is_experiment_active,omitempty"`
+	IsUserInExperiment *bool     `json:"is_user_in_experiment,omitempty"`
+	ExplicitParameters *[]string `json:"explicit_parameters,omitempty"`
+	GroupName          string    `json:"group_name,omitempty"`
 }
 
 type dynamicConfigAnswer struct {
@@ -105,6 +106,63 @@ type evaluation struct {
 	user   map[string]any
 	hash   func(string) string
 	done   map[string]*result
+	odd    oddValues
+}
+
+// oddValues are the values that only the clients see like the Go SDK, a flag file has {} for them.
+type oddValues struct {
+	// Nulls has the values that are null, by the name of the flag and the index of the rule, or -1 for the default value.
+	Nulls map[string]bool `json:"nulls"`
+	// Layers has the default values of the layers whose type is wrong: they are still given to their experiments.
+	Layers map[string]map[string]any `json:"layers"`
+	// Types has the flags whose type is wrong.
+	Types map[string]bool `json:"types"`
+}
+
+func oddValuesOf(file *flagfile.File) oddValues {
+	out := oddValues{map[string]bool{}, map[string]map[string]any{}, map[string]bool{}}
+	for key, f := range file.Flags {
+		raw, err := flagText(key, f)
+		if err != nil || isGate(key) {
+			continue // Render already refuses the file
+		}
+		var spec struct {
+			DefaultValue json.RawMessage `json:"defaultValue"`
+			Rules        []nativeRule    `json:"rules"`
+			Groups       []nativeGroup   `json:"groups"`
+		}
+		lenient(raw, &spec)
+		prefix, name := splitKey(key)
+		empty := prefix != prefixAutotune && !strings.EqualFold(typeOf(raw), typeConfig)
+		out.Types[key] = empty
+		if empty && prefix == prefixLayer {
+			out.Layers[name] = object(spec.DefaultValue)
+		}
+		values := map[int]json.RawMessage{-1: spec.DefaultValue}
+		for i, r := range spec.Rules {
+			values[i] = r.ReturnValue
+		}
+		if prefix == prefixAutotune {
+			for i, g := range spec.Groups {
+				values[i] = g.ParameterValues
+			}
+		}
+		for i, v := range values {
+			if empty || string(v) == "null" {
+				out.Nulls[valueKey(key, i)] = true
+			}
+		}
+	}
+	return out
+}
+
+func valueKey(flag string, i int) string { return strconv.Itoa(i) + " " + flag }
+
+// null forgets a value that is null for the Go SDK.
+func (ev *evaluation) null(r *result, flag string, i int) {
+	if ev.odd.Nulls[valueKey(flag, i)] {
+		r.value = nil
+	}
 }
 
 func hasher(algorithm string) (string, func(string) string) {
@@ -130,6 +188,9 @@ func djb2(name string) string {
 
 func initializeResponse(s *vendors.Snapshot, user map[string]any, key, algorithm string) *allAnswers {
 	file := s.Engine.File
+	if ids, _ := user["customIDs"].(map[string]any); text(user, "userID") == "" && len(ids) == 0 {
+		return &allAnswers{User: map[string]any{"userID": "", "customIDs": nil}} // what the Go SDK answers
+	}
 	algorithm, hash := hasher(algorithm)
 	var settings nativeSettings
 	_ = fromExtra(file.Extra, &settings) // Render already read it
@@ -142,6 +203,10 @@ func initializeResponse(s *vendors.Snapshot, user map[string]any, key, algorithm
 	seen := maps.Clone(user)
 	seen[appKey] = app // even an empty one: a client key does not have the app of the environment
 	ev := &evaluation{engine: s.Engine, file: file, user: seen, hash: hash, done: map[string]*result{}}
+	_ = json.Unmarshal(s.Cached("statsig-odd-values", func() []byte {
+		data, _ := json.Marshal(oddValuesOf(file))
+		return data
+	}), &ev.odd)
 	shown := maps.Clone(user)
 	delete(shown, "privateAttributes")
 	out := &allAnswers{
@@ -187,8 +252,12 @@ func flagOf(def *flagfile.Flag, name string) *bool {
 	return &v
 }
 
+// parameters gives nil when Statsig did not write any list.
 func parameters(def *flagfile.Flag) []string {
-	list, _ := def.Extra["explicitParameters"].([]any)
+	list, ok := def.Extra["explicitParameters"].([]any)
+	if !ok {
+		return nil
+	}
 	out := make([]string, 0, len(list))
 	for _, v := range list {
 		if s, ok := v.(string); ok {
@@ -215,13 +284,14 @@ func (ev *evaluation) config(flag, name string, settings *nativeSettings) dynami
 	if !*flagOf(def, "hasSharedParams") {
 		return out
 	}
-	out.IsInLayer, out.ExplicitParameters = &yes, parameters(def)
+	out.IsInLayer, out.ExplicitParameters = &yes, flagfile.Ptr(parameters(def))
 	for _, layer := range slices.Sorted(maps.Keys(settings.Layers)) {
 		if !slices.Contains(settings.Layers[layer], name) {
 			continue
 		}
 		if l := ev.file.Flags[prefixLayer+layer]; l != nil && l.OffVariation != nil {
 			merged := map[string]any{}
+			maps.Copy(merged, ev.odd.Layers[layer])
 			for _, v := range []any{l.Variations[*l.OffVariation], r.value} {
 				if m, ok := v.(map[string]any); ok {
 					maps.Copy(merged, m)
@@ -237,8 +307,9 @@ func (ev *evaluation) layer(flag, name string) layerAnswer {
 	r, def := ev.eval(flag), ev.file.Flags[flag]
 	out := layerAnswer{
 		configAnswer: configAnswer{
-			baseAnswer: ev.base(name, r), Value: r.value, Group: r.rule, ExplicitParameters: parameters(def),
-			IsDeviceBased: strings.EqualFold(text(def.Extra, "idType"), "stableid"),
+			baseAnswer: ev.base(name, r), Value: r.value, Group: r.rule,
+			ExplicitParameters: flagfile.Ptr(append([]string{}, parameters(def)...)),
+			IsDeviceBased:      strings.EqualFold(text(def.Extra, "idType"), "stableid"),
 		},
 		UndelegatedSecondaryExposures: r.undelegated,
 	}
@@ -251,7 +322,7 @@ func (ev *evaluation) layer(flag, name string) layerAnswer {
 	out.IsExperimentActive = flagOf(experiment, "isActive")
 	out.GroupName = d.group
 	if p := parameters(experiment); len(p) > 0 {
-		out.ExplicitParameters = p
+		out.ExplicitParameters = &p
 	}
 	return out
 }
@@ -272,9 +343,10 @@ func (ev *evaluation) eval(flag string) *result {
 	a := ev.engine.Evaluate(flag, ev.user)
 	r.value, r.idType = a.Value, text(def.Extra, "idType")
 	if prefix == prefixAutotune {
-		ev.autotune(r, def, &a)
+		ev.autotune(r, flag, def, &a)
 		return r
 	}
+	ev.null(r, flag, -1)
 	last := len(def.Targeting) - 1
 	switch a.Reason {
 	case engine.ReasonError:
@@ -292,16 +364,24 @@ func (ev *evaluation) eval(flag string) *result {
 		}
 		// Out of the percentage of the rule, the default value is served.
 		r.passed = def.OffVariation != nil && a.Variation != *def.OffVariation
+		if r.value = a.Value; r.passed {
+			ev.null(r, flag, last)
+		} else {
+			ev.null(r, flag, -1)
+		}
 	}
 	for i := range last + 1 {
 		found, failed := ev.exposed(&def.Targeting[i])
-		if failed {
+		if failed && r.failed && i == last {
 			r.exposures, r.undelegated = found, nil
 			return r
 		}
 		r.exposures = unique(append(r.exposures, found...))
 	}
 	r.undelegated = r.exposures
+	if ev.odd.Types[flag] {
+		r.undelegated, r.experiment = nil, nil // the Go SDK does not tell them
+	}
 	if a.Delegate == nil && !r.failed || last < 0 {
 		return r
 	}
@@ -363,8 +443,9 @@ func (ev *evaluation) unsupported(c *flagfile.Condition) bool {
 	return compileOperator(c.Op, c.Values, c.Extra[extraNotAList] == nil) == nil
 }
 
-func (ev *evaluation) autotune(r *result, def *flagfile.Flag, a *engine.Answer) {
+func (ev *evaluation) autotune(r *result, flag string, def *flagfile.Flag, a *engine.Answer) {
 	r.exposures = nil
+	ev.null(r, flag, -1)
 	if def.DefaultRule != nil && def.DefaultRule.Split != nil {
 		r.idType = def.DefaultRule.Split.Attribute
 	}
@@ -385,8 +466,10 @@ func (ev *evaluation) autotune(r *result, def *flagfile.Flag, a *engine.Answer) 
 	if a.Reason != engine.ReasonDefault || def.DefaultRule == nil || def.DefaultRule.Split == nil {
 		return
 	}
-	for _, b := range def.DefaultRule.Split.Buckets {
+	for i, b := range def.DefaultRule.Split.Buckets {
 		if b.Variation == a.Variation {
+			r.value = a.Value
+			ev.null(r, flag, i)
 			r.rule = text(b.Extra, "id")
 			if a.InExperiment {
 				r.rule += ":explore"

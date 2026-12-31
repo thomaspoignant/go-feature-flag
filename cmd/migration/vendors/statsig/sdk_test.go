@@ -43,6 +43,13 @@ func service(t *testing.T, raw []byte) (url, path string) {
 	return serve(t, "file: "+path), path
 }
 
+func serveFile(t *testing.T, file *flagfile.File) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "production.yaml")
+	require.NoError(t, file.Save(path))
+	return serve(t, "file: "+path)
+}
+
 func serve(t *testing.T, from string) string {
 	t.Helper()
 	vendors.Register(statsig.Vendor{})
@@ -287,8 +294,11 @@ func TestInitialize(t *testing.T) {
 		var d map[string]any
 		require.NoError(t, json.Unmarshal(reference.Reference{}.RandomEnvironment(r, 25), &d))
 		for _, group := range []string{"dynamic_configs", "layer_configs"} {
-			for _, s := range d[group].([]any) {
-				s.(map[string]any)["type"] = "dynamic_config" // else the SDK writes null instead of {}
+			list, _ := d[group].([]any)
+			for _, s := range list {
+				if s := s.(map[string]any); seed%3 == 0 {
+					s["type"] = "dynamic_config"
+				}
 			}
 		}
 		switch seed % 4 {
@@ -361,11 +371,6 @@ func TestInitialize(t *testing.T) {
 						continue
 					}
 					mine, _ := got[part].(map[string]any)[name].(map[string]any)
-					for _, a := range []any{mine, answer} {
-						if m, _ := a.(map[string]any); m != nil && m["value"] == nil {
-							m["value"] = map[string]any{} // a client makes no difference
-						}
-					}
 					require.Equal(t, answer, mine, "seed %d, %s %s for %v", seed, part, name, user)
 				}
 			}

@@ -25,11 +25,30 @@ var (
 	_ server.ContextConverter = statsig.Vendor{}
 )
 
+// full adds the fields that Statsig always writes in a condition.
+func full(condition string) string {
+	c := map[string]any{}
+	if json.Unmarshal([]byte(condition), &c) != nil {
+		return condition
+	}
+	out := strings.TrimSuffix(strings.TrimSpace(condition), "}")
+	for _, f := range [][2]string{
+		{"targetValue", "null"}, {"operator", "null"}, {"field", "null"}, {"additionalValues", "{}"},
+		{"idType", `"userID"`},
+	} {
+		if _, ok := c[f[0]]; !ok {
+			out += `,"` + f[0] + `":` + f[1]
+		}
+	}
+	return out + "}"
+}
+
 // gate builds a document with the gate "g" that has one rule for everybody who meets the condition.
 func gate(condition string) string {
-	return `{"has_updates":true,"time":1,"feature_gates":[{"name":"g","type":"feature_gate","salt":"s","enabled":true,
+	return `{"has_updates":true,"time":1,"dynamic_configs":[],"layer_configs":[],"layers":{},
+		"feature_gates":[{"name":"g","type":"feature_gate","salt":"s","enabled":true,
 		"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[{"name":"r","id":"r","salt":"r",
-		"passPercentage":100,"returnValue":true,"idType":"userID","conditions":[` + condition + `]}]}]}`
+		"passPercentage":100,"returnValue":true,"idType":"userID","conditions":[` + full(condition) + `]}]}]}`
 }
 
 func config(spec string) string {
@@ -53,12 +72,12 @@ func TestImportConditions(t *testing.T) {
 			&flagfile.Condition{Op: "pass_gate", Values: []any{"other"}}, "",
 		},
 		{
-			"bucket", `{"type":"user_bucket","operator":"any","targetValue":[1,2],"idType":"stableID",
+			"bucket", `{"type":"user_bucket","operator":"any","targetValue":[1,2],"idType":"companyID",
 				"additionalValues":{"salt":"x"}}`,
 			&flagfile.Condition{
 				Op: "any", Kind: "user_bucket", Values: []any{1.0, 2.0},
-				Split: &flagfile.Split{Method: "statsig-user-bucket", Attribute: "stableID", Salt: "x"},
-			}, "",
+				Split: &flagfile.Split{Method: "statsig-user-bucket", Attribute: "companyID", Salt: "x"},
+			}, "other capital letters",
 		},
 		{
 			"id list", `{"type":"unit_id","operator":"in_segment_list","targetValue":"vip","idType":"userID"}`,
@@ -70,7 +89,8 @@ func TestImportConditions(t *testing.T) {
 		},
 		{
 			"one value instead of a list", `{"type":"user_field","field":"email","operator":"any","targetValue":"a"}`,
-			&flagfile.Condition{Op: "any", Attribute: "email", Values: []any{"a"}, Extra: map[string]any{"notAList": true}}, "",
+			&flagfile.Condition{Op: "any", Attribute: "email", Values: []any{"a"}, Extra: map[string]any{"notAList": true}},
+			"needs a list",
 		},
 		{
 			"several gates", `{"type":"multi_pass_gate","operator":"any","targetValue":["a"]}`,
@@ -93,7 +113,9 @@ func TestImportConditions(t *testing.T) {
 			}
 			require.Len(t, warnings, 1)
 			assert.Contains(t, warnings[0].Message, tt.warning)
-			assert.Equal(t, "gate:g", warnings[0].Flag)
+			if tt.name != "bucket" { // this warning is said once for the document
+				assert.Equal(t, "gate:g", warnings[0].Flag)
+			}
 		})
 	}
 }
@@ -105,9 +127,21 @@ func TestImportWarnings(t *testing.T) {
 	tests := []struct {
 		name, document, want string
 	}{
-		{"unknown field", `{"has_updates":true,"param_stores":{}}`, `"param_stores"`},
-		{"unknown field of a rule", config(`"rules":[{"id":"r","new_field":1}]`), `"rule.new_field"`},
-		{"other type", strings.Replace(config(`"rules":[]`), `"dynamic_config"`, `"other"`, 1), "empty value"},
+		{"parameter stores", `{"has_updates":true,"param_stores":{"a":{}}}`, "parameter stores"},
+		{"environment", `{"has_updates":true,"default_environment":"dev"}`, "gives an environment"},
+		{"overrides", `{"has_updates":true,"overrides":{"a":[]}}`, "evaluate another flag"},
+		{"list in another case", `{"has_updates":true,"Feature_gates":[{"name":"g"}]}`, "will see these flags"},
+		{"autotunes in another case", `{"has_updates":true,"Cmab_configs":{"a":{}}}`, "will see these flags"},
+		{"null rule", `{"has_updates":true,"feature_gates":[{"name":"g","rules":[null]}]}`, "a null value, a rule of gate:g"},
+		{"override rule", `{"has_updates":true,"override_rules":{"r":{}}}`, `the override rule r has no "idType"`},
+		{"wrong type", `{"has_updates":true,"feature_gates":[{"name":5}]}`, "refuses the whole document"},
+		{"not a rule", config(`"rules":[5]`), "a rule is not an object"},
+		{"disabled", strings.Replace(gate(""), `"enabled":true`, `"enabled":false`, 1), "disabled and has rules"},
+		{"default of a gate", strings.Replace(gate(""), `"defaultValue":false`, `"defaultValue":true`, 1), "default value"},
+		{"rule giving false", strings.Replace(gate(""), `"returnValue":true`, `"returnValue":false`, 1), "gives false"},
+		{"no type of id", strings.Replace(gate(""), `"idType":"userID"`, `"new":1`, 1), `has no "idType"`},
+		{"other case", strings.Replace(gate(""), `"salt":"s"`, `"Salt":"s"`, 1), "case-sensitive"},
+		{"other type", strings.Replace(config(`"rules":[]`), `"dynamic_config"`, `"other"`, 1), "an empty value"},
 		{
 			"large number in a condition",
 			gate(`{"type":"user_field","field":"n","operator":"any","targetValue":[9007199254740993]}`), "2^53",
@@ -115,7 +149,10 @@ func TestImportWarnings(t *testing.T) {
 		{"missing id list", `{"has_updates":true,"id_lists":{"vip":true}}`, "content of this id list is missing"},
 		{"upper case", gate(`{"type":"PASS_GATE","targetValue":"x"}`), "lower case"},
 		{"list as value", config(`"rules":[],"defaultValue":[1]`), "not an object"},
-		{"empty salt", strings.Replace(gate(""), `"salt":"r"`, `"salt":""`, 1), "empty salt"},
+		{
+			"empty salt", strings.NewReplacer(`"salt":"r"`, `"salt":""`, `Percentage":100`, `Percentage":50`).Replace(gate("")),
+			"empty salt",
+		},
 		{"gate reading itself", gate(`{"type":"pass_gate","targetValue":"g"}`), "depends on itself"},
 		{"gate reading another", gate(loop(1)), ""},
 		{
@@ -128,7 +165,7 @@ func TestImportWarnings(t *testing.T) {
 		},
 		{
 			"hidden autotune", `{"has_updates":true,"dynamic_configs":[{"name":"a","type":"dynamic_config"}],
-				"cmab_configs":{"a":{"enabled":true}}}`, "not imported",
+				"cmab_configs":{"a":{"enabled":true}}}`, "only sees the autotune",
 		},
 		{"gate serving a config", strings.Replace(gate(""), `"id":"r"`, `"id":"r","configDelegate":"x"`, 1), "not supported"},
 	}
@@ -151,8 +188,6 @@ func TestImportWarnings(t *testing.T) {
 func TestImportErrors(t *testing.T) {
 	for name, raw := range map[string]string{
 		"empty": ``, "text": `hello`, "list": `[]`, "nothing": `{}`, "no update": `{"has_updates":false}`,
-		"v2":         `{"has_updates":true,"condition_map":{},"feature_gates":{}}`,
-		"wrong type": `{"has_updates":true,"feature_gates":[{"name":5}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := statsig.Vendor{}.Import([]byte(raw))
@@ -318,6 +353,12 @@ func TestFetch(t *testing.T) {
 func FuzzImport(f *testing.F) {
 	f.Add(reference.Reference{}.RandomEnvironment(rand.New(rand.NewPCG(1, 5)), 9))
 	f.Add([]byte(gate(`{"type":"user_bucket","operator":"any","targetValue":[1,null,"x"]}`)))
+	malformed := reference.Reference{}.MalformedEnvironment(rand.New(rand.NewPCG(3, 5)), 9)
+	f.Add(malformed)
+	if v2, err := reference.OriginalV2(malformed); err == nil {
+		f.Add(v2)
+	}
+	f.Add([]byte(`{"has_updates":true,"feature_gates":[null],"override_rules":{"a":null},"layers":null}`))
 	f.Add([]byte(`{"has_updates":true,"cmab_configs":{"a":{"enabled":true,"groups":[{"id":"x"}],"config":{"x":{}}}}}`))
 	users := []map[string]any{
 		nil, {"userID": 5}, {"userID": "a", "custom": map[string]any{"a": []any{nil}}},
@@ -343,6 +384,10 @@ func FuzzImport(f *testing.F) {
 		}
 		if !json.Valid(out) {
 			t.Fatal("not a JSON document")
+		}
+		v2, _, err := statsig.ServedDocuments(en, users)
+		if err != nil || !json.Valid(v2) {
+			t.Fatalf("an imported file must be served: %v", err)
 		}
 	})
 }

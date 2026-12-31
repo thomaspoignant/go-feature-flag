@@ -25,13 +25,33 @@ type generator struct {
 // RandomEnvironment implements prove.Reference. The same names are used by gates, configs and layers.
 func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 	g := &generator{r: r, tables: r.IntN(12) == 0}
+	doc := g.document(count)
+	g.loose(doc, pick(g, 0, 0, 200, 30), false)
+	return document(doc)
+}
+
+// MalformedEnvironment has fields with a wrong type. The Go SDK refuses the whole document, others accept it.
+func (Reference) MalformedEnvironment(r *rand.Rand, count int) []byte {
+	g := &generator{r: r, tables: r.IntN(12) == 0}
+	doc := g.document(count)
+	g.loose(doc, pick(g, 200, 50), true)
+	return document(doc)
+}
+
+// UsualEnvironment only has what the console of Statsig writes.
+func (Reference) UsualEnvironment(r *rand.Rand, count int) []byte {
+	g := &generator{r: r, tables: r.IntN(12) == 0}
+	return document(g.document(count))
+}
+
+func (g *generator) document(count int) obj {
 	g.app = pick(g, "app-1", "app-2", "")
 	lists := obj{}
 	for i := range 3 {
 		name := fmt.Sprintf("list-%d", i)
 		g.lists = append(g.lists, name)
 		ids := []string{}
-		for n := range r.IntN(25) {
+		for n := range g.r.IntN(25) {
 			ids = append(ids, hashID(fmt.Sprintf("user-%d", (n*7+i)%40)))
 		}
 		lists[name] = ids
@@ -59,12 +79,15 @@ func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 	if g.chance(25) && len(gates) > 0 {
 		gates = append(gates, g.spec(g.gates[0], "gate")) // a second definition of the same gate
 	}
-	doc := obj{
-		"has_updates": true, "time": 1700000000000 + r.Int64N(1e9), "feature_gates": gates, "dynamic_configs": configs,
+	return obj{
+		"has_updates": true, "time": 1700000000000 + g.r.Int64N(1e9), "feature_gates": gates, "dynamic_configs": configs,
 		"layer_configs": layers, "layers": layerMap, "app_id": g.app,
 		"id_lists": obj{"list-0": true}, "id_list_contents": lists, "cmab_configs": autotunes,
 		"sdk_configs": obj{"sampling_mode": "none"}, "diagnostics": obj{"dcs": 0}, "hashed_sdk_key_used": "123",
 	}
+}
+
+func document(doc obj) []byte {
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return []byte(`{"has_updates":true}`)

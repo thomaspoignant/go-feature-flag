@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"regexp"
@@ -56,7 +57,9 @@ func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error)
 		Layers  []nativeSpec        `json:"layer_configs"`
 		Lists   map[string][]string `json:"id_list_contents"`
 	}
-	if err := json.Unmarshal(raw, &d); err != nil {
+	// Fields with a wrong type are skipped.
+	var wrong *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, &d); err != nil && !errors.As(err, &wrong) {
 		return nil, err
 	}
 	base := aim{

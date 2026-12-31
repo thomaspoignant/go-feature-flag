@@ -9,10 +9,12 @@ import (
 	"time"
 )
 
-// The official SDKs do not all give the same answers. The Go SDK has its own evaluation, and this service follows it.
-// The SDKs built on the shared core (statsig-node-core, statsig-python-core, ...) read /v2 and differ in the cases
-// below, with the documents of Statsig too: they keep their own answers after the migration. The import warns because
-// an application that moves from one of them to the answers of this service can see a change.
+// The official SDKs do not all give the same answers. The Go SDK has its own evaluation, and this service
+// follows it. The SDKs built on the shared core (statsig-node-core, statsig-python-core, ...) read /v2, and the
+// legacy ones for Node and Python read /v1. They differ in the cases below, with the documents of Statsig too:
+// they keep their own answers after the migration. The import warns because an application that moves from one
+// of them to the answers of this service can see a change. Each case comes from comparing the SDKs, one
+// condition at a time.
 
 // firstMillisecond is where the core reads a time in milliseconds, below it the Go SDK reads seconds.
 const firstMillisecond = 5e9
@@ -24,14 +26,17 @@ func (im *importer) differf(key, format string, args ...any) {
 
 // coreCondition warns about a condition that the core does not understand like the Go SDK.
 func (im *importer) coreCondition(key, kind, op string, c *nativeCondition) {
-	field := strings.ToLower(c.Field)
+	name := string(c.Field)
+	field := strings.ToLower(name)
 	switch {
 	case (kind == kindUnitID || kind == kindUserBucket) && c.IDType == "":
-		im.differf(key, "without a type of id, the Go SDK reads the user id and the shared core reads nothing")
-	case kind == kindEnvironment && c.Field != field:
-		im.differf(key, "the shared core does not find the environment field %q written in lower case by the user", c.Field)
+		im.differf(key, "without a type of id, the Go SDK reads the user id. Others read nothing, but the legacy Node "+
+			"and Python SDKs read the user id when the field is missing or null")
+	case kind == kindEnvironment && name != field:
+		im.differf(key, "the shared core and the legacy Python SDK do not find the environment field %q written in lower "+
+			"case by the user", c.Field)
 	case kind == kindUserField && slices.Contains([]string{"user_id", "app_version", "user_agent"}, field):
-		im.differf(key, "for the field %q, the shared core reads a custom attribute before the field of the user", c.Field)
+		im.differf(key, "for the field %q, other SDKs can read a custom attribute before the field of the user", c.Field)
 	case kind == kindUserField && (field == "ipaddress" || field == "ip_address"):
 		im.differf(key, "the shared core does not know that the field %q is the IP address", c.Field)
 	}
@@ -54,14 +59,14 @@ func (im *importer) coreOperator(key, kind, op string, c *nativeCondition) {
 	switch op {
 	case "gt", "gte", "lt", "lte":
 		if kind == kindTime {
-			im.differf(key, "%q compares the current time in seconds in the Go SDK, and in milliseconds in the shared core", op)
+			im.differf(key, "%q compares the current time in seconds in the Go SDK, and in milliseconds in the others", op)
 		}
 	case "before", "after", "on":
 		im.coreTime(key, kind, op, c.TargetValue)
 	case opInSegment, opNotInSegment:
 		if kind == kindUserField {
-			im.differf(key, "for a user without the attribute %q, an id list makes the Go SDK give up on the whole flag; the "+
-				"shared core answers that the user is not in the list", c.Field)
+			im.differf(key, "for a user without the attribute %q, an id list makes the Go SDK give up on the whole flag; "+
+				"others answer that the user is not in the list", c.Field)
 		}
 	case "str_matches":
 		pattern, isText := c.TargetValue.(string)
@@ -86,7 +91,7 @@ func (im *importer) coreOperator(key, kind, op string, c *nativeCondition) {
 			im.differf(key, "a list has a null, which the shared core reads as the text \"null\"")
 		}
 		if slices.Contains(list, any("")) {
-			im.differf(key, "a list has an empty text, which the shared core also finds in a missing attribute")
+			im.differf(key, "a list has an empty text, which other SDKs also find in a missing attribute")
 		}
 	}
 }
@@ -113,6 +118,6 @@ func (im *importer) coreTime(key, kind, op string, target any) {
 			"shared core")
 	case op == "before" && kind != kindTime:
 		im.differf(key, `a user without the attribute, or with one that is not a date, is always "before" a date in the Go `+
-			"SDK, and never in the shared core")
+			"SDK, and never in the others")
 	}
 }

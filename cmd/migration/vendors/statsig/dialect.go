@@ -111,13 +111,58 @@ func gateMatcher(c *flagfile.Condition) engine.Matcher {
 	return func(e *engine.Eval) (bool, error) {
 		a, err := e.Flag(key)
 		if err != nil {
-			if c.Op == opGateOff && errors.Is(err, errUnsupported) {
+			if c.Op == opGateOff && errors.Is(err, errUnsupported) && !givesUp(e, key, map[string]bool{}) {
 				return true, nil
 			}
 			return false, err
 		}
 		return (a.Value == true) != fail, nil
 	}
+}
+
+// givesUp tells if a gate with an unsupported condition also has one that makes the Go SDK give up. That SDK checks all
+// the conditions of a rule and the engine stops at the first error, which only an autotune can see. seen has the
+// gates that were checked, and true for the ones in progress: the Go SDK gives up on a cycle.
+func givesUp(e *engine.Eval, key string, seen map[string]bool) bool {
+	if result, ok := seen[key]; ok {
+		return result
+	}
+	a, err := e.Flag(key)
+	if err == nil {
+		return false
+	}
+	f := e.FlagDef(key)
+	if !errors.Is(err, errUnsupported) {
+		return true
+	}
+	if a.ErrorRule < 0 || a.ErrorRule >= len(f.Targeting) {
+		return false
+	}
+	seen[key] = true
+	for _, c := range conditionsOf(f.Targeting[a.ErrorRule].If) {
+		if gate, ok := first(c.Values).(string); ok && (c.Op == opPassGate || c.Op == opFailGate) {
+			if givesUp(e, prefixGate+gate, seen) {
+				return true
+			}
+			continue
+		}
+		match, err := dialect{}.CompileOp(c, engine.Scope{File: e.Engine.File, Flag: key})
+		if err != nil {
+			return true
+		}
+		if _, err = match(e); err != nil && !errors.Is(err, errUnsupported) {
+			return true
+		}
+	}
+	seen[key] = false
+	return false
+}
+
+func first(values []any) any {
+	if len(values) == 0 {
+		return nil
+	}
+	return values[0]
 }
 
 func listMatcher(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {

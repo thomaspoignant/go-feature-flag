@@ -143,12 +143,8 @@ func serve(document string, s *vendors.Snapshot) []byte {
 	if err != nil {
 		return nil
 	}
-	d.Time, d.IDListContents = s.Revision, nil
-	data, err := json.Marshal(d)
-	if err != nil {
-		return nil
-	}
-	return data
+	d["time"] = strconv.AppendInt(nil, s.Revision, 10)
+	return d.text()
 }
 
 func (l *lists) serve(w http.ResponseWriter, r *http.Request, env vendors.Served, key string) {
