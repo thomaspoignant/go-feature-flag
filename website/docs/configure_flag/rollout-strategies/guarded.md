@@ -259,6 +259,10 @@ Before each step a second, independent test compares the variations again. The p
 **The whole service is watched too.**
 A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back only if the problem stops and comes back with the new variation. Otherwise the release continues when the incident is over.
 
+**A few users can mislead.**
+At a small percentage, two slow users are enough to make a good variation look slow. When a difference of latency or conversion is proven but not large, the relay proxy checks it before the rollback. It withdraws the new variation for a moment (status `probing`), or shows it once to a few more users, never more than twice the current percentage and never above 50%. For a moment, the percentage can be between two steps.
+With traces, the relay proxy also compares the users and not only the requests, so it makes fewer mistakes than with Prometheus.
+
 **A silent variation is a problem.**
 A variation that crashes may not report any error. If it stops reporting while the old one still does, it is rolled back.
 
@@ -266,7 +270,7 @@ A variation that crashes may not report any error. If it stops reporting while t
 |--------------|----------------------------------------------------------------------------|
 | `watching`   | Nobody gets the new variation yet, the telemetry must be healthy first.    |
 | `ramping`    | The percentage of the current step is served.                              |
-| `probing`    | The new variation is withdrawn to find out if it causes an incident.       |
+| `probing`    | The new variation is withdrawn to find out if it causes the problem.       |
 | `rolledBack` | Finished. Everybody gets the old variation.                                |
 | `completed`  | Finished. Everybody gets the new variation, without the holdback.          |
 

@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -189,6 +191,9 @@ func TestTraces_Attribution(t *testing.T) {
 				b.send(s)
 			}
 			o := b.poll(tt.wait)
+			m := o.Samples["m"]
+			m.Users = nil // see TestTraces_Users
+			o.Samples["m"] = m
 			assert.Equal(t, map[string]engine.Sample{"m": tt.want}, o.Samples)
 			assert.Equal(t, tt.counts, [2]engine.Exposures{*o.Exposures, *o.Reports})
 
@@ -235,6 +240,42 @@ func TestTraces_PerUser(t *testing.T) {
 }
 
 // The shapes of the traces of the OpenTelemetry Demo 3.2.0.
+func TestTraces_Users(t *testing.T) {
+	b := newBench(t, source.TracesOptions{}, metricOf(engine.KindConversion, plan.Traces{Converted: "order"}),
+		plan.Metric{Name: "latency", Type: engine.KindLatency, Traces: &plan.Traces{}},
+		plan.Metric{Name: "errors", Type: engine.KindErrors, Traces: &plan.Traces{}})
+	next := 0
+	visit := func(variant, user string, events ...*tracepb.Span_Event) {
+		next++
+		b.send(export("web", next, root(append(events, evaluated(variant, user))...)))
+	}
+	b.poll(0)
+	visit("a", "u", event("order"))
+	visit("a", "u")
+	visit("b", "v")
+	samples := b.poll(2 * time.Second).Samples
+	users := map[uint64]engine.Outcome{}
+	for _, o := range samples["m"].Users {
+		sum := users[o.User]
+		users[o.User] = engine.Outcome{Treatment: o.Treatment, Total: sum.Total + o.Total, Bad: sum.Bad + o.Bad}
+	}
+	assert.ElementsMatch(t, []engine.Outcome{{Total: 2, Bad: 1}, {Treatment: true, Total: 1}},
+		slices.Collect(maps.Values(users)), "every visit counts for its user")
+	assert.Len(t, samples["latency"].Users, 2, "a user is timed once")
+	for _, o := range samples["latency"].Users {
+		assert.Positive(t, o.Seconds)
+	}
+	assert.Empty(t, samples["errors"].Users, "nobody reads them")
+
+	assert.Empty(t, b.poll(time.Minute).Samples["m"].Users)
+	for range 5 {
+		visit("a", "")
+	}
+	got := b.poll(2 * time.Second).Samples["m"]
+	assert.Equal(t, 5.0, got.Control.Total)
+	assert.Nil(t, got.Users, "most of the visits do not say who they are from")
+}
+
 func TestTraces_OpenTelemetryDemo(t *testing.T) {
 	legacy := func(name string, kv ...any) *tracepb.Span_Event {
 		return event(name, append(kv, "feature_flag.key", flagKey, "feature_flag.variant", "b")...)

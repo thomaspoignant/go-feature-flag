@@ -138,6 +138,8 @@ type traceMetric struct {
 	name   string
 	kind   engine.Kind
 	sample engine.Sample
+	// identified and anonymous are how many outcomes came with a user, and without.
+	identified, anonymous float64
 	// users are not counted before this time.
 	users map[uint64]time.Time
 }
@@ -280,6 +282,9 @@ func (s *traceSource) Poll(_ context.Context, now time.Time) (engine.Observation
 		for _, m := range s.metrics {
 			cumulate(m.sample.Control.Buckets)
 			cumulate(m.sample.Treatment.Buckets)
+			if m.anonymous > m.identified {
+				m.sample.Users = nil // comparing traces as if they were users would prove too much
+			}
 			out.Samples[m.name] = m.sample
 		}
 	}
@@ -330,7 +335,12 @@ func (s *traceSource) decide(now time.Time, t *trace, expired bool) {
 			t.reported = true
 			s.count(&s.reports, t.variant)
 		}
-		m.record(now, t.user, o, arm(s.plan, &m.sample, t.variant), s.receiver.opts.MaxUsers)
+		if t.rank < len(userAttributes) {
+			m.identified++
+		} else {
+			m.anonymous++
+		}
+		m.record(now, t.user, o, t.variant == s.plan.To, s.receiver.opts.MaxUsers)
 	}
 }
 
@@ -342,15 +352,22 @@ func (s *traceSource) count(e *engine.Exposures, variant string) {
 	}
 }
 
-func (m *traceMetric) record(now time.Time, user uint64, o *outcome, a *engine.Arm, maxUsers int) {
+func (m *traceMetric) record(now time.Time, user uint64, o *outcome, treatment bool, maxUsers int) {
+	a := &m.sample.Control
+	if treatment {
+		a = &m.sample.Treatment
+	}
 	if m.kind != engine.KindConversion && now.Before(m.users[user]) {
 		return
 	}
 	switch m.kind {
 	case engine.KindConversion:
+		converted := 0.0
 		if o.converted {
-			a.Bad++
+			converted = 1
 		}
+		a.Bad += converted
+		m.sample.Users = append(m.sample.Users, engine.Outcome{User: user, Treatment: treatment, Total: 1, Bad: converted})
 	case engine.KindErrors:
 		if o.failed {
 			a.Bad++
@@ -360,6 +377,8 @@ func (m *traceMetric) record(now time.Time, user uint64, o *outcome, a *engine.A
 		if i, _ := slices.BinarySearch(durationBounds, o.duration); i < len(a.Buckets) {
 			a.Buckets[i]++
 		}
+		m.sample.Users = append(m.sample.Users,
+			engine.Outcome{User: user, Treatment: treatment, Total: 1, Seconds: o.duration})
 		m.remember(user, now.Add(timingInterval), maxUsers)
 	}
 	a.Total++

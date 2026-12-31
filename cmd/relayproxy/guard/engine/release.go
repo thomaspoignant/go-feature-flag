@@ -100,9 +100,11 @@ type Release struct {
 	proposed proposal
 	// acquitted are the monitors whose evidence was caused by a few users, until more users get the new variation.
 	acquitted []bool
-	trials    []int // on the current step, for each monitor
+	gaps      []float64 // the differences that were explained
+	trials    []int     // on the current step, for each monitor
 	checks    []*lastCheck
 	refused   time.Time // when a check first refused to leave the step
+	second    secondOpinion
 	// unrelated are the metrics of the incidents that went on without the new variation, probing how long it has been
 	// withdrawn for each metric. Both are for the current step.
 	unrelated []bool
@@ -176,7 +178,7 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 		!plan.IgnoreTraffic {
 		metrics = append(metrics, MetricPlan{Name: metrics[i].Name + " traffic", Kind: kindTraffic})
 	}
-	r.acquitted, r.trials = make([]bool, len(metrics)), make([]int, len(metrics))
+	r.acquitted, r.trials, r.gaps = make([]bool, len(metrics)), make([]int, len(metrics)), make([]float64, len(metrics))
 	for _, m := range metrics {
 		r.monitors = append(r.monitors, newMonitor(plan, m, tick, len(metrics)))
 		r.health = append(r.health, newHealth(plan, m))
@@ -186,6 +188,9 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 	}
 	r.unrelated, r.probing = make([]bool, len(metrics)), make([]time.Duration, len(metrics))
 	r.served = r.servedBy(r.state)
+	if r.served > 0 && !r.planned(r.served) {
+		r.second = secondOpinion{asked: true, metric: -1} // who asked, and why, is lost
+	}
 	return r
 }
 
@@ -273,6 +278,7 @@ func (r *Release) enter(next State) {
 	if next.Step == r.state.Step && served == r.served {
 		return
 	}
+	r.askNewUsers(next, served)
 	r.served, r.samples, r.refused = served, 0, time.Time{}
 	clear(r.acquitted)
 	clear(r.trials)
@@ -399,25 +405,39 @@ func (r *Release) stale(at time.Time) string {
 // checkLast refuses to leave a step while the new variation looks worse. If it goes on, the release is undone: the
 // detectors blame a few users, but nobody can tell, and it can neither go on nor wait forever.
 func (r *Release) checkLast(at time.Time, d *Decision) {
-	for _, c := range r.checks {
-		worse, certain := c.worse(r.plan.MinSamples)
-		if worse == "" {
+	for i, c := range r.checks {
+		worse := c.worse(r.plan.MinSamples)
+		if worse.text == "" || r.harmlessFor(i, worse) {
 			continue
 		}
-		if !certain {
+		if worse.certain && r.second.asked && r.second.metric == i && !r.second.answered {
+			d.Cause = &d.Evidence[i]
+			r.change(d, at, StatusRolledBack, r.state.Step, "the users who just got the new variation confirm it: "+worse.text)
+			return
+		}
+		if worse.serious() && r.try(at, d, r.trialOf(i, worse, d.Evidence[i])) {
+			return
+		}
+		if percentage := r.moreUsers(c.metric.Kind); worse.serious() && percentage > 0 && !r.otherErrors(i) {
+			r.change(d, at, StatusRamping, r.state.Step,
+				"asking new users, the first ones could explain that the new variation looks worse: "+worse.text)
+			d.Next.Percentage = percentage
+			return
+		}
+		if !worse.certain {
 			r.refused = time.Time{}
 		} else if r.refused.IsZero() {
 			r.refused = at
 		}
 		d.Change, d.Next = false, r.state
-		d.Waiting = "the new variation looks worse than the old one: " + worse
-		if certain && at.Sub(r.refused) >= r.longestRefusal(c.metric.Kind) {
+		d.Waiting = "the new variation looks worse than the old one: " + worse.text
+		if worse.certain && at.Sub(r.refused) >= r.longestRefusal(c.metric.Kind) {
 			for i := range d.Evidence {
 				if d.Evidence[i].Metric == c.metric.Name {
 					d.Cause = &d.Evidence[i]
 				}
 			}
-			r.change(d, at, StatusRolledBack, r.state.Step, "the new variation still looks worse than the old one: "+worse)
+			r.change(d, at, StatusRolledBack, r.state.Step, "the new variation still looks worse than the old one: "+worse.text)
 		}
 		return
 	}
@@ -479,7 +499,11 @@ func (r *Release) concluded(at time.Time, d *Decision) bool {
 		return false // nothing new can be learned
 	}
 	for i := range d.Evidence {
-		if d.Evidence[i].conclude {
+		if e := d.Evidence[i]; e.conclude && !r.innocent(i, e.Counts) {
+			if r.questionable(i, e.Counts) && r.state.Status == StatusRamping &&
+				r.try(at, d, &trial{monitor: i, evidence: e, column: r.monitors[i].column(e.detector), proven: true}) {
+				return true
+			}
 			d.Cause = &d.Evidence[i]
 			r.change(d, at, StatusRolledBack, r.state.Step, d.Cause.String())
 			return true
@@ -701,7 +725,8 @@ func (r *Release) adopt(next State) {
 	switch {
 	case t != nil:
 		if p.acquitted {
-			r.acquitted[t.monitor] = true
+			c := t.evidence.Counts
+			r.acquitted[t.monitor], r.gaps[t.monitor] = true, math.Abs(c.TreatmentRate()-c.ControlRate())
 		}
 	case in == nil:
 		if metric, symptom := r.sick(); symptom != "" {

@@ -160,10 +160,15 @@ func TestHarmIsUndone(t *testing.T) {
 			}
 			tt.harm(s)
 			start := d.at
-			require.True(t, d.until(final, 5*time.Minute), d.last.Waiting)
+			require.True(t, d.until(at(0), 5*time.Minute), d.last.Waiting)
+			assert.LessOrEqual(t, d.at.Sub(start), tt.within, "the harm is over, even if the release is on trial")
+			withdrawn := d.at
+			if d.release.State().Status == engine.StatusProbing {
+				require.True(t, d.until(final, 5*time.Minute), d.last.Waiting)
+			}
+			assert.LessOrEqual(t, d.at.Sub(withdrawn), 150*time.Second)
 			assert.Equal(t, engine.StatusRolledBack, d.release.State().Status, d.release.State().Reason)
 			assert.Zero(t, d.release.State().Percentage)
-			assert.LessOrEqual(t, d.at.Sub(start), tt.within)
 			require.NotNil(t, d.last.Cause)
 			assert.Equal(t, tt.metric, d.last.Cause.Metric)
 			assert.Greater(t, d.last.Cause.Counts.TreatmentTotal, 0.0)

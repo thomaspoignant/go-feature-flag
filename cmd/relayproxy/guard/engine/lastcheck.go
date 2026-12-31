@@ -17,6 +17,16 @@ type lastCheck struct {
 	outcomes float64
 }
 
+// difference is what a check found. It is certain when it is a reason to undo the release if it lasts,
+// not only to wait.
+type difference struct {
+	text    string // empty when there is none
+	certain bool
+	latency bool
+	bound   int // for a latency
+	counts  Counts
+}
+
 type compared struct {
 	from, at time.Time // the first and the last tick
 	counts   []Counts  // one per bound for a latency, a single one otherwise
@@ -75,11 +85,19 @@ func (l *lastCheck) observe(at time.Time, s Sample, p Plan) {
 
 func (l *lastCheck) forget() { l.blocks, l.outcomes = nil, 0 }
 
-// worse describes a difference that chance does not explain, or returns an empty string. It is certain when the
-// difference is a reason to undo the release if it lasts, not only to wait.
-func (l *lastCheck) worse(minSamples float64) (difference string, certain bool) {
+// seriousOdds is much more than the difference that a harmless latency makes. A trial and the new users tell if the new
+// variation is the cause, not if it matters: with wide buckets, 8% slower can look like 50% more slow requests.
+const seriousOdds = 2
+
+// serious is true when it is worth finding out the cause.
+func (d difference) serious() bool {
+	old, seen := d.counts.ControlRate(), d.counts.TreatmentRate()
+	return d.certain && (!d.latency || seen*(1-old) >= seriousOdds*old*(1-seen))
+}
+
+func (l *lastCheck) sums() []Counts {
 	if len(l.blocks) == 0 {
-		return "", false
+		return nil
 	}
 	sums := make([]Counts, len(l.blocks[0].counts))
 	for _, t := range l.blocks {
@@ -87,23 +105,29 @@ func (l *lastCheck) worse(minSamples float64) (difference string, certain bool) 
 			sums[i] = sums[i].add(c)
 		}
 	}
-	for i, c := range sums {
+	return sums
+}
+
+// worse finds a difference that chance does not explain.
+func (l *lastCheck) worse(minSamples float64) difference {
+	for i, c := range l.sums() {
 		if !l.beyondTolerance(c) {
 			continue
 		}
 		chance := l.chance(c)
 		certain := chance < lastCheckChance || l.score(c) > lastCheckScore
 		if certain || (c.TreatmentTotal < minSamples && chance < doubtfulChance) {
-			detail := ""
+			detail, name := "", l.metric.Name
 			if l.bounds != nil {
 				detail = fmt.Sprintf(" slower than %gs", l.bounds[i])
 			}
-			return fmt.Sprintf("%s%s: %.2f%% (%.0f of %.0f) with the new variation, %.2f%% (%.0f of %.0f) with the old one",
-				l.metric.Name, detail, 100*c.TreatmentRate(), c.TreatmentBad, c.TreatmentTotal,
-				100*c.ControlRate(), c.ControlBad, c.ControlTotal), certain
+			text := fmt.Sprintf("%s%s: %.2f%% (%.0f of %.0f) with the new variation, %.2f%% (%.0f of %.0f) with the old one",
+				name, detail, 100*c.TreatmentRate(), c.TreatmentBad, c.TreatmentTotal,
+				100*c.ControlRate(), c.ControlBad, c.ControlTotal)
+			return difference{text, certain, l.bounds != nil, i, c}
 		}
 	}
-	return "", false
+	return difference{}
 }
 
 // limit is the worst rate that is tolerated for the new variation.

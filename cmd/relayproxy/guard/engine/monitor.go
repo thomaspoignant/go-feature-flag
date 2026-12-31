@@ -21,6 +21,9 @@ type Sample struct {
 	Control   Arm       `json:"control"`
 	Treatment Arm       `json:"treatment"`
 	Bounds    []float64 `json:"bounds,omitempty"`
+	// Users are the same outcomes, user by user, when the source knows them. Without them, a few users who are unlike the
+	// others cannot always be told from a harmful release.
+	Users []Outcome `json:"-"`
 }
 
 // Evidence explains a decision with the numbers it was made from.
@@ -82,6 +85,8 @@ type monitor struct {
 	// conversion
 	visits visits
 	power  float64 // the evidence expected so far if lostConversions were lost
+
+	luck luck
 }
 
 type cut struct{ control, treatment int }
@@ -146,6 +151,7 @@ func (m *monitor) step() {
 		}
 		d.step()
 	}
+	m.luck.step()
 }
 
 func (m *monitor) observe(at time.Time, s Sample, ph phase) {
@@ -156,6 +162,7 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 		m.fresh = at
 	}
 	m.last = at
+	m.luck.check(s)
 	m.crowd.observe(s, ph, ph.sinceStep >= m.plan.Settle && !m.plan.IgnoreTraffic)
 	switch m.metric.Kind {
 	case KindErrors:
@@ -196,6 +203,7 @@ func (m *monitor) observeConversion(at time.Time, s Sample, ph phase) {
 	tolerated := 1 / (1 - math.Min(m.metric.Tolerance, 0.95))
 	m.detectors[0].observeShare(at, counts(s), share{
 		harmful: s.Control.Bad, harmless: s.Treatment.Bad, expected: expected}, tolerated)
+	m.luck.observe(s.Users, 1, func(o Outcome, _ int) float64 { return o.Bad }, m.quiet())
 	null, lost := shifted(expected, tolerated), shifted(expected, 1/(1-lostConversions))
 	m.power += (s.Control.Bad + s.Treatment.Bad) / conversionTemper * divergence(lost, null)
 }
@@ -241,6 +249,7 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 	if !slices.Equal(m.bounds, s.Bounds) {
 		m.bounds, m.history, m.cuts = slices.Clone(s.Bounds), make([]float64, len(s.Bounds)+1), nil
 		m.ledger = ledger{}
+		m.luck = luck{}
 		for _, d := range m.detectors {
 			d.forget() // the counts of different bounds do not add up
 		}
@@ -280,6 +289,27 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 			TreatmentTotal: s.Treatment.Total, TreatmentBad: s.Treatment.Total - s.Treatment.Buckets[c.treatment],
 		}, tolerated)
 	}
+	m.luck.observe(s.Users, 1+len(m.cuts), m.slowness, m.quiet())
+}
+
+// slowness is how slow an outcome is: the logarithm of its duration, then 1 for each cut that it exceeds.
+func (m *monitor) slowness(o Outcome, i int) float64 {
+	if i == 0 {
+		return o.Total * math.Log(math.Max(o.Seconds, 1e-6))
+	}
+	c := m.cuts[i-1]
+	if o.Treatment {
+		c.control = c.treatment
+	}
+	if c.control < 0 || o.Seconds <= m.bounds[c.control] {
+		return 0
+	}
+	return o.Total
+}
+
+// quiet is true when nothing suggests a harm.
+func (m *monitor) quiet() bool {
+	return !slices.ContainsFunc(m.detectors, func(d *detector) bool { return d.suspicion().log > 0 })
 }
 
 // drifted is true when the median of the old variation left its cut, and another cut is closer.
@@ -323,6 +353,7 @@ func (m *monitor) chooseCuts() {
 	for i, c := range before {
 		if c != m.cuts[i] {
 			m.detectors[i].forget() // the counts of two cuts do not add up
+			m.luck.forget(1 + i)
 		}
 	}
 }
@@ -421,12 +452,41 @@ func (m *monitor) verdict(i int, r run) verdict {
 	} else if c.TreatmentRate()-c.ControlRate() < m.metric.MinChange {
 		return harmless
 	}
+	if m.luck.known && m.metric.Kind != KindErrors {
+		switch unlucky := m.unlucky(i); {
+		case unlucky < unluckyEnough:
+			return harmless
+		case unlucky < unluckyProof:
+			return local
+		}
+		return harmful
+	}
 	start := r.since.Add(-time.Nanosecond)
 	with, before := window{start, m.last}, window{start.Add(-ledgerPast), start}
 	if m.ledger.support(claim(c), with, before, m.column(i)) <= -movedEvidence || m.explained(r) {
 		return local
 	}
 	return harmful
+}
+
+// The evidence against the luck of the draw is a second opinion about what a detector or a check has already found:
+// unluckyEnough makes it doubtful, one chance in 20, and unluckyProof rules it out, one in 55.
+const (
+	unluckyEnough = 3.0
+	unluckyProof  = 4.0
+)
+
+// lucky is true when the source knows the users, and who got the new variation can explain what the new one looks like.
+func (m *monitor) lucky(i int) bool {
+	return m.luck.known && m.metric.Kind != KindErrors && m.unlucky(i) < unluckyEnough
+}
+
+// unlucky is the evidence that who got the new variation does not explain what a detector sees.
+func (m *monitor) unlucky(i int) float64 {
+	if m.metric.Kind == KindConversion {
+		return m.luck.evidence(0, -1)
+	}
+	return math.Max(m.luck.evidence(0, 1), m.luck.evidence(1+i, 1))
 }
 
 // claim is how much the bad outcomes of the new variation should change the rate of the whole service.

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math"
 	"time"
 )
 
@@ -12,13 +13,19 @@ type trial struct {
 	column   int
 	claim    float64
 	with     window
+	// proven is true when it takes an acquittal not to undo the release.
+	proven bool
 }
 
 const (
 	// trialEvidence is the log-likelihood ratio that ends a trial against the new variation. It takes more to acquit it:
 	// a harmful release passes for a few users less than once in 100 trials.
-	trialEvidence = 3
-	trialAcquits  = 4.6
+	trialEvidence = 8.0
+	// trialErrors is the same for the errors: the users differ less by them.
+	trialErrors  = 3
+	trialAcquits = 4.6
+	// trialDoubt is enough at the end of a trial, when it brought no better evidence.
+	trialDoubt = 2.5
 	// smallerClaim is the share of the harm that must be ruled out too: what is measured when the harm is detected is
 	// often more than what it is.
 	smallerClaim = 0.5
@@ -26,10 +33,21 @@ const (
 	trialsPerStep = 2
 	// trialPower is the evidence that a trial must be able to bring to be worth it.
 	trialPower = 2.5
+	// trialProbes is how long a trial lasts at most, in number of Probe. The harm is over while it does.
+	trialProbes = 4
+	// muchSlower is the additional share of slow requests that needs no confirmation.
+	muchSlower = 0.4
+	// grown is how much a difference that was explained can grow before it counts again.
+	grown = 1.5
 )
 
 // trialTime is how long a trial lasts at most.
-func (r *Release) trialTime(m *monitor) time.Duration { return r.settled(m) + 2*r.plan.Probe }
+func (r *Release) trialTime(m *monitor) time.Duration {
+	if m.metric.Kind == KindErrors {
+		return r.settled(m) + 2*r.plan.Probe
+	}
+	return r.settled(m) + trialProbes*r.plan.Probe
+}
 
 // settled is when the outcomes do not depend on the new variation anymore.
 func (r *Release) settled(m *monitor) time.Duration { return r.plan.Settle + m.metric.Delay }
@@ -37,22 +55,48 @@ func (r *Release) settled(m *monitor) time.Duration { return r.plan.Settle + m.m
 // doubt starts a trial for the first metric with an evidence that is worth it.
 func (r *Release) doubt(at time.Time, d *Decision) bool {
 	for i, m := range r.monitors {
-		e := d.Evidence[i]
-		if !e.local || r.acquitted[i] || r.trials[i] >= trialsPerStep {
-			continue
+		if e := d.Evidence[i]; e.local && r.try(at, d, &trial{monitor: i, evidence: e, column: m.column(e.detector)}) {
+			return true
 		}
-		t := &trial{monitor: i, evidence: e, column: m.column(e.detector), claim: claim(e.Counts),
-			with: window{e.Since.Add(-time.Nanosecond), at}}
-		outcomes := m.crowd.rate(m.tick.Seconds()) * 2 * r.plan.Probe.Seconds()
-		if m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
-			continue
-		}
-		r.proposed.trial = t
-		r.change(d, at, StatusProbing, r.state.Step,
-			"withdrawing the new variation to find out if it is the cause or a few users: "+e.String())
-		return true
 	}
 	return false
+}
+
+// try starts a trial if it can tell something.
+func (r *Release) try(at time.Time, d *Decision, t *trial) bool {
+	m := r.monitors[t.monitor]
+	if r.acquitted[t.monitor] || r.trials[t.monitor] >= trialsPerStep {
+		return false
+	}
+	t.claim, t.with = claim(t.evidence.Counts), window{t.evidence.Since.Add(-time.Nanosecond), at}
+	outcomes := m.crowd.rate(m.tick.Seconds()) * 2 * r.plan.Probe.Seconds()
+	if m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
+		return false
+	}
+	r.proposed.trial = t
+	r.change(d, at, StatusProbing, r.state.Step,
+		"withdrawing the new variation to find out if it is the cause or a few users: "+t.evidence.String())
+	return true
+}
+
+// innocent is true when a trial of the current step explained the difference, and it did not grow since.
+func (r *Release) innocent(i int, c Counts) bool {
+	return r.acquitted[i] && r.monitors[i].metric.Kind != KindErrors &&
+		math.Abs(c.TreatmentRate()-c.ControlRate()) <= grown*r.gaps[i]
+}
+
+// questionable is true when a proof has to be confirmed by a trial: without the users, nobody knows how unlike they are
+// for a latency or a conversion. The harm stops when the trial starts.
+func (r *Release) questionable(i int, c Counts) bool {
+	m := r.monitors[i]
+	switch {
+	case m.luck.known:
+		return false
+	case m.metric.Kind == KindLatency:
+		return c.TreatmentRate()-c.ControlRate() < muchSlower
+	default:
+		return m.metric.Kind == KindConversion
+	}
 }
 
 // judge ends the trial when the service with and without the new variation is known well enough.
@@ -65,13 +109,21 @@ func (r *Release) judge(at time.Time, d *Decision) {
 		return
 	}
 	without := window{r.entered.Add(settled), at}
+	convinced, doubt := trialEvidence, trialDoubt
+	if m.metric.Kind == KindErrors {
+		convinced, doubt = trialErrors, 0
+	}
 	support := m.ledger.support(t.claim, t.with, without, t.column)
 	acquitted := max(support, m.ledger.support(t.claim*smallerClaim, t.with, without, t.column)) <= -trialAcquits
 	over := r.inState >= r.trialTime(m)+m.delayed()
 	switch {
-	case support >= trialEvidence || (over && support > 0):
+	case support >= convinced || (over && support > doubt) || (over && t.proven && !acquitted):
 		d.Cause = &t.evidence
-		r.change(d, at, StatusRolledBack, r.state.Step, t.evidence.String()+", and the service is better without it")
+		after := ", and the service is better without it"
+		if support <= 0 {
+			after = ", and the service without it does not show that a few users are the reason"
+		}
+		r.change(d, at, StatusRolledBack, r.state.Step, t.evidence.String()+after)
 	case over && !acquitted:
 		r.change(d, at, StatusRamping, r.state.Step,
 			"the service is not known well enough to blame the release or a few users")

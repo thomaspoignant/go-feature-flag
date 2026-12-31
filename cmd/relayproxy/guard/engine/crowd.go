@@ -26,7 +26,7 @@ const (
 	heavyUser = 3
 	// buyerSpread is the standard deviation of the propensity to convert between users, relative to the average.
 	// slowSpread is the one of the share of slow requests, relative to the one between requests.
-	buyerSpread = 1
+	buyerSpread = 2
 	slowSpread  = 0.5
 )
 

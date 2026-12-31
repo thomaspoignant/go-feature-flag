@@ -21,6 +21,8 @@ type user struct {
 	buyer  float64 // multiplies the probability to convert, 1 on average
 	flaky  float64 // same for the probability to fail
 
+	id uint64
+
 	failedUntil, timedUntil time.Duration
 }
 
@@ -28,6 +30,7 @@ type user struct {
 type conversion struct {
 	at      time.Duration
 	treated bool
+	user    uint64
 }
 
 // World is the simulated service.
@@ -37,6 +40,7 @@ type World struct {
 	users    []user
 	cum      []float64
 	fresh    int
+	ids      uint64
 	speeds   float64
 	later    []conversion
 	now      time.Duration
@@ -61,7 +65,9 @@ func NewWorld(s Scenario, seed uint64) *World {
 
 func (w *World) newUser() user {
 	s := w.scenario.Service
+	w.ids++
 	u := user{
+		id:     w.ids * 0xbf58476d1ce4e5b9,
 		bucket: w.rng.Float64() * 100, picked: w.rng.Float64(), broken: w.rng.Float64() < s.BrokenUsers,
 		rate: math.Exp(w.rng.NormFloat64() * s.HeavyTail), speed: math.Exp(w.rng.NormFloat64() * w.speeds),
 		buyer: math.Exp(w.rng.NormFloat64()*s.Buyers - s.Buyers*s.Buyers/2), flaky: 1,
@@ -142,6 +148,7 @@ func (t Tick) add(o Tick) Tick {
 	for name, s := range o.Samples {
 		before := t.Samples[name]
 		s.Control, s.Treatment = addArms(before.Control, s.Control), addArms(before.Treatment, s.Treatment)
+		s.Users = slices.Concat(before.Users, s.Users)
 		out.Samples[name] = s
 	}
 	return out
@@ -256,15 +263,22 @@ func (w *World) report(u *user, r request, t *telemetry) {
 		e, l, c = &t.errors.Treatment, &t.latency.Treatment, &t.conversion.Treatment
 	}
 	c.Total++
+	converted, seen := 0.0, func(s *engine.Sample, total, bad, seconds float64) {
+		if w.PerUser {
+			s.Users = append(s.Users, engine.Outcome{User: u.id, Treatment: r.treated, Total: total, Bad: bad, Seconds: seconds})
+		}
+	}
 	failed := w.rng.Float64() < r.fails
 	if !failed && w.rng.Float64() < r.converts {
 		if sv.ConversionDelay == 0 {
 			c.Bad++
+			converted = 1
 		} else {
 			delay := time.Duration(w.rng.ExpFloat64() * float64(sv.ConversionDelay))
-			w.later = append(w.later, conversion{w.now + delay, r.treated})
+			w.later = append(w.later, conversion{w.now + delay, r.treated, u.id})
 		}
 	}
+	seen(&t.conversion, 1, converted, 0)
 	if !w.PerUser || w.now >= u.failedUntil {
 		e.Total++
 		if failed {
@@ -278,6 +292,7 @@ func (w *World) report(u *user, r request, t *telemetry) {
 	u.timedUntil = w.now + timingInterval
 	l.Total++
 	d := sv.LatencyMS / 1000 * r.slower * math.Exp(w.rng.NormFloat64()*sv.Spread)
+	seen(&t.latency, 1, 0, d)
 	for i := len(Bounds) - 1; i >= 0 && d <= Bounds[i]; i-- {
 		l.Buckets[i]++
 	}
@@ -288,6 +303,9 @@ func (w *World) convert(s *engine.Sample) {
 	w.later = slices.DeleteFunc(w.later, func(c conversion) bool {
 		if c.at > w.now {
 			return false
+		}
+		if w.PerUser {
+			s.Users = append(s.Users, engine.Outcome{User: c.user, Treatment: c.treated, Bad: 1})
 		}
 		if c.treated {
 			s.Treatment.Bad++
