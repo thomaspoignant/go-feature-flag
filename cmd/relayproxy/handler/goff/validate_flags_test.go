@@ -144,6 +144,16 @@ func TestNewValidateFlags_Handler(t *testing.T) {
 				Message: "internal validation error: flag definition could not be validated",
 			}},
 		},
+		{
+			name: "invalid guarded rollout", contentType: "application/json",
+			body: `{"f":{"variations":{"a":true,"b":false},"defaultRule":{"variation":"a",` +
+				`"guardedRollout":{"to":"c","metrics":[]}}}}`,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantErrors: []controller.FlagValidationError{{
+				Flag:    "f",
+				Message: `invalid guardedRollout: variation "c" does not exist`,
+			}},
+		},
 		{name: "bad json syntax", contentType: "application/json", body: `{"flag-a":`, wantStatus: http.StatusBadRequest},
 		{name: "bad yaml syntax", contentType: "application/yaml", body: "a: [", wantStatus: http.StatusBadRequest},
 		{name: "bad toml syntax", contentType: "application/toml", body: "a = ", wantStatus: http.StatusBadRequest},

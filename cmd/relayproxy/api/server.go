@@ -69,7 +69,11 @@ type Server struct {
 // initRoutes initialize the API endpoints that contain business logic and specificity for the relay proxy
 func (s *Server) initRoutes() {
 	s.apiEcho.HTTPErrorHandler = echo.DefaultHTTPErrorHandler(s.config.IsDebugEnabled())
-	s.apiEcho.Use(echootel.NewMiddleware("go-feature-flag"))
+	s.apiEcho.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		ServerName: "go-feature-flag",
+		// Tracing the reception of traces would create traces forever if they come back to the relay proxy.
+		Skipper: func(c *echo.Context) bool { return c.Request().URL.Path == guardTracesPath },
+	}))
 	s.apiEcho.Use(helpermiddleware.ZapLogger(s.zapLog, s.config.IsDebugEnabled()))
 	s.apiEcho.Use(middleware.BodyDumpWithConfig(middleware.BodyDumpConfig{
 		Skipper: bodyDumpSkipper(s.zapLog),
@@ -149,6 +153,7 @@ func (s *Server) initRoutes() {
 	s.addMonitoringRoutes()
 	s.addAdminRoutes(cRetrieverRefresh, cValidateFlags, adminAuth)
 	s.addManifestRoutes(cManifest, userAuth)
+	s.addGuardRoutes(userAuth, adminAuth)
 }
 
 // corsMiddleware allows any origin and answers every preflight with a fixed list of methods.

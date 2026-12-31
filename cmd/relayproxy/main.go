@@ -95,6 +95,7 @@ func main() {
 	// Initialize metrics
 	metricsV2, err := metric.NewMetrics(metric.MetricsOpts{
 		EnableBulkMetricFlagNames: proxyConf.EnableBulkMetricFlagNames,
+		EnableVariations:          proxyConf.Guard.Enabled,
 	})
 	if err != nil {
 		logger.ZapLogger.Error("impossible to initialize prometheus metrics", zap.Error(err))
@@ -122,16 +123,22 @@ func main() {
 	if err := metricsV2.RegisterFlagLoaded(flagsetManager); err != nil {
 		logger.ZapLogger.Error("impossible to register the flag_loaded metric", zap.Error(err))
 	}
+	guard, err := service.NewGuard(proxyConf, flagsetManager, logger.ZapLogger)
+	if err != nil {
+		logger.ZapLogger.Error("impossible to start the guarded rollouts", zap.Error(err))
+	}
 	services := service.Services{
 		MonitoringService: service.NewMonitoring(flagsetManager),
 		WebsocketService:  wsService,
 		SSEService:        sseService,
 		FlagsetManager:    flagsetManager,
 		Metrics:           metricsV2,
+		Guard:             guard,
 	}
 	// Init API server
 	apiServer := api.New(proxyConf, services, logger.ZapLogger)
 
+	defer guard.Close()
 	defer shutdown(logger.ZapLogger, &apiServer, wsService, sseService, flagsetManager)
 	apiServer.StartWithContext(context.Background())
 }

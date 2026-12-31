@@ -105,6 +105,9 @@ type Config struct {
 	// Endpoints (optional) configures the endpoints of the relay proxy.
 	Endpoints Endpoints `mapstructure:"endpoints" koanf:"endpoints"`
 
+	// Guard (optional) configures the guarded rollouts.
+	Guard Guard `mapstructure:"guard" koanf:"guard"`
+
 	// ---------- Deprecated fields ----------
 	// ListenPort (optional) is the port we are using to start the proxy
 	//

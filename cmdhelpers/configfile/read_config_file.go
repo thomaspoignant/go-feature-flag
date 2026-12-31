@@ -19,6 +19,26 @@ func LoadConfigFile(
 	inputFilePath, configFormat string,
 	defaultLocations []string,
 ) (map[string]dto.DTO, error) {
+	configFile, configFormat, err := findConfigFile(inputFilePath, configFormat, defaultLocations)
+	if err != nil {
+		return nil, err
+	}
+	dat, err := os.ReadFile(configFile)
+	if err != nil {
+		return nil, err
+	}
+	flags, err := ParseConfig(dat, configFormat)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", configFile, err)
+	}
+	return flags, nil
+}
+
+// findConfigFile returns the location and the format of the flag file.
+func findConfigFile(
+	inputFilePath, configFormat string,
+	defaultLocations []string,
+) (path string, format string, err error) {
 	filename := "flags.goff"
 	if defaultLocations == nil {
 		defaultLocations = ConfigFileDefaultLocations
@@ -32,9 +52,9 @@ func LoadConfigFile(
 
 	if inputFilePath != "" {
 		if _, err := os.Stat(inputFilePath); err != nil {
-			return nil, fmt.Errorf("impossible to find config file %s", inputFilePath)
+			return "", "", fmt.Errorf("impossible to find config file %s", inputFilePath)
 		}
-		return readConfigFile(inputFilePath, configFormat)
+		return inputFilePath, configFormat, nil
 	}
 	for _, location := range defaultLocations {
 		for _, ext := range supportedExtensions {
@@ -42,25 +62,13 @@ func LoadConfigFile(
 			if _, err := os.Stat(configFile); err != nil {
 				continue
 			}
-			return readConfigFile(configFile, ext)
+			return configFile, ext, nil
 		}
 	}
-	return nil, fmt.Errorf(
+	return "", "", fmt.Errorf(
 		"impossible to find config file in the default locations [%s]",
 		strings.Join(defaultLocations, ","),
 	)
-}
-
-func readConfigFile(configFile, configFormat string) (map[string]dto.DTO, error) {
-	dat, err := os.ReadFile(configFile)
-	if err != nil {
-		return nil, err
-	}
-	flags, err := ParseConfig(dat, configFormat)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", configFile, err)
-	}
-	return flags, nil
 }
 
 // ParseConfig parses the content of a flag file in the given format (toml, json or yaml).

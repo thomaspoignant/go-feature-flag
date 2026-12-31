@@ -111,3 +111,27 @@ func TestLinter_Lint(t *testing.T) {
 		})
 	}
 }
+
+func TestLinter_Lint_guardedRollout(t *testing.T) {
+	const invalid = "testdata/invalid-guarded-rollout.yaml"
+	tests := []struct {
+		name string
+		file string
+		want []string
+	}{
+		{name: "valid", file: "../../../examples/guarded_rollout/flags.goff.yaml", want: []string{}},
+		{name: "invalid", file: invalid, want: []string{
+			invalid + ": invalid flag new-checkout: invalid guardedRollout: invalid steps [5 50]: the last one must be 100",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := Linter{InputFile: tt.file, InputFormat: "yaml"}
+			got := []string{}
+			for _, err := range l.Lint() {
+				got = append(got, err.Error())
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

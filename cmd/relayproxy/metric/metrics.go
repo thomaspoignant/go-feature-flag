@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	flagNameLabel = "flag_name"
-	outcomeLabel  = "outcome"
+	flagNameLabel  = "flag_name"
+	variationLabel = "variation"
+	outcomeLabel   = "outcome"
 )
 
 // Outcomes of a call to the validate flags endpoint.
@@ -27,6 +28,8 @@ const FlagNotFoundLabelValue = "FLAG_NOT_FOUND"
 type MetricsOpts struct {
 	// enables per-flag metrics for bulk evaluation endpoints
 	EnableBulkMetricFlagNames bool
+	// enables the counter of evaluations per variation, used as the exposures of the guarded rollouts
+	EnableVariations bool
 }
 
 // GOFFSubSystem is the name of the prefix we are using for all the metrics
@@ -51,6 +54,13 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 		Help:      "Counter events for number of flag evaluation.",
 		Subsystem: GOFFSubSystem,
 	}, []string{flagNameLabel})
+
+	// counts the number of evaluations of each variation
+	flagVariationCounter := prom.NewCounterVec(prom.CounterOpts{
+		Name:      "flag_variation_total",
+		Help:      "Counter events for number of evaluations per flag and variation.",
+		Subsystem: GOFFSubSystem,
+	}, []string{flagNameLabel, variationLabel})
 
 	// counts the number of call to the all flag endpoint
 	allFlagCounter := prom.NewCounter(prom.CounterOpts{
@@ -159,6 +169,7 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 
 	metricToRegister := []prom.Collector{
 		flagEvaluationCounter,
+		flagVariationCounter,
 		allFlagCounter,
 		allFlagCounterWithFlag,
 		collectEvalDataCounter,
@@ -189,6 +200,7 @@ func NewMetrics(opts ...MetricsOpts) (Metrics, error) {
 	return Metrics{
 		opts:                     *mo,
 		flagEvaluationCounter:    *flagEvaluationCounter,
+		flagVariationCounter:     *flagVariationCounter,
 		allFlagCounter:           allFlagCounter,
 		allFlagCounterWithFlag:   *allFlagCounterWithFlag,
 		collectEvalDataCounter:   collectEvalDataCounter,
@@ -213,6 +225,7 @@ type Metrics struct {
 	opts                     MetricsOpts
 	Registry                 *prom.Registry
 	flagEvaluationCounter    prom.CounterVec
+	flagVariationCounter     prom.CounterVec
 	allFlagCounter           prom.Counter
 	allFlagCounterWithFlag   prom.CounterVec
 	collectEvalDataCounter   prom.Counter
@@ -234,6 +247,13 @@ func (m *Metrics) IncFlagEvaluation(flagName string) {
 	if m.flagEvaluationCounter.MetricVec != nil {
 		labels := prom.Labels{flagNameLabel: flagName}
 		m.flagEvaluationCounter.With(labels).Inc()
+	}
+}
+
+// IncFlagVariation increment the number of evaluations of a variation.
+func (m *Metrics) IncFlagVariation(flagName, variation string) {
+	if m.opts.EnableVariations && m.flagVariationCounter.MetricVec != nil {
+		m.flagVariationCounter.With(prom.Labels{flagNameLabel: flagName, variationLabel: variation}).Inc()
 	}
 }
 

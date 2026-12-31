@@ -6,6 +6,7 @@ import (
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMetrics_IncAllFlag(t *testing.T) {
@@ -221,4 +222,49 @@ func TestMetrics_IncGetManifestCall(t *testing.T) {
 	metricSrv.IncGetManifestCall()
 	metricSrv.IncGetManifestCall()
 	assert.Equal(t, 3.0, testutil.ToFloat64(metricSrv.getManifestCounter))
+}
+
+func TestMetrics_IncFlagVariation(t *testing.T) {
+	tests := []struct {
+		name string
+		opts MetricsOpts
+		want map[string]float64
+	}{
+		{name: "disabled", want: map[string]float64{}},
+		{
+			name: "enabled", opts: MetricsOpts{EnableVariations: true},
+			want: map[string]float64{"flag-1/A": 2, "flag-1/B": 1, "flag-2/A": 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := NewMetrics(tt.opts)
+			require.NoError(t, err)
+			m.IncFlagVariation("flag-1", "A")
+			m.IncFlagVariation("flag-1", "A")
+			m.IncFlagVariation("flag-1", "B")
+			m.IncFlagVariation("flag-2", "A")
+
+			families, err := m.Registry.Gather()
+			require.NoError(t, err)
+			got := map[string]float64{}
+			for _, f := range families {
+				if f.GetName() != "gofeatureflag_flag_variation_total" {
+					continue
+				}
+				for _, series := range f.GetMetric() {
+					labels := map[string]string{}
+					for _, l := range series.GetLabel() {
+						labels[l.GetName()] = l.GetValue()
+					}
+					got[labels["flag_name"]+"/"+labels["variation"]] = series.GetCounter().GetValue()
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+	t.Run("metrics that are not initialized", func(t *testing.T) {
+		m := Metrics{opts: MetricsOpts{EnableVariations: true}}
+		assert.NotPanics(t, func() { m.IncFlagVariation("flag-1", "A") })
+	})
 }

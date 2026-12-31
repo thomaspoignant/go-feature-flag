@@ -30,6 +30,9 @@ type GuardedRollout struct {
 	BlindAfter        Duration  `json:"blindAfter,omitempty" yaml:"blindAfter,omitempty"`
 	RollbackWhenBlind Duration  `json:"rollbackWhenBlind,omitempty" yaml:"rollbackWhenBlind,omitempty"`
 	Metrics           []Metric  `json:"metrics" yaml:"metrics"`
+	// Exposures (optional) selects a Prometheus counter of the evaluations of this flag, with the label "variation". It
+	// notices a new variation that is served but never reports. The relay proxy exposes gofeatureflag_flag_variation_total.
+	Exposures string `json:"exposures,omitempty" yaml:"exposures,omitempty"`
 
 	// State is written by the controller. Removing it starts the release again.
 	State *engine.State `json:"state,omitempty" yaml:"state,omitempty"`
@@ -71,6 +74,16 @@ type Traces struct {
 func (g GuardedRollout) FromTraces() bool {
 	for _, m := range g.Metrics {
 		if m.Traces != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// FromPrometheus is true when at least one metric reads Prometheus.
+func (g GuardedRollout) FromPrometheus() bool {
+	for _, m := range g.Metrics {
+		if m.Traces == nil {
 			return true
 		}
 	}

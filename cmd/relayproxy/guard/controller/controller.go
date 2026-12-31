@@ -1,0 +1,427 @@
+// Package controller runs the guarded rollouts of the flag files the relay proxy can write.
+//
+// The flag file is the only state shared by the relay proxies. Each of them may run the controller: a decision is only
+// applied to the state it was made from, so the first one to write wins and the others adopt its decision.
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/plan"
+	"go.uber.org/zap"
+)
+
+const (
+	defaultInterval     = time.Second
+	defaultReadInterval = 5 * time.Second
+	writeAttempts       = 4
+	writeTimeout        = 10 * time.Second
+	historySize         = 50
+)
+
+// Target is a flag file that contains guarded rollouts.
+type Target struct {
+	Flagset string
+	Store   guard.Store
+	Format  string
+	// Refresh makes this relay proxy, and its peers, serve the new content.
+	Refresh func(ctx context.Context)
+}
+
+// Options configures a Controller.
+type Options struct {
+	Targets []Target
+	Open    guard.SourceFactory
+	Logger  *zap.Logger
+	// Interval is the time between two reads of the telemetry. Default: 1s
+	Interval time.Duration
+	// ReadInterval is the time between two reads of the flag files. Default: 5s
+	ReadInterval time.Duration
+	// OnDecision is called after each decision written by this controller.
+	OnDecision func(Record)
+}
+
+// Record is a decision written to the flag file.
+type Record struct {
+	At       time.Time         `json:"at"`
+	Flagset  string            `json:"flagset"`
+	Flag     string            `json:"flag"`
+	Rule     string            `json:"rule,omitempty"`
+	State    engine.State      `json:"state"`
+	Cause    *engine.Evidence  `json:"cause,omitempty"`
+	Evidence []engine.Evidence `json:"evidence,omitempty"`
+}
+
+// Status is what the controller knows about a release.
+type Status struct {
+	Flagset  string            `json:"flagset"`
+	Flag     string            `json:"flag"`
+	Rule     string            `json:"rule,omitempty"`
+	From     string            `json:"from"`
+	To       string            `json:"to"`
+	State    engine.State      `json:"state"`
+	Waiting  string            `json:"waiting,omitempty"`
+	Evidence []engine.Evidence `json:"evidence,omitempty"`
+	Error    string            `json:"error,omitempty"`
+	History  []Record          `json:"history,omitempty"`
+}
+
+// Controller runs the releases.
+type Controller struct {
+	opts Options
+	now  func() time.Time
+
+	mu       sync.Mutex
+	releases map[string]*release
+	history  map[string][]Record
+	invalid  map[string]Status
+	running  sync.WaitGroup
+}
+
+type release struct {
+	target   *Target
+	flag     string
+	rule     string
+	plan     plan.GuardedRollout
+	busy     bool
+	engine   *engine.Release
+	source   guard.Source
+	waiting  string
+	evidence []engine.Evidence
+	err      error
+}
+
+// New returns a controller, Run starts it.
+func New(opts Options) *Controller {
+	if opts.Interval <= 0 {
+		opts.Interval = defaultInterval
+	}
+	if opts.ReadInterval <= 0 {
+		opts.ReadInterval = defaultReadInterval
+	}
+	if opts.Logger == nil {
+		opts.Logger = zap.NewNop()
+	}
+	return &Controller{opts: opts, now: time.Now, releases: map[string]*release{}, history: map[string][]Record{},
+		invalid: map[string]Status{}}
+}
+
+// Run watches the releases until the context is canceled. The releases stay on their last approved percentage.
+func (c *Controller) Run(ctx context.Context) {
+	ticker := time.NewTicker(c.opts.Interval)
+	defer ticker.Stop()
+	defer c.close()
+	c.running.Go(func() { c.follows(ctx) })
+	for {
+		select {
+		case <-ctx.Done():
+			c.running.Wait()
+			return
+		case <-ticker.C:
+			c.tick(ctx)
+		}
+	}
+}
+
+// follows reads the flag files regularly, apart from the ticks: a slow store does not blind the controller.
+func (c *Controller) follows(ctx context.Context) {
+	ticker := time.NewTicker(c.opts.ReadInterval)
+	defer ticker.Stop()
+	for {
+		c.load(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Controller) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, r := range c.releases {
+		r.source.Close()
+		delete(c.releases, key)
+	}
+}
+
+func key(flagset, flag, rule string) string {
+	return strings.Join([]string{flagset, flag, rule}, "\x00")
+}
+
+// load reads the flag files, opens the new releases and follows the changes made by people and other controllers.
+func (c *Controller) load(ctx context.Context) {
+	for i := range c.opts.Targets {
+		t := &c.opts.Targets[i]
+		readCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+		content, _, err := t.Store.Read(readCtx)
+		cancel()
+		if err != nil {
+			// The releases keep being watched with the last known content.
+			c.opts.Logger.Error("guarded rollout: impossible to read the flag file",
+				zap.String("flagset", t.Flagset), zap.Error(err))
+			continue
+		}
+		found, err := flagfile.Find(content, t.Format)
+		if err != nil {
+			c.opts.Logger.Error("guarded rollout: invalid flag file", zap.String("flagset", t.Flagset), zap.Error(err))
+			continue
+		}
+		c.reconcile(t, found)
+	}
+}
+
+func (c *Controller) reconcile(t *Target, found []flagfile.Release) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	present := map[string]bool{}
+	for _, f := range found {
+		k := key(t.Flagset, f.FlagKey, f.Rule)
+		present[k] = true
+		delete(c.invalid, k)
+		if f.Err != nil {
+			c.invalidate(k, t, f, f.Err)
+			continue
+		}
+		if err := c.follow(k, t, f); err != nil {
+			c.invalidate(k, t, f, err)
+		}
+	}
+	for k, r := range c.releases {
+		if r.target == t && !present[k] {
+			c.drop(k)
+		}
+	}
+	for k, s := range c.invalid {
+		if s.Flagset == t.Flagset && !present[k] {
+			delete(c.invalid, k)
+		}
+	}
+}
+
+func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err error) {
+	c.drop(k)
+	c.invalid[k] = Status{Flagset: t.Flagset, Flag: f.FlagKey, Rule: f.Rule, From: f.Plan.From, To: f.Plan.To,
+		Error: err.Error()}
+	c.opts.Logger.Error("guarded rollout: the release cannot be watched, it does not start",
+		zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(err))
+}
+
+func (c *Controller) drop(k string) {
+	if r, ok := c.releases[k]; ok {
+		r.source.Close()
+		delete(c.releases, k)
+	}
+}
+
+func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
+	state := stateOf(f.Plan)
+	if r, ok := c.releases[k]; ok && samePlan(r.plan, f.Plan) {
+		if !sameState(r.engine.State(), state) {
+			r.engine.Commit(state) // written by another controller, or by a person
+		}
+		return nil
+	}
+	c.drop(k)
+	source, err := c.opts.Open(f.FlagKey, f.Plan)
+	if err != nil {
+		return err
+	}
+	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source,
+		engine: engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval)}
+	return nil
+}
+
+func stateOf(p plan.GuardedRollout) engine.State {
+	if p.State == nil {
+		return engine.State{Status: engine.StatusWatching}
+	}
+	return *p.State
+}
+
+func sameState(a, b engine.State) bool {
+	return a.Status == b.Status && a.Step == b.Step && a.Percentage == b.Percentage &&
+		a.Since.Truncate(time.Second).Equal(b.Since.Truncate(time.Second))
+}
+
+func samePlan(a, b plan.GuardedRollout) bool {
+	a.State, b.State = nil, nil
+	rawA, errA := json.Marshal(a)
+	rawB, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(rawA, rawB)
+}
+
+// tick polls every release on its own: a telemetry or a store that hangs does not delay the rollback of another one.
+func (c *Controller) tick(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.releases {
+		if r.busy || r.engine.State().Status.Final() {
+			continue
+		}
+		r.busy = true
+		c.running.Go(func() {
+			c.step(ctx, r)
+			c.mu.Lock()
+			r.busy = false
+			c.mu.Unlock()
+		})
+	}
+}
+
+func (c *Controller) step(ctx context.Context, r *release) {
+	now := c.now()
+	observation, err := r.source.Poll(ctx, now)
+	observation.At = now
+	c.mu.Lock()
+	before := r.engine.State()
+	d := r.engine.Tick(observation)
+	r.waiting, r.evidence, r.err = d.Waiting, d.Evidence, err
+	c.mu.Unlock()
+	if err != nil {
+		c.opts.Logger.Warn("guarded rollout: impossible to read the telemetry",
+			zap.String("flag", r.flag), zap.Error(err))
+	}
+	if !d.Change || ctx.Err() != nil {
+		return
+	}
+	d.Next.Since = d.Next.Since.UTC().Truncate(time.Second)
+	d.Next.Started = d.Next.Started.UTC().Truncate(time.Second)
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	c.decide(ctx, r, before, d)
+}
+
+func (c *Controller) decide(ctx context.Context, r *release, before engine.State, d engine.Decision) {
+	log := c.opts.Logger.With(zap.String("flagset", r.target.Flagset), zap.String("flag", r.flag),
+		zap.String("rule", r.rule), zap.String("status", string(d.Next.Status)),
+		zap.Float64("percentage", d.Next.Percentage), zap.String("reason", d.Next.Reason))
+	final, mine, err := c.write(ctx, r, before, d.Next)
+	c.mu.Lock()
+	r.err = err
+	if err == nil {
+		r.engine.Commit(final)
+	}
+	c.mu.Unlock()
+	switch {
+	case err != nil:
+		log.Error("guarded rollout: impossible to write the decision, it will be retried", zap.Error(err))
+	case !mine:
+		log.Info("guarded rollout: another controller already decided", zap.String("adopted", string(final.Status)))
+	default:
+		r.target.Refresh(ctx)
+		log.Info("guarded rollout: decision", zap.Any("cause", d.Cause))
+		c.remember(Record{At: d.Next.Since, Flagset: r.target.Flagset, Flag: r.flag, Rule: r.rule,
+			State: d.Next, Cause: d.Cause, Evidence: d.Evidence})
+	}
+}
+
+func (c *Controller) remember(rec Record) {
+	c.mu.Lock()
+	k := key(rec.Flagset, rec.Flag, rec.Rule)
+	all := append(c.history[k], rec)
+	c.history[k] = all[max(0, len(all)-historySize):]
+	c.mu.Unlock()
+	if c.opts.OnDecision != nil {
+		c.opts.OnDecision(rec)
+	}
+}
+
+// write applies next to the current content of the file and returns the state that the file has in the end. When the
+// state of the file is not the one the decision was made from, the file wins, except for a rollback: undoing a
+// release is always right as long as it is not over. mine is false when another controller decided.
+func (c *Controller) write(ctx context.Context, r *release, before, next engine.State) (final engine.State, mine bool, err error) {
+	for range writeAttempts {
+		var content, updated []byte
+		var revision string
+		content, revision, err = r.target.Store.Read(ctx)
+		if err != nil {
+			return before, false, err
+		}
+		current, findErr := inFile(content, r)
+		if findErr != nil {
+			return before, false, findErr
+		}
+		if !sameState(current, before) && (next.Status != engine.StatusRolledBack || current.Status.Final()) {
+			return current, false, nil
+		}
+		updated, err = flagfile.Apply(content, r.target.Format, r.flag, r.rule, next)
+		if err != nil {
+			return before, false, err
+		}
+		err = r.target.Store.Write(ctx, updated, revision, message(r, next))
+		if err == nil {
+			return next, true, nil
+		}
+		if !errors.Is(err, guard.ErrConflict) {
+			return before, false, err
+		}
+	}
+	return before, false, err
+}
+
+// inFile returns the state of the release in the file.
+func inFile(content []byte, r *release) (engine.State, error) {
+	found, err := flagfile.Find(content, r.target.Format)
+	if err != nil {
+		return engine.State{}, err
+	}
+	for _, f := range found {
+		if f.FlagKey != r.flag || f.Rule != r.rule {
+			continue
+		}
+		if f.Err == nil && !samePlan(f.Plan, r.plan) {
+			return engine.State{}, errors.New("the guarded rollout was modified, the decision does not apply anymore")
+		}
+		return stateOf(f.Plan), f.Err
+	}
+	return engine.State{}, errors.New("the guarded rollout is no longer in the flag file")
+}
+
+func message(r *release, next engine.State) string {
+	action := fmt.Sprintf("serve %s to %g%%", r.plan.To, next.Percentage)
+	switch next.Status {
+	case engine.StatusRolledBack:
+		action = "roll back to " + r.plan.From
+	case engine.StatusCompleted:
+		action = "complete the release of " + r.plan.To
+	case engine.StatusProbing:
+		action = "withdraw " + r.plan.To + " for a moment"
+	default:
+	}
+	return fmt.Sprintf("guard(%s): %s\n\n%s", r.flag, action, next.Reason)
+}
+
+// Statuses returns the releases, sorted by flagset, flag and rule.
+func (c *Controller) Statuses() []Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	all := maps.Clone(c.invalid)
+	for k, r := range c.releases {
+		s := Status{Flagset: r.target.Flagset, Flag: r.flag, Rule: r.rule, From: r.plan.From,
+			To: r.plan.To, State: r.engine.State(), Waiting: r.waiting, Evidence: slices.Clone(r.evidence),
+			History: slices.Clone(c.history[k])}
+		if r.err != nil {
+			s.Error = r.err.Error()
+		}
+		all[k] = s
+	}
+	out := make([]Status, 0, len(all))
+	for _, k := range slices.Sorted(maps.Keys(all)) {
+		out = append(out, all[k])
+	}
+	return out
+}

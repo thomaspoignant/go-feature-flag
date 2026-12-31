@@ -12,7 +12,7 @@ type Linter struct {
 }
 
 func (l *Linter) Lint() []error {
-	flags, err := helper.LoadConfigFile(
+	flagErrs, err := helper.ValidateConfigFile(
 		l.InputFile,
 		l.InputFormat,
 		helper.ConfigFileDefaultLocations,
@@ -20,8 +20,8 @@ func (l *Linter) Lint() []error {
 	if err != nil {
 		return []error{err}
 	}
-	errs := make([]error, 0)
-	for _, flagErr := range helper.ValidateFlags(flags) {
+	errs := make([]error, 0, len(flagErrs))
+	for _, flagErr := range flagErrs {
 		errs = append(errs, fmt.Errorf("%s: %w", l.InputFile, flagErr))
 	}
 	return errs

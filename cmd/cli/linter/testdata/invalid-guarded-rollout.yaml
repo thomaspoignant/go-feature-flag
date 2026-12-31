@@ -1,0 +1,13 @@
+new-checkout:
+  variations:
+    old: false
+    new: true
+  defaultRule:
+    variation: old
+    guardedRollout:
+      to: new
+      steps: [5, 50] # the last one must be 100
+      metrics:
+        - name: errors
+          type: errors
+          traces: {}

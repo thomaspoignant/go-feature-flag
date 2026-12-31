@@ -101,6 +101,7 @@ func (h *EvaluateCtrl) Evaluate(c *echo.Context) error {
 		h.metrics.IncFlagNotFoundEvaluation()
 	} else {
 		h.metrics.IncFlagEvaluation(flagKey)
+		h.metrics.IncFlagVariation(flagKey, flagValue.VariationType)
 	}
 
 	if flagValue.Reason == flag.ReasonError {
@@ -204,6 +205,7 @@ func (h *EvaluateCtrl) BulkEvaluate(c *echo.Context) error {
 	flagNames := make([]string, 0, len(allFlagsResp.GetFlags()))
 	for key, val := range allFlagsResp.GetFlags() {
 		flagNames = append(flagNames, key)
+		h.metrics.IncFlagVariation(key, val.VariationType)
 		value := val.Value
 		if val.Reason == flag.ReasonError {
 			value = nil

@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/thomaspoignant/go-feature-flag/main/.schema/flag-schema.json
+
+# The relay proxy serves "new" to more and more users, and goes back to "old" when it does harm.
+# The metrics are Prometheus counters that your application exposes, with a label "variation" set to "old" or "new".
+new-checkout:
+  variations:
+    old: false
+    new: true
+  defaultRule:
+    variation: old
+    guardedRollout:
+      to: new
+      stepDuration: 1m
+      metrics:
+        - name: checkout errors
+          type: errors
+          total: http_requests_total{route="/checkout"}
+          bad: http_requests_total{route="/checkout",code=~"5.."}
+        - name: checkout latency
+          type: latency
+          histogram: http_request_duration_seconds_bucket{route="/checkout"}
+
+# The same without Prometheus: the outcomes come from the OpenTelemetry traces that the services send to the relay proxy.
+new-search:
+  variations:
+    old: false
+    new: true
+  targeting:
+    - name: beta-testers # the rule needs a name
+      query: beta eq "true"
+      variation: old
+      guardedRollout:
+        to: new
+        steps: [10, 50, 100]
+        stepDuration: 1m
+        metrics:
+          - name: search errors
+            type: errors
+            traces: {}
+          - name: search latency
+            type: latency
+            traces:
+              service: search
+  defaultRule:
+    variation: old

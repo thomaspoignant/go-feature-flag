@@ -16,4 +16,6 @@ type Services struct {
 	Metrics metric.Metrics
 	// FlagsetManager is the service in charge of managing the flagsets
 	FlagsetManager FlagsetManager
+	// Guard runs the guarded rollouts, it is nil when they are not enabled
+	Guard *Guard
 }

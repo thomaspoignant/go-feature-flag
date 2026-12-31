@@ -17,6 +17,7 @@ func bodyDumpSkipper(logger *zap.Logger) func(c *echo.Context) bool {
 		path := c.Request().URL.Path
 		return strings.HasPrefix(path, "/swagger") ||
 			path == "/admin/v1/flags/validate" ||
+			path == guardTracesPath ||
 			!logger.Core().Enabled(zap.DebugLevel)
 	}
 }

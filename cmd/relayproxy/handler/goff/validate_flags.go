@@ -100,7 +100,7 @@ func (h *validateFlags) validate(c *echo.Context) (string, error) {
 	_, span := tracer.Start(c.Request().Context(), "validateFlags")
 	defer span.End()
 
-	flags, err := configfile.ParseConfig(data, format)
+	flags, flagErrs, err := configfile.ValidateContent(data, format)
 	if err != nil {
 		return outcomeError, echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -110,7 +110,7 @@ func (h *validateFlags) validate(c *echo.Context) (string, error) {
 		Valid:   true,
 		Errors:  make([]FlagValidationError, 0),
 	}
-	for _, flagErr := range configfile.ValidateFlags(flags) {
+	for _, flagErr := range flagErrs {
 		resp.Errors = append(resp.Errors, FlagValidationError{
 			Flag:    flagErr.Flag,
 			Message: flagErr.Err.Error(),

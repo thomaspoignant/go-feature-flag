@@ -1,0 +1,286 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/plan"
+)
+
+const flags = `# the flags of the shop
+checkout:
+  variations:
+    old: false
+    new: true
+  defaultRule:
+    variation: old
+    guardedRollout:
+      from: old
+      to: new
+      steps: [10, 50, 100]
+      stepDuration: 20s
+      baseline: 5s
+      settle: 1s
+      metrics:
+        - name: errors
+          type: errors
+          total: requests_total
+          bad: failures_total
+`
+
+// memory is a store shared by several controllers.
+type memory struct {
+	mu       sync.Mutex
+	content  []byte
+	messages []string
+	readErr  error
+	writeErr error
+	before   func(m *memory) // called before a write, without the lock
+}
+
+func revision(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+
+func (m *memory) Read(context.Context) ([]byte, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.content, revision(m.content), m.readErr
+}
+
+func (m *memory) Write(_ context.Context, content []byte, rev, message string) error {
+	if m.before != nil {
+		m.before(m)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.writeErr != nil {
+		return m.writeErr
+	}
+	if rev != revision(m.content) {
+		return guard.ErrConflict
+	}
+	m.content = content
+	m.messages = append(m.messages, message)
+	return nil
+}
+
+func (m *memory) state(t *testing.T) engine.State {
+	t.Helper()
+	found, err := flagfile.Find(m.content, "yaml")
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	require.NoError(t, found[0].Err)
+	return stateOf(found[0].Plan)
+}
+
+// service is a fake telemetry: 200 requests per tick, split according to the percentage in the store.
+type service struct {
+	store  *memory
+	broken bool
+	silent bool
+}
+
+func (s *service) Close() {}
+
+func (s *service) Poll(context.Context, time.Time) (engine.Observation, error) {
+	if s.silent {
+		return engine.Observation{}, errors.New("prometheus is down")
+	}
+	found, _ := flagfile.Find(s.store.content, "yaml")
+	p := stateOf(found[0].Plan).Percentage
+	sample := engine.Sample{Control: engine.Arm{Total: 200 - 2*p, Bad: 1}, Treatment: engine.Arm{Total: 2 * p}}
+	if s.broken {
+		sample.Treatment.Bad = p
+	}
+	return engine.Observation{Samples: map[string]engine.Sample{"errors": sample}}, nil
+}
+
+type clock struct{ at time.Time }
+
+func newTestController(store *memory, svc *service, c *clock, refreshed *int) *Controller {
+	out := New(Options{
+		Targets: []Target{{Flagset: "default", Store: store, Format: "yaml", Refresh: func(context.Context) {
+			if refreshed != nil {
+				*refreshed++
+			}
+		}}},
+		Open: func(string, plan.GuardedRollout) (guard.Source, error) { return svc, nil },
+	})
+	out.now = func() time.Time { return c.at }
+	return out
+}
+
+func advance(c *clock, seconds int, controllers ...*Controller) {
+	for range seconds {
+		c.at = c.at.Add(time.Second)
+		for _, ctl := range controllers {
+			if c.at.Second()%5 == 0 {
+				ctl.load(context.Background())
+			}
+			ctl.tick(context.Background())
+			ctl.running.Wait()
+		}
+	}
+}
+
+func TestController(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		scenario  func(c *clock, m *memory, s *service, ctl *Controller)
+		want      engine.Status
+		wantShare float64
+	}{
+		{
+			name:      "a healthy release completes unattended",
+			scenario:  func(c *clock, _ *memory, _ *service, ctl *Controller) { advance(c, 200, ctl) },
+			want:      engine.StatusCompleted,
+			wantShare: 100,
+		},
+		{
+			name: "a broken release is rolled back",
+			scenario: func(c *clock, _ *memory, s *service, ctl *Controller) {
+				advance(c, 10, ctl)
+				s.broken = true
+				advance(c, 15, ctl)
+			},
+			want: engine.StatusRolledBack,
+		},
+		{
+			name: "a rollback that cannot be written is retried even if the service looks healthy again",
+			scenario: func(c *clock, m *memory, s *service, ctl *Controller) {
+				advance(c, 10, ctl)
+				s.broken = true
+				m.writeErr = errors.New("read-only file system")
+				advance(c, 15, ctl)
+				s.broken, m.writeErr = false, nil
+				advance(c, 1, ctl)
+			},
+			want: engine.StatusRolledBack,
+		},
+		{
+			name: "without telemetry nobody gets the new variation",
+			scenario: func(c *clock, _ *memory, s *service, ctl *Controller) {
+				s.silent = true
+				advance(c, 300, ctl)
+			},
+			want: engine.StatusWatching,
+		},
+		{
+			name: "the percentage does not move when the telemetry dies halfway",
+			scenario: func(c *clock, _ *memory, s *service, ctl *Controller) {
+				advance(c, 10, ctl)
+				s.silent = true
+				advance(c, 300, ctl)
+			},
+			want:      engine.StatusRamping,
+			wantShare: 10,
+		},
+		{
+			name: "an unreadable flag file does not blind the controller",
+			scenario: func(c *clock, m *memory, s *service, ctl *Controller) {
+				advance(c, 10, ctl)
+				m.readErr = errors.New("timeout")
+				advance(c, 6, ctl)
+				s.broken = true
+				advance(c, 15, ctl)
+				m.readErr = nil
+				advance(c, 1, ctl)
+			},
+			want: engine.StatusRolledBack,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &memory{content: []byte(flags)}
+			svc, c := &service{store: store}, &clock{at: start}
+			ctl := newTestController(store, svc, c, nil)
+			tt.scenario(c, store, svc, ctl)
+			got := store.state(t)
+			assert.Equal(t, tt.want, got.Status, got.Reason)
+			assert.InDelta(t, tt.wantShare, got.Percentage, 0.001)
+			assert.Contains(t, string(store.content), "# the flags of the shop")
+		})
+	}
+}
+
+func TestController_TwoRelays(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	refreshed := 0
+	a, b := newTestController(store, svc, c, &refreshed), newTestController(store, svc, c, &refreshed)
+	advance(c, 200, a, b)
+	assert.Equal(t, engine.StatusCompleted, store.state(t).Status)
+	assert.Len(t, store.messages, 4, "each step is written once: %v", store.messages)
+	assert.Equal(t, 4, refreshed)
+	assert.Equal(t, a.Statuses()[0].State.Status, b.Statuses()[0].State.Status)
+}
+
+func TestController_FailsOver(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	a, b := newTestController(store, svc, c, nil), newTestController(store, svc, c, nil)
+	advance(c, 12, a, b)
+	require.Equal(t, engine.StatusRamping, store.state(t).Status)
+	svc.broken = true // and the first relay proxy dies
+	advance(c, 15, b)
+	assert.Equal(t, engine.StatusRolledBack, store.state(t).Status)
+}
+
+func TestController_Conflict(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	edits := 0
+	store.before = func(m *memory) {
+		if edits++; edits == 1 {
+			m.content = append(m.content, []byte("other: {variations: {a: 1, b: 2}, defaultRule: {variation: a}}\n")...)
+		}
+	}
+	advance(c, 12, newTestController(store, svc, c, nil))
+	assert.Equal(t, engine.StatusRamping, store.state(t).Status)
+	assert.Contains(t, string(store.content), "other:", "the edit of a person is kept")
+}
+
+func TestController_Statuses(t *testing.T) {
+	store := &memory{content: []byte(flags + `broken:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a, guardedRollout: {from: a, to: c, metrics: []}}
+`)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	ctl.load(context.Background())
+	all := ctl.Statuses()
+	require.Len(t, all, 2)
+	assert.Equal(t, "broken", all[0].Flag)
+	assert.NotEmpty(t, all[0].Error)
+	assert.Equal(t, "checkout", all[1].Flag)
+	assert.Empty(t, all[1].Error)
+}
+
+func TestController_RunStops(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc := &service{store: store}
+	ctl := New(Options{Interval: 5 * time.Millisecond, ReadInterval: 10 * time.Millisecond,
+		Targets: []Target{{Store: store, Format: "yaml", Refresh: func(context.Context) {}}},
+		Open:    func(string, plan.GuardedRollout) (guard.Source, error) { return svc, nil }})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { ctl.Run(ctx); close(done) }()
+	require.Eventually(t, func() bool { s := ctl.Statuses(); return len(s) == 1 && s[0].Waiting != "" },
+		5*time.Second, 5*time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the controller does not stop")
+	}
+}

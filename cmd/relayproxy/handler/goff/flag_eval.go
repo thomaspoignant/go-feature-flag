@@ -84,6 +84,7 @@ func (h *flagEval) Handler(c *echo.Context) error {
 		h.metrics.IncFlagNotFoundEvaluation()
 	} else {
 		h.metrics.IncFlagEvaluation(flagKey)
+		h.metrics.IncFlagVariation(flagKey, flagValue.VariationType)
 	}
 
 	span.SetAttributes(

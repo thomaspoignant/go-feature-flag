@@ -78,8 +78,9 @@ func (h *allFlags) Handler(c *echo.Context) error {
 	}
 
 	flagNames := make([]string, 0, len(allFlags.GetFlags()))
-	for key := range allFlags.GetFlags() {
+	for key, state := range allFlags.GetFlags() {
 		flagNames = append(flagNames, key)
+		h.metrics.IncFlagVariation(key, state.VariationType)
 	}
 	h.metrics.IncAllFlag(flagNames...)
 
