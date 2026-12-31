@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -201,4 +202,75 @@ func TestDatesOfTheFileAreNotTrusted(t *testing.T) {
 		require.True(t, d.until(final, 30*time.Second))
 		assert.Equal(t, engine.StatusRolledBack, d.release.State().Status)
 	})
+}
+
+// Several outages in a row are not how the telemetry usually comes.
+func TestOutagesAreNotTheRhythm(t *testing.T) {
+	const outage = 4 * time.Minute
+	tests := []struct {
+		name string
+		plan func(p *engine.Plan)
+		want engine.Status
+	}{
+		{"hold", func(*engine.Plan) {}, engine.StatusRamping},
+		{"roll back", func(p *engine.Plan) { p.RollbackWhenBlind = 5 * time.Minute }, engine.StatusRolledBack},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testPlan()
+			tt.plan(&p)
+			d := newDriver(p, engine.State{}, healthyService())
+			require.True(t, d.until(at(5), 2*time.Minute))
+			for range 2 {
+				d.service.blind = true
+				d.until(final, outage)
+				d.service.blind = false
+				for range 2 {
+					d.tick()
+				}
+			}
+			served := d.release.State().Percentage
+			d.service.blind = true
+			d.until(final, 6*time.Minute)
+			assert.Equal(t, tt.want, d.release.State().Status)
+			assert.LessOrEqual(t, d.release.State().Percentage, served, "nobody watches")
+		})
+	}
+}
+
+// A controller that has just started can learn about the probe of another one before anything else.
+func TestAProbeLearnedWhileWatching(t *testing.T) {
+	d := newDriver(testPlan(), engine.State{Status: engine.StatusWatching}, healthyService())
+	d.tick()
+	d.release.Commit(engine.State{Status: engine.StatusProbing, Started: d.at, Since: d.at})
+	require.True(t, d.until(func(s engine.State) bool { return s.Status == engine.StatusRamping }, 10*time.Minute))
+	assert.Equal(t, 5.0, d.release.State().Percentage)
+}
+
+// The steps can be edited during a probe, and the controller restarted: the file says what to resume.
+func TestAProbeSaysWhatToResume(t *testing.T) {
+	d := newDriver(testPlan(), engine.State{}, healthyService())
+	require.True(t, d.until(at(25), 3*time.Minute))
+	d.service.errors = [2]float64{0.4, 0.4}
+	require.True(t, d.until(at(0), 3*time.Minute))
+	probe := d.release.State()
+	require.Equal(t, engine.StatusProbing, probe.Status)
+	assert.Equal(t, 25.0, probe.Resume)
+
+	edited := testPlan()
+	edited.Steps = []float64{40, 60, 100}
+	restarted := newDriver(edited, probe, healthyService())
+	require.True(t, restarted.until(func(s engine.State) bool { return s.Status == engine.StatusRamping }, 10*time.Minute))
+	assert.Equal(t, 25.0, restarted.release.State().Percentage)
+	assert.Zero(t, restarted.release.State().Resume, "it only makes sense during a probe")
+
+	other := newDriver(edited, engine.State{}, healthyService())
+	other.tick()
+	other.release.Commit(probe)
+	assert.Equal(t, 25.0, other.release.Served(), "so does a controller that was only watching")
+
+	for _, wrong := range []float64{-5, 400, math.NaN()} {
+		probe.Resume = wrong
+		assert.Equal(t, 60.0, engine.NewRelease(edited, probe, time.Second).Served(), "as before this field")
+	}
 }

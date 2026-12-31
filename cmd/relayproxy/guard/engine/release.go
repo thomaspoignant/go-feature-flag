@@ -39,6 +39,9 @@ type State struct {
 	Since time.Time `json:"since" yaml:"since"`
 	// Reason explains the last change.
 	Reason string `json:"reason" yaml:"reason"`
+	// Resume is the percentage to serve again after a probe, 0 when it is not known. It is only set while probing: the
+	// steps may be edited in the meantime, their index is not enough.
+	Resume float64 `json:"resume,omitempty" yaml:"resume,omitempty"`
 }
 
 // Observation is the telemetry of a tick. Samples has no entry for a metric that could not be read.
@@ -189,8 +192,8 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 // Served is the percentage of the current step, also while a probe withdraws the new variation.
 func (r *Release) Served() float64 { return r.served }
 
-// LimitTo tells a release resumed during a probe what was served before it, when the caller knows it: the state only
-// has the index of the step, which means something else if the steps were edited.
+// LimitTo tells a release resumed during a probe what was served before it, when the caller knows it: an older state
+// only has the index of the step, which means something else if the steps were edited.
 func (r *Release) LimitTo(served float64) {
 	if r.state.Status == StatusProbing && served > 0 {
 		r.served = min(r.served, served)
@@ -202,6 +205,8 @@ func (r *Release) servedBy(s State) float64 {
 	switch {
 	case s.Status != StatusProbing:
 		return s.Percentage
+	case s.Resume > 0 && s.Resume <= 100:
+		return s.Resume
 	case s.Step < 0 || s.Step >= len(r.plan.Steps):
 		return r.plan.Percentage(0) // the steps were edited
 	default:
@@ -262,7 +267,7 @@ func (r *Release) Commit(next State) {
 // enter forgets what is only true for a step when a state serves another one.
 func (r *Release) enter(next State) {
 	served := r.served
-	if next.Status != StatusProbing || next.Step != r.state.Step {
+	if next.Status != StatusProbing || next.Step != r.state.Step || next.Resume > 0 || r.state.Status == StatusWatching {
 		served = r.servedBy(next)
 	}
 	if next.Step == r.state.Step && served == r.served {
@@ -441,6 +446,8 @@ func (r *Release) change(d *Decision, at time.Time, status Status, step int, rea
 		if d.Next.Started.IsZero() || r.state.Status == StatusWatching {
 			d.Next.Started = at
 		}
+	case StatusProbing:
+		d.Next.Resume = r.served
 	case StatusCompleted:
 		d.Next.Percentage = 100
 	}

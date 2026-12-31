@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// DefaultTimeout is below the interval between two polls, which is a second.
-	DefaultTimeout = 800 * time.Millisecond
+	// DefaultTimeout is much longer than a normal query. The polls wait for it when the server is slow.
+	DefaultTimeout = 2 * time.Second
 	// DefaultLabel is the label that holds the name of the variation.
 	DefaultLabel = "variation"
 
@@ -41,7 +41,7 @@ type PrometheusConfig struct {
 	URL string
 	// Headers are added to the requests, like Authorization or X-Scope-OrgID.
 	Headers map[string]string
-	// Timeout of a poll, it has to be below the interval between two polls. Default: DefaultTimeout
+	// Timeout of a poll. The next one waits for its end. Default: DefaultTimeout
 	Timeout time.Duration
 	// Exposures (optional) is the selector of a counter of the evaluations of the flag, like
 	// gofeatureflag_flag_variation_total{flag_name="my-flag"}. It must be restricted to the flag.

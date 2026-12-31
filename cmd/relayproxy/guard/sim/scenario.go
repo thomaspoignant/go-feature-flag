@@ -28,6 +28,12 @@ type Service struct {
 	Conversion  float64 `json:"conversion"`  // share of the requests that convert
 	// Buyers is the sigma of the log-normal propensity of the users to convert, 0 is uniform.
 	Buyers float64 `json:"buyers,omitempty"`
+	// Visitors is the share of the users who never convert, the others convert more: the average stays the same.
+	Visitors float64 `json:"visitors,omitempty"`
+	// Flaky is the sigma of the log-normal propensity of the users to fail, 0 is uniform.
+	Flaky float64 `json:"flaky,omitempty"`
+	// SlowUsers is the share of the users whose requests take 3 times longer.
+	SlowUsers float64 `json:"slowUsers,omitempty"`
 	// UserSpeed is the sigma of the log-normal speed of the devices of the users. Default: 0.2
 	UserSpeed float64 `json:"userSpeed,omitempty"`
 	// ConversionDelay is the average time between a request and its conversion.

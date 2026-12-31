@@ -224,16 +224,17 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 			continue
 		}
 		if f.Err != nil {
-			c.broken(k, t, f)
+			changed = c.broken(k, t, f, f.Err) || changed
 			continue
 		}
-		if r, ok := c.releases[k]; ok && !sameState(r.engine.State(), stateOf(f.Plan)) {
-			changed, unknown = true, unknown || r.err != nil
-		}
+		r, ok := c.releases[k]
+		differs := ok && !sameState(r.engine.State(), stateOf(f.Plan))
+		lost := differs && r.err != nil
 		if err := c.follow(k, t, f); err != nil {
-			c.invalidate(k, t, f, err)
+			changed = c.broken(k, t, f, err) || changed
 			continue
 		}
+		changed, unknown = changed || differs, unknown || lost
 		delete(c.invalid, k)
 	}
 	for k, r := range c.releases {
@@ -250,25 +251,31 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 }
 
 // broken handles a guarded rollout that is not valid. If its release has already started, somebody made a mistake while
-// users get the new variation: it is still watched with the previous plan, and can only be rolled back.
-func (c *Controller) broken(k string, t *Target, f flagfile.Release) {
+// users get the new variation: it is still watched with the previous plan, and can only be rolled back. It tells if
+// another controller ended the release.
+func (c *Controller) broken(k string, t *Target, f flagfile.Release, err error) (ended bool) {
 	r, ok := c.releases[k]
+	if ok && !r.engine.State().Status.Final() && stateOf(f.Plan).Status.Final() {
+		r.commit(stateOf(f.Plan))
+		ended = true
+	}
 	if !ok || r.unwritten || r.engine.State().Status.Final() {
-		c.invalidate(k, t, f, f.Err)
-		return
+		c.invalidate(k, t, f, err)
+		return ended
 	}
-	if r.broken == nil || r.broken.Error() != f.Err.Error() {
+	if r.broken == nil || r.broken.Error() != err.Error() {
 		c.opts.Logger.Error("guarded rollout: invalid change during the release, it can only be rolled back",
-			zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(f.Err))
+			zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(err))
 	}
-	r.broken = f.Err
+	r.broken = err
+	return false
 }
 
 func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err error) {
 	c.drop(k)
 	known := c.invalid[k].Error == err.Error()
 	c.invalid[k] = Status{Flagset: t.Flagset, Flag: f.FlagKey, Rule: f.Rule, From: f.Plan.From, To: f.Plan.To,
-		Error: err.Error()}
+		State: stateOf(f.Plan), Error: err.Error()}
 	if known {
 		return // logged once, not each time the file is read
 	}
@@ -292,10 +299,9 @@ func (c *Controller) drop(k string) {
 
 func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 	state := stateOf(f.Plan)
-	if r, ok := c.releases[k]; ok {
-		r.broken = nil
-	}
 	if r, ok := c.releases[k]; ok && samePlan(r.plan, f.Plan) && !restarted(r, f.Plan) {
+		r.broken = nil
+		r.unwritten = r.unwritten && f.Plan.State == nil // another controller may have started the release
 		if !sameState(r.engine.State(), state) {
 			r.commit(state) // written by another controller, or by a person
 		}
@@ -305,7 +311,6 @@ func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 	if r, ok := c.releases[k]; ok && !restarted(r, f.Plan) {
 		served = r.engine.Served()
 	}
-	c.drop(k)
 	var source guard.Source // none when the release is over
 	if !state.Status.Final() {
 		var err error
@@ -313,6 +318,7 @@ func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 			return err
 		}
 	}
+	c.drop(k) // not before: without a new source, the previous release is still watched
 	e := engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval)
 	e.LimitTo(served) // the end of a probe must not expose more users than before it
 	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source, engine: e,
@@ -410,7 +416,7 @@ func (r *release) closeSource() {
 
 func (c *Controller) step(ctx context.Context, r *release) {
 	now := c.now()
-	if r.unwritten && !c.begin(ctx, r, now) {
+	if !c.begin(ctx, r, now) {
 		return
 	}
 	c.mu.Lock()
@@ -446,18 +452,21 @@ func (c *Controller) judge(r *release, o engine.Observation, err error) (before 
 }
 
 // begin writes the first state of a release. From then on the rule serves the current variation only, and a relay proxy
-// that cannot write its decisions says so before anybody gets the new variation.
+// that cannot write its decisions says so before anybody gets the new variation. It is true when the release has begun.
 func (c *Controller) begin(ctx context.Context, r *release, now time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	c.mu.Lock()
-	before := r.engine.State()
+	before, unwritten := r.engine.State(), r.unwritten
 	c.mu.Unlock()
+	if !unwritten {
+		return true
+	}
 	c.decide(ctx, r, before, engine.Decision{Next: engine.State{Status: engine.StatusWatching,
 		Since: now.UTC().Truncate(time.Second), Reason: "the release starts, the current variation is watched first"}})
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r.unwritten = r.err != nil
+	r.unwritten = r.unwritten && r.err != nil
 	return !r.unwritten
 }
 

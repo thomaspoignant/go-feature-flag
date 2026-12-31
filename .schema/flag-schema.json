@@ -333,6 +333,11 @@
                     "type": "string",
                     "title": "reason",
                     "description": "Why the last change was made."
+                },
+                "resume": {
+                    "type": "number",
+                    "title": "resume",
+                    "description": "Percentage to serve again after a probe. Only set while probing."
                 }
             },
             "additionalProperties": false,

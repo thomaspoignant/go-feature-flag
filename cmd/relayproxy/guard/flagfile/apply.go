@@ -14,6 +14,9 @@ import (
 // minPercentage is the smallest share that the evaluation can serve.
 const minPercentage = 1 / flag.PercentageMultiplier
 
+// rampDuration is the time between the two steps of the progressiveRollout of a release.
+const rampDuration = time.Second
+
 // Apply returns the file with the state of a release, and with the fields of its rule that serve this state. rule is
 // empty for the default rule. Everything else in the file is unchanged.
 //
@@ -58,6 +61,9 @@ func normalizeState(s engine.State) engine.State {
 	s.Since = s.Since.UTC().Truncate(time.Second)
 	if withdrawn(s.Status) {
 		s.Percentage = 0
+	}
+	if s.Status != engine.StatusProbing || !(s.Resume > 0 && s.Resume <= 100) { // also drops NaN
+		s.Resume = 0
 	}
 	// One printable line: control characters are not allowed in a YAML file.
 	s.Reason = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -144,7 +150,8 @@ func (c candidate) outcome(next engine.State) (outcome, error) {
 	if !variations[p.From] {
 		return out, fmt.Errorf("variation %q does not exist", p.From)
 	}
-	started := p.State != nil || c.rule.Guarded.err != nil // when in doubt, it has
+	// Only a release that started is rolled back, even if somebody removed its state. For the rest, when in doubt, it has.
+	started := p.State != nil || c.rule.Guarded.err != nil || next.Status == engine.StatusRolledBack
 	if withdrawn(next.Status) && started {
 		return out, nil
 	}
@@ -171,7 +178,7 @@ func (o outcome) progressive() pairs {
 	}
 	return pairs{
 		{"initial", step(o.from, o.state.Since)},
-		{"end", step(o.to, o.state.Since.Add(time.Second))},
+		{"end", step(o.to, o.state.Since.Add(rampDuration))},
 	}
 }
 
@@ -186,6 +193,9 @@ func (o outcome) stateFields() pairs {
 	}
 	if s.Reason != "" {
 		out = append(out, pair{"reason", s.Reason})
+	}
+	if s.Resume > 0 {
+		out = append(out, pair{"resume", s.Resume})
 	}
 	return out
 }

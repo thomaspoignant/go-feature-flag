@@ -55,6 +55,7 @@ var guardedFields = map[string]map[string]string{
 		"started":    "When the first user got the new variation.",
 		"since":      "When the percentage was applied.",
 		"reason":     "Why the last change was made.",
+		"resume":     "Percentage to serve again after a probe. Only set while probing.",
 	},
 }
 

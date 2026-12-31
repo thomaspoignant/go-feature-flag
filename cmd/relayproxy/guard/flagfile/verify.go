@@ -83,7 +83,7 @@ func verifyState(content []byte, format string, target candidate, want outcome) 
 // that it knows them all.
 func sameState(a, b engine.State) bool {
 	return a.Status == b.Status && a.Step == b.Step && a.Percentage == b.Percentage && a.Reason == b.Reason &&
-		a.Started.Equal(b.Started) && a.Since.Equal(b.Since)
+		a.Resume == b.Resume && a.Started.Equal(b.Started) && a.Since.Equal(b.Since)
 }
 
 // sameElsewhere compares the files without the fields that Apply writes.

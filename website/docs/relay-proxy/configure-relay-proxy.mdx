@@ -964,7 +964,7 @@ The Prometheus server queried by the metrics, or any service with the same HTTP 
 |-----------|----------------------|--------------------------------------------------------------------------------|
 | `url`     | string               | URL of the server, without `/api/v1`. It can contain a user and a password.    |
 | `headers` | `map[string]string`  | Headers added to the requests, for example `Authorization` or `X-Scope-OrgID`. |
-| `timeout` | duration             | How long a query can last. Default: `800ms`. Increase it if your server is slow. |
+| `timeout` | duration             | How long a query can last. Default: `2s`. Increase it if your server is slow. |
 
 - option name: `prometheus`
 - type: **object**

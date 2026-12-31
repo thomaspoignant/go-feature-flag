@@ -47,7 +47,7 @@ type GuardPrometheus struct {
 	URL     string            `mapstructure:"url" koanf:"url"`
 	Headers map[string]string `mapstructure:"headers" koanf:"headers"`
 	// Timeout (optional) is how long a query can last.
-	// Default: 800ms
+	// Default: 2s
 	Timeout time.Duration `mapstructure:"timeout" koanf:"timeout"`
 }
 

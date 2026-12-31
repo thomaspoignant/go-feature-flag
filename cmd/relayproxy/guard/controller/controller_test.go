@@ -98,6 +98,8 @@ type service struct {
 	silent bool
 	panics bool
 	opened int
+	// openErr prevents the next sources from being opened.
+	openErr error
 }
 
 func (s *service) Close() { s.opened-- }
@@ -129,6 +131,9 @@ func newTestController(store *memory, svc *service, c *clock, refreshed *int) *C
 			}
 		}}},
 		Open: func(string, string, plan.GuardedRollout) (guard.Source, error) {
+			if svc.openErr != nil {
+				return nil, svc.openErr
+			}
 			svc.opened++
 			return svc, nil
 		},
@@ -365,6 +370,104 @@ func TestController_InvalidEditDuringTheRelease(t *testing.T) {
 	svc.broken = true
 	advance(c, 20, ctl)
 	assert.Contains(t, string(store.content), "status: rolledBack")
+}
+
+// withoutState is what the documentation says to do to start a release again.
+func withoutState(t *testing.T, content []byte) []byte {
+	t.Helper()
+	var out []string
+	skip := false
+	for line := range strings.SplitSeq(string(content), "\n") {
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if strings.TrimSpace(line) == "state:" {
+			skip = true
+			continue
+		}
+		if skip = skip && indent > 6; !skip {
+			out = append(out, line)
+		}
+	}
+	got := strings.Join(out, "\n")
+	require.NotContains(t, got, "status:")
+	require.Contains(t, got, "progressiveRollout:")
+	return []byte(got)
+}
+
+func TestController_StateRemovedDuringTheRelease(t *testing.T) {
+	for name, broken := range map[string]bool{"healthy": false, "harmful": true} {
+		t.Run(name, func(t *testing.T) {
+			store := &memory{content: []byte(flags)}
+			svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			ctl := newTestController(store, svc, c, nil)
+			advance(c, 12, ctl)
+			require.Equal(t, engine.StatusRamping, store.state(t).Status)
+			store.content = withoutState(t, store.content)
+			ctl.load(t.Context())
+			advance(c, 2, ctl)
+			assert.Equal(t, engine.StatusWatching, store.state(t).Status, "it starts again")
+			svc.broken = broken
+			advance(c, 200, ctl)
+			want := engine.StatusCompleted
+			if broken {
+				want = engine.StatusRolledBack
+			}
+			assert.Equal(t, want, store.state(t).Status)
+		})
+	}
+}
+
+func TestController_SourceThatCannotBeOpenedDuringTheRelease(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 12, ctl)
+	svc.openErr = errors.New("the traces are not enabled")
+	store.content = []byte(strings.Replace(string(store.content), "stepDuration: 20s", "stepDuration: 21s", 1))
+	advance(c, 60, ctl)
+	assert.Equal(t, engine.StatusRamping, store.state(t).Status)
+	assert.InDelta(t, 10, store.state(t).Percentage, 0, "it does not climb")
+	assert.Contains(t, ctl.Statuses()[0].Error, "not enabled")
+	svc.broken = true
+	advance(c, 20, ctl)
+	assert.Equal(t, engine.StatusRolledBack, store.state(t).Status)
+}
+
+// A relay that could not write for a while must follow the release of the other one, not start it again.
+func TestController_FollowsAReleaseStartedByAnotherRelay(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	readOnly := &memory{content: []byte(flags), writeErr: errors.New("read-only")}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	a, b := newTestController(store, svc, c, nil), newTestController(readOnly, svc, c, nil)
+	advance(c, 12, a, b)
+	require.Equal(t, engine.StatusRamping, store.state(t).Status)
+	readOnly.content = store.content
+	b.load(t.Context())
+	readOnly.writeErr = nil
+	b.tick(t.Context())
+	b.running.Wait()
+	assert.Equal(t, engine.StatusRamping, readOnly.state(t).Status)
+}
+
+func TestController_InvalidEditThenRollbackByAnotherRelay(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c, refreshed := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, 0
+	core, logs := observer.New(zap.ErrorLevel)
+	ctl := New(Options{Logger: zap.New(core), Targets: []Target{{Store: store, Format: "yaml",
+		Refresh: func(context.Context, bool) { refreshed++ }}},
+		Open: func(string, string, plan.GuardedRollout) (guard.Source, error) { return svc, nil }})
+	ctl.now = func() time.Time { return c.at }
+	advance(c, 12, ctl)
+	store.content = []byte(strings.Replace(string(store.content), "steps: [10, 50, 100]", "steps: [10, 50]", 1))
+	ctl.load(t.Context())
+	content, err := flagfile.Apply(store.content, "yaml", "checkout", "",
+		engine.State{Status: engine.StatusRolledBack, Since: c.at, Reason: "another relay"})
+	require.NoError(t, err)
+	store.content = content
+	refreshed = 0
+	advance(c, 60, ctl)
+	assert.Equal(t, 1, refreshed)
+	assert.LessOrEqual(t, logs.Len(), 2)
+	assert.Equal(t, engine.StatusRolledBack, ctl.Statuses()[0].State.Status)
 }
 
 func TestController_SeveralFilesInAFlagset(t *testing.T) {

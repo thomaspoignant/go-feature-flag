@@ -13,6 +13,8 @@ const (
 	recentArrivals = 8
 	// knownArrivals is how many of them are needed to know the usual one.
 	knownArrivals = 2
+	// longestInterval is the slowest telemetry that is not taken for an outage.
+	longestInterval = time.Minute
 )
 
 func (a *arrivals) add(gap time.Duration) {
@@ -24,13 +26,13 @@ func (a *arrivals) add(gap time.Duration) {
 
 func (a *arrivals) known() bool { return len(a.gaps) >= knownArrivals }
 
-// interval is the longest recent one but one: a single outage is not how the telemetry usually comes.
+// interval is the median of the recent ones, the outages are not how the telemetry usually comes.
 func (a *arrivals) interval() time.Duration {
 	if len(a.gaps) == 0 {
 		return 0
 	}
 	sorted := slices.Sorted(slices.Values(a.gaps))
-	return sorted[max(len(sorted)-knownArrivals, 0)]
+	return min(sorted[(len(sorted)-1)/2], longestInterval)
 }
 
 // delayed is how much of the past a sample can contain, besides the tick it comes with.

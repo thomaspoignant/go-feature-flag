@@ -145,7 +145,7 @@ func (c candidate) audienceConflict(p plan.GuardedRollout) error {
 	started := p.State != nil
 	switch r := c.rule; {
 	case r.Progressive != nil:
-		if started || onlyServes(r.Progressive, p.From) {
+		if started || onlyServes(r.Progressive, p.From) || leftBehind(r.Progressive, p) {
 			return nil
 		}
 		return errors.New("invalid guardedRollout: the rule already has a progressiveRollout, remove it first")
@@ -161,6 +161,18 @@ func (c candidate) audienceConflict(p plan.GuardedRollout) error {
 			"these users: change one of them first", r.Variation, p.From)
 	}
 	return nil
+}
+
+// leftBehind recognizes the constant percentage that a release writes. It stays in the rule when somebody removes the
+// state to start again: these users got the new variation from the release, which can take it back.
+func leftBehind(p *flag.ProgressiveRollout, guarded plan.GuardedRollout) bool {
+	from, to := p.Initial, p.End
+	if from == nil || to == nil || from.Variation == nil || to.Variation == nil || from.Percentage == nil ||
+		to.Percentage == nil || from.Date == nil || to.Date == nil {
+		return false
+	}
+	return *from.Variation == guarded.From && *to.Variation == guarded.To && *from.Percentage == *to.Percentage &&
+		to.Date.Sub(*from.Date) == rampDuration
 }
 
 func onlyServes(p *flag.ProgressiveRollout, variation string) bool {

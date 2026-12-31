@@ -19,6 +19,7 @@ type user struct {
 	picked float64 // position for the effects that hit a share of the users
 	speed  float64
 	buyer  float64 // multiplies the probability to convert, 1 on average
+	flaky  float64 // same for the probability to fail
 
 	failedUntil, timedUntil time.Duration
 }
@@ -60,11 +61,24 @@ func NewWorld(s Scenario, seed uint64) *World {
 
 func (w *World) newUser() user {
 	s := w.scenario.Service
-	return user{
+	u := user{
 		bucket: w.rng.Float64() * 100, picked: w.rng.Float64(), broken: w.rng.Float64() < s.BrokenUsers,
 		rate: math.Exp(w.rng.NormFloat64() * s.HeavyTail), speed: math.Exp(w.rng.NormFloat64() * w.speeds),
-		buyer: math.Exp(w.rng.NormFloat64()*s.Buyers - s.Buyers*s.Buyers/2),
+		buyer: math.Exp(w.rng.NormFloat64()*s.Buyers - s.Buyers*s.Buyers/2), flaky: 1,
 	}
+	if s.Visitors > 0 {
+		if w.rng.Float64() < s.Visitors {
+			u.buyer = 0
+		}
+		u.buyer /= 1 - s.Visitors
+	}
+	if s.Flaky > 0 {
+		u.flaky = math.Exp(w.rng.NormFloat64()*s.Flaky - s.Flaky*s.Flaky/2)
+	}
+	if s.SlowUsers > 0 && w.rng.Float64() < s.SlowUsers {
+		u.speed *= 3
+	}
+	return u
 }
 
 func (w *World) index() {
@@ -210,7 +224,7 @@ type request struct {
 
 func (w *World) request(u *user, active []activeEffect, percentage float64) request {
 	sv := w.scenario.Service
-	r := request{treated: u.bucket < percentage, fails: sv.ErrorRate, slower: u.speed,
+	r := request{treated: u.bucket < percentage, fails: math.Min(1, sv.ErrorRate*u.flaky), slower: u.speed,
 		converts: math.Min(1, sv.Conversion*u.buyer)}
 	if u.broken {
 		r.fails = math.Min(1, r.fails*100)
