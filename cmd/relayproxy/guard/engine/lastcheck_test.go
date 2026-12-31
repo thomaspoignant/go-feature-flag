@@ -49,7 +49,7 @@ func TestARefusalEnds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l, minute := lastCheck{}, 0
-			for !l.expired(epoch.Add(time.Duration(minute)*time.Minute), tt.certain(minute), longest) {
+			for !l.expired(time.Duration(minute)*time.Minute, tt.certain(minute), longest) {
 				minute++
 				require.Less(t, minute, 60)
 			}

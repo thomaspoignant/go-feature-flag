@@ -89,6 +89,7 @@ type Release struct {
 	exposed  time.Time // when the new variation was first served, zero before
 	arrivals arrivals
 	inState  time.Duration // how long the current state has been observed by this process, telemetry included
+	watched  time.Duration // the same for all the states
 	lastData time.Time
 	seen     bool
 	samples  float64 // outcomes of the new variation in the current step
@@ -286,7 +287,7 @@ func (r *Release) enter(next State) {
 	clear(r.probing)
 	for _, c := range r.checks {
 		c.forget()
-		c.doubted, c.refused = time.Time{}, time.Time{}
+		c.doubted, c.refused = watchedSince{}, watchedSince{}
 	}
 }
 
@@ -307,6 +308,7 @@ func (r *Release) Tick(o Observation) Decision {
 	}
 	if o.At.Sub(r.lastData) <= r.blindAfter() {
 		r.inState += o.At.Sub(r.last) // nobody watched the rest of the time
+		r.watched += o.At.Sub(r.last)
 	}
 	r.last = o.At
 	if r.observe(o) {
@@ -427,7 +429,7 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 		}
 		d.Change, d.Next = false, r.state
 		d.Waiting = "the new variation looks worse than the old one: " + worse.text
-		if c.expired(at, worse.certain, r.longestRefusal(c.metric.Kind)) {
+		if c.expired(r.watched, worse.certain, r.longestRefusal(c.metric.Kind)) {
 			for i := range d.Evidence {
 				if d.Evidence[i].Metric == c.metric.Name {
 					d.Cause = &d.Evidence[i]

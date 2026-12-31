@@ -102,12 +102,12 @@ func TestLuckIsForgotten(t *testing.T) {
 	l := &luck{}
 	bad := func(o Outcome, _ int) float64 { return o.Bad }
 	some := Sample{Control: Arm{Total: 1}, Users: []Outcome{{User: 1, Total: 1, Bad: 1}}}
-	l.observe(some.Users, 1, bad, false)
+	l.observe(some.Users, []Counts{counts(some)}, bad, false)
 	assert.Empty(t, l.whole, "the source does not know the users")
 	l.check(some)
-	l.observe(some.Users, 1, bad, false)
+	l.observe(some.Users, []Counts{counts(some)}, bad, false)
 	assert.Len(t, l.recent[0].known, 1)
-	l.observe(nil, 1, bad, true)
+	l.observe(nil, []Counts{{}}, bad, true)
 	assert.Empty(t, l.recent[0].known, "nothing is suspicious anymore")
 	assert.Len(t, l.whole[0].known, 1)
 	l.check(Sample{})

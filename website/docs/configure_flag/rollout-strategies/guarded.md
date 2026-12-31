@@ -129,7 +129,7 @@ Add the OpenTelemetry hook of OpenFeature in the service that evaluates the flag
 |-----------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `feature_flag.key`                                        | The name of the flag.                                                                                                                                                                                       |
 | `feature_flag.result.variant` _(or `feature_flag.variant`)_ | The name of the variation.                                                                                                                                                                                |
-| `feature_flag.context.id`<br/>*(optional)*                | The user. A user who fails many times counts once per minute. If it is missing, `enduser.id`, `user.id` and `session.id` are used. Without any of them, every trace is considered as a different user. |
+| `feature_flag.context.id`<br/>*(optional)*                | The user. A user who fails many times counts once per minute. If it is missing, `enduser.id`, `user.id` and `session.id` are used. Without any of them, every trace is considered as a different user: send at least a session for the visitors who are not logged in, or a few busy ones can look like many users and undo a healthy release. |
 
 ### 2. Send the traces to the relay proxy
 

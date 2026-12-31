@@ -204,7 +204,7 @@ func (m *monitor) observeConversion(at time.Time, s Sample, ph phase) {
 	tolerated := 1 / (1 - math.Min(m.metric.Tolerance, 0.95))
 	m.detectors[0].observeShare(at, counts(s), share{
 		harmful: s.Control.Bad, harmless: s.Treatment.Bad, expected: expected}, tolerated)
-	m.luck.observe(s.Users, 1, func(o Outcome, _ int) float64 { return o.Bad }, m.quiet())
+	m.luck.observe(s.Users, []Counts{counts(s)}, func(o Outcome, _ int) float64 { return o.Bad }, m.quiet())
 	null, lost := shifted(expected, tolerated), shifted(expected, 1/(1-lostConversions))
 	m.power += (s.Control.Bad + s.Treatment.Bad) / conversionTemper * divergence(lost, null)
 }
@@ -277,6 +277,7 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 		len(s.Control.Buckets) != len(m.bounds) || len(s.Treatment.Buckets) != len(m.bounds) {
 		return
 	}
+	all := make([]Counts, 1+len(m.cuts)) // see slowness
 	for i, c := range m.cuts {
 		if c.control < 0 {
 			continue
@@ -285,12 +286,13 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 		if c.control == c.treatment {
 			tolerated = latencyOdds
 		}
-		m.detectors[i].observe(at, Counts{
+		all[1+i] = Counts{
 			ControlTotal: s.Control.Total, ControlBad: s.Control.Total - s.Control.Buckets[c.control],
 			TreatmentTotal: s.Treatment.Total, TreatmentBad: s.Treatment.Total - s.Treatment.Buckets[c.treatment],
-		}, tolerated)
+		}
+		m.detectors[i].observe(at, all[1+i], tolerated)
 	}
-	m.luck.observe(s.Users, 1+len(m.cuts), m.slowness, m.quiet())
+	m.luck.observe(s.Users, all, m.slowness, m.quiet())
 }
 
 // slowness is how slow an outcome is: the logarithm of its duration, then 1 for each cut that it exceeds.
@@ -454,17 +456,20 @@ func (m *monitor) verdict(i int, r run) verdict {
 		return harmless
 	}
 	if m.luck.known && m.metric.Kind != KindErrors {
+		strangers := m.strangers(i)
 		switch unlucky := m.unlucky(i); {
-		case unlucky < unluckyEnough:
+		case unlucky >= unluckyProof:
+			return harmful
+		case strangers == nil && unlucky < unluckyEnough:
 			return harmless
-		case unlucky < unluckyProof:
+		case strangers == nil:
 			return local
 		}
-		return harmful
+		c = *strangers
 	}
 	start := r.since.Add(-time.Nanosecond)
 	with, before := window{start, m.last}, window{start.Add(-ledgerPast), start}
-	if m.ledger.support(claim(c), with, before, m.column(i)) <= -movedEvidence || m.explained(r) {
+	if m.ledger.support(claim(r.counts), with, before, m.column(i)) <= -movedEvidence || m.explained(r, c) {
 		return local
 	}
 	return harmful
@@ -479,7 +484,25 @@ const (
 
 // lucky is true when the source knows the users, and who got the new variation can explain what the new one looks like.
 func (m *monitor) lucky(i int) bool {
-	return m.luck.known && m.metric.Kind != KindErrors && m.unlucky(i) < unluckyEnough
+	return m.luck.known && m.metric.Kind != KindErrors && m.strangers(i) == nil && m.unlucky(i) < unluckyEnough
+}
+
+// strangers are the outcomes without a user when they look worse on their own, or nil.
+func (m *monitor) strangers(i int) *Counts {
+	measure := 1 + i
+	if m.metric.Kind == KindConversion {
+		measure = 0
+	}
+	if measure >= len(m.luck.strangers) {
+		return nil
+	}
+	check := lastCheck{metric: m.metric}
+	for _, c := range []Counts{m.luck.strangers[measure], m.luck.recentStrangers[measure]} {
+		if check.beyondTolerance(c) && (check.chance(c) < lastCheckChance || check.score(c) > lastCheckScore) {
+			return &c
+		}
+	}
+	return nil
 }
 
 // unlucky is the evidence that who got the new variation does not explain what a detector sees.
@@ -508,8 +531,8 @@ func (m *monitor) column(i int) int {
 }
 
 // explained is true when the choice of the users, or a single client, can explain a difference.
-func (m *monitor) explained(r run) bool {
-	c, tick := r.counts, m.tick.Seconds()
+func (m *monitor) explained(r run, c Counts) bool {
+	tick := m.tick.Seconds()
 	old, seen := c.ControlRate(), c.TreatmentRate()
 	switch {
 	case m.metric.Kind == KindConversion:

@@ -21,10 +21,6 @@ const (
 	failureMemory  = time.Minute
 	timingInterval = 15 * time.Second
 
-	// identityMemory is how many outcomes tell if the services say who the users are: a new version of one of them may
-	// not do it anymore.
-	identityMemory = 50
-
 	bucketGrowth = 1.1
 	fastest      = 0.001
 	slowest      = 60
@@ -142,8 +138,8 @@ type traceMetric struct {
 	name   string
 	kind   engine.Kind
 	sample engine.Sample
-	// identified and anonymous are how many of the last outcomes, about identityMemory, came with a user, and without.
-	identified, anonymous float64
+	// identified tells if enough outcomes came with a user.
+	identified engine.Identified
 	// users are not counted before this time.
 	users map[uint64]time.Time
 }
@@ -286,8 +282,8 @@ func (s *traceSource) Poll(_ context.Context, now time.Time) (engine.Observation
 		for _, m := range s.metrics {
 			cumulate(m.sample.Control.Buckets)
 			cumulate(m.sample.Treatment.Buckets)
-			if m.anonymous > m.identified {
-				m.sample.Users = nil // the few users who are known do not represent the others
+			if !m.identified.Enough() {
+				m.sample.Users = nil
 			}
 			out.Samples[m.name] = m.sample
 		}
@@ -342,7 +338,7 @@ func (s *traceSource) decide(now time.Time, t *trace, expired bool) {
 			t.reported = true
 			s.count(&s.reports, t.variant)
 		}
-		m.identify(t.rank < len(userAttributes))
+		m.identified.Add(t.rank < len(userAttributes))
 		m.record(now, t, o, t.variant == s.plan.To, s.receiver.opts.MaxUsers)
 	}
 }
@@ -352,16 +348,6 @@ func (s *traceSource) count(e *engine.Exposures, variant string) {
 		e.Treatment++
 	} else {
 		e.Control++
-	}
-}
-
-func (m *traceMetric) identify(known bool) {
-	m.identified *= 1 - 1.0/identityMemory
-	m.anonymous *= 1 - 1.0/identityMemory
-	if known {
-		m.identified++
-	} else {
-		m.anonymous++
 	}
 }
 

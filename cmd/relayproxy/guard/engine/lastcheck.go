@@ -17,19 +17,28 @@ type lastCheck struct {
 	outcomes float64
 	// doubted and refused are when the check first refused to leave the step, whatever the difference and with a certain
 	// one. It can come and go with a few outcomes, that does not start the wait again.
-	doubted, refused time.Time
+	doubted, refused watchedSince
+}
+
+// watchedSince is a moment, measured with the time during which the release was watched: nothing is learned while the
+// telemetry is out.
+type watchedSince struct {
+	known bool
+	at    time.Duration
+}
+
+// since starts at the first call.
+func (m *watchedSince) since(watched time.Duration) time.Duration {
+	if !m.known {
+		*m = watchedSince{true, watched}
+	}
+	return watched - m.at
 }
 
 // expired is true when the check has refused to leave the step for too long. An uncertain difference gets twice the
 // time, but not forever.
-func (l *lastCheck) expired(at time.Time, certain bool, longest time.Duration) bool {
-	if l.doubted.IsZero() {
-		l.doubted = at
-	}
-	if certain && l.refused.IsZero() {
-		l.refused = at
-	}
-	return (certain && at.Sub(l.refused) >= longest) || at.Sub(l.doubted) >= 2*longest
+func (l *lastCheck) expired(watched time.Duration, certain bool, longest time.Duration) bool {
+	return l.doubted.since(watched) >= 2*longest || (certain && l.refused.since(watched) >= longest)
 }
 
 // difference is what a check found. It is certain when it is a reason to undo the release if it lasts,

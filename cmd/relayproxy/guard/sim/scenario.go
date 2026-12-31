@@ -36,6 +36,15 @@ type Service struct {
 	SlowUsers float64 `json:"slowUsers,omitempty"`
 	// UserSpeed is the sigma of the log-normal speed of the devices of the users. Default: 0.2
 	UserSpeed float64 `json:"userSpeed,omitempty"`
+	// Drift is how long the users keep their habits: how often they come, what they buy, how fast and how flaky they are
+	// slowly become unrelated to what they were. 0 is forever.
+	Drift Duration `json:"drift,omitempty"`
+	// Sated is the average time during which a user who converted hardly converts again.
+	Sated Duration `json:"sated,omitempty"`
+	// Discovery is how long a new user hardly converts.
+	Discovery Duration `json:"discovery,omitempty"`
+	// Anonymous is the share of the users that the traces do not identify, because they are not logged in.
+	Anonymous float64 `json:"anonymous,omitempty"`
 	// ConversionDelay is the average time between a request and its conversion.
 	ConversionDelay Duration `json:"conversionDelay,omitempty"`
 }
@@ -55,6 +64,8 @@ type Effect struct {
 	Shared   bool    `json:"shared"`
 	// Share of the users that are affected, 0 is everybody.
 	Share float64 `json:"share"`
+	// Only restricts the effect to OnlyAnonymous or OnlyNew users, empty is everybody.
+	Only string `json:"only,omitempty"`
 
 	Errors     float64 `json:"errors"`     // additional probability to fail
 	Slower     float64 `json:"slower"`     // multiplies the duration, 0 does nothing
@@ -64,6 +75,12 @@ type Effect struct {
 	Fallback float64 `json:"fallback,omitempty"`
 	Traffic  float64 `json:"traffic"` // multiplies the traffic (only with Both), 0 does nothing
 }
+
+// The users that an effect can be restricted to: the ones who are not logged in, and the ones who came after the start.
+const (
+	OnlyAnonymous = "anonymous"
+	OnlyNew       = "new"
+)
 
 // Scenario is a release and what goes wrong with it.
 type Scenario struct {

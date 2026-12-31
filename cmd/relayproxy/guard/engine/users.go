@@ -172,3 +172,24 @@ func (e excess) unlikely(sign float64) float64 {
 	x := e.jump * math.Abs(e.sum) / e.variance
 	return e.variance / (e.jump * e.jump) * ((1+x)*math.Log1p(x) - x)
 }
+
+// identityMemory is how many outcomes tell if the services say who the users are: a new version of one of them may not
+// do it anymore.
+const identityMemory = 50
+
+// Identified follows how many of the last outcomes came with a user.
+type Identified struct{ known, unknown float64 }
+
+// Add counts an outcome.
+func (i *Identified) Add(known bool) {
+	i.known *= 1 - 1.0/identityMemory
+	i.unknown *= 1 - 1.0/identityMemory
+	if known {
+		i.known++
+	} else {
+		i.unknown++
+	}
+}
+
+// Enough is false when the few users who are known do not represent the others: Sample.Users must be nil.
+func (i *Identified) Enough() bool { return i.unknown <= i.known }

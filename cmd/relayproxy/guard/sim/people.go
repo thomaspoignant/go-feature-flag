@@ -41,6 +41,18 @@ func PeopleService(r *rand.Rand, crowd string) Service {
 	if crowd == "machines" { // a handful of clients
 		s.Users, s.Churn = int(between(r, 15, 200)), between(r, 0.00001, 0.001)
 	}
+	if r.Float64() < 0.5 { // the past of a user only tells a part of what they do next
+		s.Drift = seconds(between(r, 120, 3600))
+		if r.Float64() < 0.5 {
+			s.Sated = seconds(between(r, 10, 600))
+		}
+		if r.Float64() < 0.5 {
+			s.Discovery = seconds(between(r, 10, 300))
+		}
+	}
+	if r.Float64() < 0.4 { // some are not logged in
+		s.Anonymous = between(r, 0.02, 0.6)
+	}
 	return s
 }
 
