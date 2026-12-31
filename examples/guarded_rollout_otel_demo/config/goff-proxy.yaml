@@ -1,0 +1,15 @@
+# Relay proxy of the test bed. `make up` puts the flag file in .run/flags, which is mounted on /goff/flags.
+server:
+  port: 1031
+pollingInterval: 1000
+startWithRetrieverError: false
+loglevel: info
+retriever:
+  kind: file
+  path: /goff/flags/flags.goff.yaml
+# The guarded rollouts: the relay proxy reads the traces of the collector on /v1/traces and writes its decisions to the
+# flag file.
+guard:
+  enabled: true
+  traces:
+    enabled: true

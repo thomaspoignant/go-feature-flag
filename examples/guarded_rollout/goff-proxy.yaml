@@ -1,0 +1,16 @@
+server:
+  port: 1031
+pollingInterval: 1000 # in milliseconds, how fast the other relay proxies follow a decision
+fileFormat: yaml
+retrievers:
+  - kind: file
+    path: flags.goff.yaml # the relay proxy writes its decisions in this file
+authorizedKeys:
+  admin:
+    - change-me # reads GET /admin/v1/guard/releases
+guard:
+  enabled: true
+  prometheus:
+    url: http://localhost:9090
+  traces:
+    enabled: true # receives the traces on POST /v1/traces
