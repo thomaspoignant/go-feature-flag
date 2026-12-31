@@ -18,7 +18,7 @@ var guardedFields = map[string]map[string]string{
 		"to":                "Name of the variation to release.",
 		"steps":             "Percentages of the audience, in increasing order. The last one is 100. Default: [1, 5, 25, 50, 100].",
 		"stepDuration":      "Shortest time spent on each step, like 5m. Default: 5m.",
-		"maxStepDuration":   "Longest time a step waits for minSamples. Default: 4 times stepDuration.",
+		"maxStepDuration":   "Longest time a step waits for minSamples or for a doubt to disappear. Default: 4 times stepDuration.",
 		"minSamples":        "Number of outcomes of the new variation needed to leave a step. Default: 100.",
 		"baseline":          "How long the telemetry is watched before anybody gets the new variation. Default: stepDuration, at most 30s.",
 		"settle":            "Time a new percentage needs to reach every evaluation. Default: 5s.",

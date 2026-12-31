@@ -198,7 +198,7 @@ The durations are written like `30s`, `5m` or `1h30m`.
 | **`from`**<br/>*(optional)*              | The variation served today.<br/>**Default: the `variation` of the rule.**                                                                                                                                                                                                         |
 | **`steps`**<br/>*(optional)*             | The percentages of users who get the new variation. They must increase and finish with 100.<br/>**Default: `[1, 5, 25, 50, 100]`**                                                                                                                                                |
 | **`stepDuration`**<br/>*(optional)*      | The shortest time spent on each step, at least `1s`.<br/>**Default: `5m`**                                                                                                                                                                                                        |
-| **`maxStepDuration`**<br/>*(optional)*   | How long a step can wait for `minSamples` or for a small doubt to disappear. After that the release continues, unless a proof of harm is found.<br/>**Default: 4 times `stepDuration`**                                                                                            |
+| **`maxStepDuration`**<br/>*(optional)*   | How long a step can wait for `minSamples` or for a small doubt to disappear. After that the release continues, but never while the new variation looks worse than the old one.<br/>**Default: 4 times `stepDuration`**                                                                                            |
 | **`minSamples`**<br/>*(optional)*        | How many outcomes of the new variation are needed to leave a step.<br/>**Default: `100`**                                                                                                                                                                                         |
 | **`baseline`**<br/>*(optional)*          | How long the telemetry is watched before the first user gets the new variation.<br/>**Default: `stepDuration`, with a maximum of `30s`**                                                                                                                                          |
 | **`settle`**<br/>*(optional)*            | The time needed by a new percentage to be served everywhere. Increase it if your SDKs or your other relay proxies refresh their flags less often.<br/>**Default: `5s`**                                                                                                          |
@@ -253,6 +253,7 @@ A big problem is proven in a few seconds, a small one needs more users.
 
 **A step needs time and data.**
 The percentage goes up when `stepDuration` is over, `minSamples` outcomes were seen, and nothing looks suspicious. When something looks suspicious but is not proven, the step waits longer.
+Before each step a second, independent test compares the variations again. The percentage never goes up while the new variation looks worse. If it still looks worse after two more `stepDuration` for errors, or three `maxStepDuration` for latency and conversion, the release is rolled back.
 
 **The whole service is watched too.**
 A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back only if the problem stops and comes back with the new variation. Otherwise the release continues when the incident is over.
@@ -281,7 +282,7 @@ A finished release does not move anymore, you can remove `guardedRollout` from t
 | There is no telemetry at the start                              | It does not start. Nobody gets the new variation.                                                                                          |
 | The service is already unhealthy at the start                   | It waits until the service is healthy.                                                                                                     |
 | Prometheus or the traces stop during the release                | The percentage is held after `blindAfter`. It is rolled back after `rollbackWhenBlind`, if you set it.                                     |
-| One metric cannot be read but the others can                    | It continues with the others. Check that each metric has counts in the `evidence` of `GET /admin/v1/guard/releases`.                       |
+| One metric cannot be read but the others can                    | The percentage does not move until every metric gives data again. A rollback is still possible with the others.                           |
 | The relay proxy stops                                           | The flag stays on the last approved percentage. **Nobody watches the release** until a relay proxy with `guard` enabled runs again.         |
 | The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again.                                                                              |
 | The flag file cannot be written                                 | The percentage does not move. A rollback is retried every second, but **the new variation is still served** until it is written.            |
@@ -319,7 +320,7 @@ The SDKs that evaluate the flags in your application also have a polling interva
 
 ## Limits
 - **Few users.** With little traffic, only big problems can be proven. A step that has not enough outcomes waits until `maxStepDuration`, then continues. A step above 10% never ends without at least one outcome of the new variation.
-- **Counters or traces.** A counter does not say if 20 failures come from 20 users or from one. The relay proxy is more careful with Prometheus and needs more data than with traces, where a user is counted once.
+- **Counters or traces.** A counter does not say if 20 failures come from 20 users or from one. The relay proxy is more careful with Prometheus, but one very active user who always fails can still cause a wrong rollback. Prefer traces when you can: a user is counted once, there are fewer wrong rollbacks.
 - **Conversion is slow.** Users need minutes to convert and a drop is small compared to normal variations. Use longer steps, set `delay` to the usual time to convert, and always add an `errors` metric.
 - **Small differences.** A degradation below `tolerance` or `minChange` is accepted. Check your dashboards after the release.
 - **Correct labels.** If the label contains something else than the name of the variation, there is no telemetry for the release and it does not start.

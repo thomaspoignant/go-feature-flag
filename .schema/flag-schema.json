@@ -226,7 +226,7 @@
                     "type": "string",
                     "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
                     "title": "maxStepDuration",
-                    "description": "Longest time a step waits for minSamples. Default: 4 times stepDuration."
+                    "description": "Longest time a step waits for minSamples or for a doubt to disappear. Default: 4 times stepDuration."
                 },
                 "minSamples": {
                     "type": "number",
