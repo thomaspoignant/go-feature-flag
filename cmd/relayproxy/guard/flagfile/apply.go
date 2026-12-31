@@ -150,8 +150,7 @@ func (c candidate) outcome(next engine.State) (outcome, error) {
 	if !variations[p.From] {
 		return out, fmt.Errorf("variation %q does not exist", p.From)
 	}
-	// Only a release that started is rolled back, even if somebody removed its state. For the rest, when in doubt, it has.
-	started := p.State != nil || c.rule.Guarded.err != nil || next.Status == engine.StatusRolledBack
+	started := p.State != nil || c.rule.Guarded.err != nil // when in doubt, it has
 	if withdrawn(next.Status) && started {
 		return out, nil
 	}

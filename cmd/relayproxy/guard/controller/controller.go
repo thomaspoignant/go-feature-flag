@@ -251,24 +251,29 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 }
 
 // broken handles a guarded rollout that is not valid. If its release has already started, somebody made a mistake while
-// users get the new variation: it is still watched with the previous plan, and can only be rolled back. It tells if
-// another controller ended the release.
-func (c *Controller) broken(k string, t *Target, f flagfile.Release, err error) (ended bool) {
+// users get the new variation: it is still watched with the previous plan, and can only be rolled back. The
+// guard lets go of a rule that somebody has taken over. It tells if another state was adopted: the release is judged
+// with what is really served.
+func (c *Controller) broken(k string, t *Target, f flagfile.Release, err error) (changed bool) {
 	r, ok := c.releases[k]
-	if ok && !r.engine.State().Status.Final() && stateOf(f.Plan).Status.Final() {
-		r.commit(stateOf(f.Plan))
-		ended = true
+	if errors.Is(err, flagfile.ErrTakenOver) {
+		c.invalidate(k, t, f, err)
+		return ok
+	}
+	if ok && f.Plan.State != nil && !sameState(r.engine.State(), *f.Plan.State) {
+		r.commit(*f.Plan.State)
+		changed = true
 	}
 	if !ok || r.unwritten || r.engine.State().Status.Final() {
 		c.invalidate(k, t, f, err)
-		return ended
+		return changed
 	}
 	if r.broken == nil || r.broken.Error() != err.Error() {
 		c.opts.Logger.Error("guarded rollout: invalid change during the release, it can only be rolled back",
 			zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(err))
 	}
 	r.broken = err
-	return false
+	return changed
 }
 
 func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err error) {
@@ -427,12 +432,12 @@ func (c *Controller) step(ctx context.Context, r *release) {
 	}
 	observation, err := source.Poll(ctx, now)
 	observation.At = now
-	before, d := c.judge(r, observation, err)
+	before, d, broken := c.judge(r, observation, err)
 	if err != nil {
 		c.opts.Logger.Warn("guarded rollout: impossible to read the telemetry",
 			zap.String("flag", r.flag), zap.Error(err))
 	}
-	if !d.Change || ctx.Err() != nil {
+	if !d.Change || ctx.Err() != nil || (broken && d.Next.Status != engine.StatusRolledBack) {
 		return
 	}
 	d.Next.Since = d.Next.Since.UTC().Truncate(time.Second)
@@ -442,13 +447,14 @@ func (c *Controller) step(ctx context.Context, r *release) {
 	c.decide(ctx, r, before, d)
 }
 
-func (c *Controller) judge(r *release, o engine.Observation, err error) (before engine.State, d engine.Decision) {
+func (c *Controller) judge(r *release, o engine.Observation, err error) (
+	before engine.State, d engine.Decision, broken bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	before = r.engine.State()
 	d = r.engine.Tick(o)
 	r.waiting, r.evidence, r.err = d.Waiting, d.Evidence, err
-	return before, d
+	return before, d, r.broken != nil
 }
 
 // begin writes the first state of a release. From then on the rule serves the current variation only, and a relay proxy
@@ -533,7 +539,7 @@ func (c *Controller) write(ctx context.Context, r *release, before, next engine.
 		}
 		current, findErr := inFile(content, r)
 		undo := next.Status == engine.StatusRolledBack && !current.Status.Final()
-		if findErr != nil && (!undo || errors.Is(findErr, errGone)) {
+		if findErr != nil && (!undo || errors.Is(findErr, errGone) || errors.Is(findErr, flagfile.ErrTakenOver)) {
 			return before, false, findErr
 		}
 		if !sameState(current, before) && !undo {

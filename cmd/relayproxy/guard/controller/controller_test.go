@@ -470,6 +470,56 @@ func TestController_InvalidEditThenRollbackByAnotherRelay(t *testing.T) {
 	assert.Equal(t, engine.StatusRolledBack, ctl.Statuses()[0].State.Status)
 }
 
+// During a probe of another relay, nobody gets the new variation: its silence is not a harm.
+func TestController_InvalidEditThenProbeByAnotherRelay(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	core, logs := observer.New(zap.ErrorLevel)
+	ctl := newTestController(store, svc, c, nil)
+	ctl.opts.Logger = zap.New(core)
+	advance(c, 12, ctl)
+	svc.openErr = errors.New("the traces are not enabled")
+	store.content = []byte(strings.Replace(string(store.content), "stepDuration: 20s", "stepDuration: 21s", 1))
+	advance(c, 10, ctl)
+	content, err := flagfile.Apply(store.content, "yaml", "checkout", "",
+		engine.State{Status: engine.StatusProbing, Since: c.at, Resume: 10, Reason: "another relay"})
+	require.NoError(t, err)
+	store.content = content
+	ctl.load(t.Context())
+	advance(c, 60, ctl)
+	assert.Equal(t, engine.StatusProbing, store.state(t).Status)
+	assert.Equal(t, 1, logs.Len(), "the edit is reported once")
+}
+
+func TestController_RuleTakenOverByAPerson(t *testing.T) {
+	split := `# mine now
+checkout:
+  variations: {old: false, new: true, third: true}
+  defaultRule:
+    percentage: {old: 80, third: 20}
+    guardedRollout: {from: old, to: new, metrics: [{name: errors, type: errors, total: a, bad: b}]%s}
+`
+	for name, state := range map[string]string{
+		"state removed": "", "state kept": ", state: {status: ramping, step: 0, percentage: 10, since: 2026-01-01T00:00:06Z}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &memory{content: []byte(flags)}
+			svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			ctl := newTestController(store, svc, c, nil)
+			advance(c, 12, ctl)
+			edited := fmt.Sprintf(split, state)
+			store.content = []byte(edited)
+			svc.broken = true
+			ctl.tick(t.Context()) // before the file is read again
+			ctl.running.Wait()
+			advance(c, 60, ctl)
+			assert.Equal(t, edited, string(store.content))
+			assert.Zero(t, svc.opened)
+			assert.Contains(t, ctl.Statuses()[0].Error, `already serves "third"`)
+		})
+	}
+}
+
 func TestController_SeveralFilesInAFlagset(t *testing.T) {
 	first, second := &memory{content: []byte(flags)}, &memory{content: []byte(`broken:
   variations: {a: 1, b: 2}

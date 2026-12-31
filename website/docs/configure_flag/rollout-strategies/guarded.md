@@ -274,6 +274,7 @@ A variation that crashes may not report any error. If it stops reporting while t
 A finished release does not move anymore, you can remove `guardedRollout` from the rule.
 
 - **To start again after a fix**, remove `state`. If the release was completed, also set `variation` back to the old variation.
+- **To take over during a release**, replace `progressiveRollout` with the `percentage` or the `variation` you want, and remove `guardedRollout`. The guard stops watching a rule that serves another `percentage`.
 - **To stop a release yourself**, remove `guardedRollout` and `progressiveRollout`, and set the `variation` you want.
 
 ## When something fails

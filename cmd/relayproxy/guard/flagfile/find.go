@@ -30,6 +30,10 @@ type Release struct {
 // ErrNotFound is returned by Apply when the rule has no guardedRollout (anymore).
 var ErrNotFound = errors.New("guarded rollout not found")
 
+// ErrTakenOver is in the Err of a release whose rule serves something that the release did not write. Somebody decided
+// what the users get: the guard must not touch it.
+var ErrTakenOver = errors.New("the rule does not serve what the release needs")
+
 const (
 	formatJSON = "json"
 	formatYAML = "yaml"
@@ -132,11 +136,16 @@ func (c candidate) validate(p plan.GuardedRollout) error {
 	}
 	if state := p.State; state == nil || !state.Status.Final() {
 		if err := c.audienceConflict(p); err != nil {
-			return err
+			return takenOverError{err}
 		}
 	}
 	return c.scheduleConflict()
 }
+
+// takenOverError is an ErrTakenOver with its own message.
+type takenOverError struct{ error }
+
+func (takenOverError) Is(target error) bool { return target == ErrTakenOver }
 
 // audienceConflict reports a rule that serves something else than from to a part of its users: the release would move
 // them, and a rollback would not give them back what they had. Next to a state, a progressiveRollout is the one of the

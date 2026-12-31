@@ -25,14 +25,15 @@ func TestAudienceConflict(t *testing.T) {
 		wantRamp      string
 		wantRollback  string
 	}{
-		"other variation":          {"percentage: {old: 80, third: 20}", "", `serves "third"`, "remove the percentage first", ""},
-		"already to":               {"percentage: {old: 90, new: 10}", "", `serves "new"`, `serves "new"`, ""},
+		"other variation": {"percentage: {old: 80, third: 20}", "", `serves "third"`, "remove the percentage first",
+			"remove the percentage first"},
+		"already to":               {"percentage: {old: 90, new: 10}", "", `serves "new"`, `serves "new"`, `serves "new"`},
 		"null share":               {"percentage: {old: 100, third: 0, new: 0}", "", "", "", ""},
-		"progressive to new":       {progressive, "", "remove it first", "remove it first", ""},
-		"progressive no step":      {"progressiveRollout: {}", "", "remove it first", "remove it first", ""},
+		"progressive to new":       {progressive, "", "remove it first", "remove it first", "remove it first"},
+		"progressive no step":      {"progressiveRollout: {}", "", "remove it first", "remove it first", "remove it first"},
 		"state removed":            {constant, "", "", "", ""},
-		"variation is third":       {"variation: third", "", `serves "third"`, `serves "third"`, ""},
-		"variation is to":          {"variation: new", "", `serves "new"`, `serves "new"`, ""},
+		"variation is third":       {"variation: third", "", `serves "third"`, `serves "third"`, `serves "third"`},
+		"variation is to":          {"variation: new", "", `serves "new"`, `serves "new"`, `serves "new"`},
 		"own progressive":          {"variation: old\n    " + progressive, ramp, "", "", ""},
 		"percentage is ignored":    {progressive + "\n    percentage: {third: 100}", ramp, "", "", ""},
 		"split during the release": {"percentage: {old: 80, third: 20}", ramp, `serves "third"`, `serves "third"`, ""},
