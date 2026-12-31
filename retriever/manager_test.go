@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,4 +560,50 @@ func TestManagerInit_UnreadablePersistentFile(t *testing.T) {
 			assert.Contains(t, output, "retrieve failed")
 		})
 	}
+}
+
+// slowRetriever blocks its second call until it is released, and returns what it read before.
+type slowRetriever struct {
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *slowRetriever) Retrieve(context.Context) ([]byte, error) {
+	content := func(variation string) []byte {
+		return []byte("flag: {variations: {a: 1, b: 2}, defaultRule: {variation: " + variation + "}}")
+	}
+	switch r.calls.Add(1) {
+	case 1:
+		return content("a"), nil
+	case 2:
+		close(r.started)
+		<-r.release
+		return content("a"), nil
+	default:
+		return content("b"), nil
+	}
+}
+
+// TestManagerIgnoresAnOlderRetrieval makes sure that a slow poll does not undo a change that was read after it started.
+func TestManagerIgnoresAnOlderRetrieval(t *testing.T) {
+	ctx := context.Background()
+	r := &slowRetriever{started: make(chan struct{}), release: make(chan struct{})}
+	logger := &fflog.FFLogger{}
+	manager := retriever.NewManager(retriever.ManagerConfig{FileFormat: "yaml"}, []retriever.Retriever{r},
+		cache.New(notification.NewService(nil), "", logger), logger)
+	require.NoError(t, manager.Init(ctx))
+
+	var slow sync.WaitGroup
+	slow.Go(func() { assert.True(t, manager.ForceRefresh(ctx)) })
+	<-r.started
+	require.True(t, manager.ForceRefresh(ctx))
+	close(r.release)
+	slow.Wait()
+
+	got, err := manager.GetFlag("flag")
+	require.NoError(t, err)
+	internal, ok := got.(*flag.InternalFlag)
+	require.True(t, ok)
+	assert.Equal(t, "b", internal.DefaultRule.GetVariationResult())
 }

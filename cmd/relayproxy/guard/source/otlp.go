@@ -68,7 +68,7 @@ var rpcFailures = []string{"2", "4", "12", "13", "14", "15",
 	"UNKNOWN", "DEADLINE_EXCEEDED", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS"}
 
 // serveHTTP receives the traces, it is the OTLP/HTTP endpoint POST /v1/traces.
-func (t *Traces) serveHTTP(w http.ResponseWriter, r *http.Request) {
+func (t *Traces) serveHTTP(flagset string, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "POST is expected", http.StatusMethodNotAllowed)
@@ -100,7 +100,7 @@ func (t *Traces) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body cannot be read", status)
 		return
 	}
-	if receivers := t.receivers(); len(receivers) > 0 {
+	if receivers := t.receivers(flagset); len(receivers) > 0 {
 		spans, err := decode(body, contentType)
 		if err != nil {
 			http.Error(w, "invalid traces", http.StatusBadRequest)

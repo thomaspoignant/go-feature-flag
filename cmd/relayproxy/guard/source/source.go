@@ -4,6 +4,7 @@ package source
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -29,7 +30,12 @@ func (c combined) Poll(ctx context.Context, now time.Time) (engine.Observation, 
 	observations, errs := make([]engine.Observation, len(c)), make([]error, len(c))
 	var wg sync.WaitGroup
 	for i, s := range c {
-		wg.Go(func() { observations[i], errs[i] = s.Poll(ctx, now) })
+		wg.Go(func() {
+			errs[i] = protect(func() (err error) {
+				observations[i], err = s.Poll(ctx, now)
+				return err
+			})
+		})
 	}
 	wg.Wait()
 	out, failed := engine.Observation{At: now, Samples: map[string]engine.Sample{}}, 0
@@ -68,4 +74,14 @@ func arm(p plan.GuardedRollout, s *engine.Sample, variation string) *engine.Arm 
 		return &s.Treatment
 	}
 	return nil
+}
+
+// protect turns a panic into an error: a bug here must not stop a relay proxy that serves flags.
+func protect(f func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("unexpected error in a source: %v", p)
+		}
+	}()
+	return f()
 }

@@ -116,7 +116,10 @@ func (s *prometheus) Poll(ctx context.Context, now time.Time) (engine.Observatio
 	var wg sync.WaitGroup
 	for i, m := range all {
 		wg.Go(func() {
-			samples[i], errs[i] = s.read(ctx, now, m)
+			errs[i] = protect(func() (err error) {
+				samples[i], err = s.read(ctx, now, m)
+				return err
+			})
 			if errs[i] != nil && s.conf.OnError != nil {
 				s.conf.OnError(m.name, errs[i])
 			}

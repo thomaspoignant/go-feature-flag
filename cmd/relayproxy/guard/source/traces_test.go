@@ -84,7 +84,7 @@ func newBench(t *testing.T, opts source.TracesOptions, metrics ...plan.Metric) *
 	b := &bench{t: t, now: time.Unix(1000, 0)}
 	opts.Now = func() time.Time { b.mu.Lock(); defer b.mu.Unlock(); return b.now }
 	b.traces = source.NewTraces(opts)
-	b.source = b.traces.Source(flagKey, plan.GuardedRollout{From: "a", To: "b", Metrics: metrics})
+	b.source = b.traces.Source("", flagKey, plan.GuardedRollout{From: "a", To: "b", Metrics: metrics})
 	t.Cleanup(b.source.Close)
 	assert.Empty(t, b.poll(0).Samples, "the first poll opens the period")
 	return b
@@ -111,7 +111,7 @@ func post(t *source.Traces, contentType, encoding string, body []byte) *httptest
 	r.Header.Set("Content-Type", contentType)
 	r.Header.Set("Content-Encoding", encoding)
 	w := httptest.NewRecorder()
-	t.Handler().ServeHTTP(w, r)
+	t.Handler("").ServeHTTP(w, r)
 	return w
 }
 
@@ -428,7 +428,7 @@ func TestTraces_HTTP(t *testing.T) {
 
 	t.Run("method", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		source.NewTraces(source.TracesOptions{}).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		source.NewTraces(source.TracesOptions{}).Handler("").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 	t.Run("nobody listens", func(t *testing.T) {
@@ -448,7 +448,7 @@ func TestTraces_Busy(t *testing.T) {
 		pipes = append(pipes, writer)
 		r := httptest.NewRequest(http.MethodPost, "/", reader)
 		r.Header.Set("Content-Type", "application/json")
-		clients.Go(func() { traces.Handler().ServeHTTP(httptest.NewRecorder(), r) })
+		clients.Go(func() { traces.Handler("").ServeHTTP(httptest.NewRecorder(), r) })
 		_, _ = writer.Write([]byte("{")) // returns once the handler reads
 	}
 	w := post(traces, "application/json", "", []byte("{}"))
@@ -459,7 +459,7 @@ func TestTraces_Busy(t *testing.T) {
 	cancel()
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")).WithContext(ctx)
 	r.Header.Set("Content-Type", "application/json")
-	traces.Handler().ServeHTTP(httptest.NewRecorder(), r)
+	traces.Handler("").ServeHTTP(httptest.NewRecorder(), r)
 	for _, p := range pipes {
 		_ = p.Close()
 	}
@@ -469,7 +469,7 @@ func TestTraces_Busy(t *testing.T) {
 
 func TestTraces_Concurrent(t *testing.T) {
 	b := newBench(t, source.TracesOptions{}, metricOf(engine.KindErrors, plan.Traces{}))
-	other := b.traces.Source("other", plan.GuardedRollout{})
+	other := b.traces.Source("", "other", plan.GuardedRollout{})
 	var wg sync.WaitGroup
 	for g := range 8 {
 		wg.Go(func() {
@@ -492,7 +492,7 @@ func FuzzTraces(f *testing.F) {
 	f.Add(append([]byte{0x0a, byte(len(valid))}, valid...), false)
 	f.Add([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"5B8EFFF798038103D269B633813FC60C"}]}]}]}`), true)
 	traces := source.NewTraces(source.TracesOptions{MaxTraces: 10, MaxBody: 1 << 16})
-	s := traces.Source(flagKey, plan.GuardedRollout{From: "a", To: "b", Metrics: []plan.Metric{
+	s := traces.Source("", flagKey, plan.GuardedRollout{From: "a", To: "b", Metrics: []plan.Metric{
 		metricOf(engine.KindErrors, plan.Traces{}), metricOf(engine.KindLatency, plan.Traces{})}})
 	f.Fuzz(func(t *testing.T, body []byte, asJSON bool) {
 		contentType := "application/x-protobuf"
@@ -550,4 +550,16 @@ func TestCombine(t *testing.T) {
 	}
 	assert.True(t, broken.closed)
 	assert.Same(t, prom, source.Combine(prom))
+}
+
+// The same flag can exist in two flagsets, like staging and production.
+func TestTraces_Flagsets(t *testing.T) {
+	b := newBench(t, source.TracesOptions{}, metricOf(engine.KindErrors, plan.Traces{}))
+	body, err := proto.Marshal(&tracepb.TracesData{ResourceSpans: []*tracepb.ResourceSpans{
+		export("web", 1, root(evaluated("b", "u1")))}})
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-protobuf")
+	b.traces.Handler("staging").ServeHTTP(httptest.NewRecorder(), r)
+	assert.Zero(t, b.poll(2 * time.Second).Samples["m"].Treatment.Total)
 }

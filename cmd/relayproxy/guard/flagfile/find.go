@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/plan"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 )
 
 // Release is a rule with a guardedRollout.
@@ -129,7 +130,46 @@ func (c candidate) validate(p plan.GuardedRollout) error {
 	if err := p.Validate(c.flag.variationNames()); err != nil {
 		return err
 	}
+	if state := p.State; state == nil || !state.Status.Final() {
+		if err := c.audienceConflict(p); err != nil {
+			return err
+		}
+	}
 	return c.scheduleConflict()
+}
+
+// audienceConflict reports a rule that serves something else than from to a part of its users: the release would move
+// them, and a rollback would not give them back what they had. Next to a state, a progressiveRollout is the one of the
+// release and the variation is written by it.
+func (c candidate) audienceConflict(p plan.GuardedRollout) error {
+	started := p.State != nil
+	switch r := c.rule; {
+	case r.Progressive != nil:
+		if started || onlyServes(r.Progressive, p.From) {
+			return nil
+		}
+		return errors.New("invalid guardedRollout: the rule already has a progressiveRollout, remove it first")
+	case r.Percentage != nil:
+		for _, name := range slices.Sorted(maps.Keys(r.Percentage)) {
+			if share := r.Percentage[name]; share != 0 && name != p.From {
+				return fmt.Errorf("invalid guardedRollout: the rule already serves %q with a percentage of %v, and the "+
+					"release would move these users: remove the percentage first", name, share)
+			}
+		}
+	case !started && r.Variation != "" && r.Variation != p.From:
+		return fmt.Errorf("invalid guardedRollout: the rule serves %q and not from (%q), and the release would move "+
+			"these users: change one of them first", r.Variation, p.From)
+	}
+	return nil
+}
+
+func onlyServes(p *flag.ProgressiveRollout, variation string) bool {
+	for _, step := range []*flag.ProgressiveRolloutStep{p.Initial, p.End} {
+		if step == nil || step.Variation == nil || *step.Variation != variation {
+			return false
+		}
+	}
+	return true
 }
 
 // scheduleConflict reports the scheduled steps that would change what the release serves behind its back.

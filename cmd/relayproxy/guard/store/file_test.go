@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -77,17 +78,47 @@ func TestFile_Symlink(t *testing.T) {
 func TestFile_WriteInPlace(t *testing.T) {
 	for _, content := range []string{"longer than before", "s", ""} {
 		path := tempFile(t, "previous", 0o600)
-		require.NoError(t, writeInPlace(path, []byte(content), []byte("previous")))
+		require.NoError(t, writeInPlace(path, []byte(content), fileRevision([]byte("previous"))))
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, content, string(got))
 	}
-	assert.Error(t, writeInPlace(t.TempDir(), nil, nil))
+	assert.Error(t, writeInPlace(t.TempDir(), nil, ""))
 	read, err := os.Open(tempFile(t, "previous", 0o600))
 	require.NoError(t, err)
 	defer func() { _ = read.Close() }()
 	assert.Error(t, overwrite(read, []byte("x")))
-	assert.Error(t, replaceFile(filepath.Join(t.TempDir(), "missing"), nil))
+	_, err = prepareFile(filepath.Join(t.TempDir(), "missing"), nil)
+	assert.Error(t, err)
+	stale := tempFile(t, "edited", 0o600)
+	require.ErrorIs(t, writeInPlace(stale, []byte("lost"), fileRevision([]byte("previous"))), guard.ErrConflict)
+	content, err := os.ReadFile(stale)
+	require.NoError(t, err)
+	assert.Equal(t, "edited", string(content))
+}
+
+// An editor takes no lock. Its change must be noticed even when it is made while the new file is being prepared.
+func TestFile_EditedWhilePreparing(t *testing.T) {
+	path := tempFile(t, "v1", 0o600)
+	s := NewFile(path)
+	_, revision, err := s.Read(t.Context())
+	require.NoError(t, err)
+	// The new content is large enough for its temporary file to be seen before it is complete.
+	big := bytes.Repeat([]byte("0123456789abcdef"), 4<<20)
+	done := make(chan error, 1)
+	go func() { done <- s.Write(context.Background(), big, revision, "") }()
+	require.Eventually(t, func() bool {
+		found, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*.tmp"))
+		return len(found) > 0
+	}, 5*time.Second, 50*time.Microsecond)
+	require.NoError(t, os.WriteFile(path, []byte("edited"), 0o600))
+	require.ErrorIs(t, <-done, guard.ErrConflict)
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "edited", string(content))
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "temporary files are left")
 }
 
 func TestFile_Missing(t *testing.T) {

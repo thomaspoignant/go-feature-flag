@@ -241,6 +241,7 @@ You can use Prometheus for some metrics and traces for others in the same releas
 - `guardedRollout` works in the `defaultRule` and in the `targeting` rules. A targeting rule needs a unique `name`.
 - It is not available inside a [`scheduledRollout`](./scheduled), and a scheduled step must not change the variation of the same rule.
 - The flag file must be in YAML or in JSON. TOML is not supported.
+- The rule must serve the old variation to everybody before the release. A `percentage` that gives another variation to some users is refused, because they would lose it.
 
 Use the [linter](../../tooling/linter) or [`POST /admin/v1/flags/validate`](../../relay-proxy/advanced_usage#-validate-a-flag-file) to check your configuration. An unknown field is an error, so a typo is not ignored.
 
@@ -272,7 +273,7 @@ A variation that crashes may not report any error. If it stops reporting while t
 ### After the release
 A finished release does not move anymore, you can remove `guardedRollout` from the rule.
 
-- **To start again after a fix**, remove `state`.
+- **To start again after a fix**, remove `state`. If the release was completed, also set `variation` back to the old variation.
 - **To stop a release yourself**, remove `guardedRollout` and `progressiveRollout`, and set the `variation` you want.
 
 ## When something fails
@@ -286,9 +287,9 @@ A finished release does not move anymore, you can remove `guardedRollout` from t
 | The relay proxy stops                                           | The flag stays on the last approved percentage. **Nobody watches the release** until a relay proxy with `guard` enabled runs again.         |
 | The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again.                                                                              |
 | The flag file cannot be written                                 | The percentage does not move. A rollback is retried every second, but **the new variation is still served** until it is written.            |
-| Somebody edits the file at the same time                        | The edit is never overwritten. The decision is applied to the new content.                                                                 |
+| Somebody edits the file at the same time                        | The decision is applied to the new content. With the `file` retriever, an edit saved within the same microseconds as a decision can be lost. |
 | Somebody changes `guardedRollout` during the release            | It continues from the same step with the new settings, and measures again.                                                                 |
-| `guardedRollout` is invalid                                     | It is not executed. The rule serves what it contains, and the error is in the logs and in `GET /admin/v1/guard/releases`.                   |
+| `guardedRollout` is invalid                                     | A release that did not start does not start. A release in progress stays on its percentage and can still be rolled back. The error is in the logs and in `GET /admin/v1/guard/releases`. |
 
 ## Where the flag file can be stored
 The relay proxy needs the permission to **write** the flag file. A write is refused if the file changed since it was read, so no edit is lost.
@@ -319,6 +320,8 @@ If you use **traces**, all the spans must be sent to the same relay proxy. Enabl
 The SDKs that evaluate the flags in your application also have a polling interval. They follow a rollback only after it.
 
 ## Limits
+- **Slow telemetry.** The time between two scrapes delays everything. With a `scrape_interval` of one minute, each step and each rollback takes minutes longer.
+- **Trusted traces.** Whoever can send traces to `POST /v1/traces` can cause or hide a rollback. With several [flag sets](../../concepts/flagset), the traces count for the flag set of the API key that sends them. Do not use an evaluation key that is visible in a browser or in a mobile application.
 - **Few users.** With little traffic, only big problems can be proven. A step that has not enough outcomes waits until `maxStepDuration`, then continues. A step above 10% never ends without at least one outcome of the new variation.
 - **Counters or traces.** A counter does not say if 20 failures come from 20 users or from one. The relay proxy is more careful with Prometheus, but one very active user who always fails can still cause a wrong rollback. Prefer traces when you can: a user is counted once, there are fewer wrong rollbacks.
 - **Conversion is slow.** Users need minutes to convert and a drop is small compared to normal variations. Use longer steps, set `delay` to the usual time to convert, and always add an `errors` metric.

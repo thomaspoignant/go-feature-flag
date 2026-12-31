@@ -117,7 +117,7 @@ const jsonFile = `{
             {"name": "other", "query": "a eq \"}\"", "variation": "old"},
             {
                 "name": "beta",
-                "percentage": {"old": 90, "new": 10},
+                "percentage": {"old": 100, "new": 0},
                 "guardedRollout": {
                     "from": "old",
                     "to": "new",
@@ -133,7 +133,7 @@ const jsonFile = `{
 func TestApply_JSONText(t *testing.T) {
 	out, err := flagfile.Apply([]byte(jsonFile), "json", "checkout", "beta", ramping(5))
 	require.NoError(t, err)
-	want := strings.Replace(jsonFile, `                "percentage": {"old": 90, "new": 10},
+	want := strings.Replace(jsonFile, `                "percentage": {"old": 100, "new": 0},
 `, `                "variation": "old",
                 "progressiveRollout": {
                     "initial": {
@@ -201,8 +201,8 @@ var layouts = map[string]struct {
 	"dash with the percentage": {"yaml", "r1", `f:
   targeting:
   - percentage: # split
-      old: 50
-      new: 50
+      old: 100
+      new: 0
       # inside
     # about the name
     name: r1
@@ -242,7 +242,7 @@ var layouts = map[string]struct {
   defaultRule: {
     progressiveRollout: {
       initial: {variation: old, percentage: 0, date: 2020-01-01T00:00:00Z},
-      end: {variation: new, percentage: 100, date: 2030-01-01T00:00:00Z}
+      end: {variation: old, percentage: 100, date: 2030-01-01T00:00:00Z}
     },
     variation: old, # today
     guardedRollout: {

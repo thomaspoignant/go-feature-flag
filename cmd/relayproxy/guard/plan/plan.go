@@ -35,7 +35,7 @@ type GuardedRollout struct {
 	// The relay proxy exposes gofeatureflag_flag_variation_total.
 	Exposures string `json:"exposures,omitempty" yaml:"exposures,omitempty"`
 
-	// State is written by the controller. Removing it starts the release again.
+	// State is written by the controller. Removing it starts the release again, as long as the rule serves From.
 	State *engine.State `json:"state,omitempty" yaml:"state,omitempty"`
 }
 

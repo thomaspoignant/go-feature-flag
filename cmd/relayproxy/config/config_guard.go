@@ -7,7 +7,11 @@ import (
 	"time"
 )
 
-const minGuardInterval = 100 * time.Millisecond
+const (
+	minGuardInterval = 100 * time.Millisecond
+	// maxGuardInterval keeps the reads much more frequent than the time after which a release is considered blind.
+	maxGuardInterval = 10 * time.Second
+)
 
 // Guard configures the guarded rollouts: the releases that ramp up by themselves and undo themselves when the telemetry
 // shows that they do harm. The relay proxy must be able to write to the location of the flag file.
@@ -42,6 +46,9 @@ type Guard struct {
 type GuardPrometheus struct {
 	URL     string            `mapstructure:"url" koanf:"url"`
 	Headers map[string]string `mapstructure:"headers" koanf:"headers"`
+	// Timeout (optional) is how long a query can last.
+	// Default: 800ms
+	Timeout time.Duration `mapstructure:"timeout" koanf:"timeout"`
 }
 
 // GuardTraces configures the receiver of the traces.
@@ -57,19 +64,29 @@ func (g Guard) IsValid() error {
 	if g.Prometheus.URL == "" && !g.Traces.Enabled {
 		return errors.New("guard needs a telemetry: set guard.prometheus.url or guard.traces.enabled")
 	}
-	for name, d := range map[string]time.Duration{"interval": g.Interval, "readInterval": g.ReadInterval} {
+	for name, d := range map[string]time.Duration{
+		"interval": g.Interval, "readInterval": g.ReadInterval, "prometheus.timeout": g.Prometheus.Timeout} {
 		// A number without unit is read as nanoseconds.
 		if d != 0 && d < minGuardInterval {
 			return fmt.Errorf("guard.%s must be at least %s, got %s", name, minGuardInterval, d)
 		}
 	}
-	for _, raw := range append([]string{g.Prometheus.URL}, g.Peers...) {
-		if raw == "" {
-			continue
-		}
-		if u, err := url.Parse(raw); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return fmt.Errorf("guard: %q is not an HTTP URL", raw)
+	if g.Interval > maxGuardInterval {
+		return fmt.Errorf("guard.interval must be at most %s, got %s", maxGuardInterval, g.Interval)
+	}
+	// The URLs are not in the errors: they may contain a password.
+	if g.Prometheus.URL != "" && !isHTTPURL(g.Prometheus.URL) {
+		return errors.New("guard.prometheus.url is not an HTTP URL")
+	}
+	for i, peer := range g.Peers {
+		if !isHTTPURL(peer) {
+			return fmt.Errorf("guard.peers[%d] is not an HTTP URL", i)
 		}
 	}
 	return nil
+}
+
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
 }

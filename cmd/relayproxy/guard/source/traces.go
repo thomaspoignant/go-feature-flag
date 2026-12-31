@@ -99,12 +99,14 @@ func NewTraces(opts TracesOptions) *Traces {
 }
 
 // Handler is the OTLP/HTTP endpoint, to serve at POST /v1/traces. It accepts protobuf and JSON, with or without gzip.
-// It does not authenticate the clients.
-func (t *Traces) Handler() http.Handler { return http.HandlerFunc(t.serveHTTP) }
+// It does not authenticate the clients. The traces only count for the releases of the flagset.
+func (t *Traces) Handler(flagset string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.serveHTTP(flagset, w, r) })
+}
 
 // Source reads the metrics of the plan that come from the traces. It must be closed to stop following the flag.
-func (t *Traces) Source(flagKey string, p plan.GuardedRollout) guard.Source {
-	out := &traceSource{receiver: t, flag: flagKey, plan: p, traces: map[traceID]*trace{}}
+func (t *Traces) Source(flagset, flagKey string, p plan.GuardedRollout) guard.Source {
+	out := &traceSource{receiver: t, flagset: flagset, flag: flagKey, plan: p, traces: map[traceID]*trace{}}
 	for _, m := range p.Metrics {
 		if m.Traces != nil {
 			out.metrics = append(out.metrics, &traceMetric{name: m.Name, kind: m.Type, Traces: *m.Traces,
@@ -118,10 +120,16 @@ func (t *Traces) Source(flagKey string, p plan.GuardedRollout) guard.Source {
 	return out
 }
 
-func (t *Traces) receivers() []*traceSource {
+func (t *Traces) receivers(flagset string) []*traceSource {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return slices.Collect(maps.Keys(t.sources))
+	var out []*traceSource
+	for s := range t.sources {
+		if s.flagset == flagset {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // traceMetric is a metric and what it counted since the previous poll.
@@ -155,6 +163,7 @@ type outcome struct {
 // traceSource assembles the traces for one release.
 type traceSource struct {
 	receiver *Traces
+	flagset  string
 	flag     string
 	plan     plan.GuardedRollout
 

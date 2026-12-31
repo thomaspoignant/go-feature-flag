@@ -45,19 +45,24 @@ func TestGuard_IsValid(t *testing.T) {
 			wantErr: "guard.readInterval must be at least 100ms, got -1s",
 		},
 		{
+			name:    "interval too long",
+			guard:   config.Guard{Enabled: true, Prometheus: prometheus, Interval: time.Minute},
+			wantErr: "guard.interval must be at most 10s, got 1m0s",
+		},
+		{
 			name:    "prometheus without scheme",
 			guard:   config.Guard{Enabled: true, Prometheus: config.GuardPrometheus{URL: "localhost:9090"}},
-			wantErr: `guard: "localhost:9090" is not an HTTP URL`,
+			wantErr: "guard.prometheus.url is not an HTTP URL",
 		},
 		{
 			name:    "peer that is not HTTP",
 			guard:   config.Guard{Enabled: true, Prometheus: prometheus, Peers: []string{"ftp://relay-1"}},
-			wantErr: `guard: "ftp://relay-1" is not an HTTP URL`,
+			wantErr: "guard.peers[0] is not an HTTP URL",
 		},
 		{
 			name:    "peer without host",
 			guard:   config.Guard{Enabled: true, Prometheus: prometheus, Peers: []string{"http://"}},
-			wantErr: `guard: "http://" is not an HTTP URL`,
+			wantErr: "guard.peers[0] is not an HTTP URL",
 		},
 	}
 	for _, tt := range tests {

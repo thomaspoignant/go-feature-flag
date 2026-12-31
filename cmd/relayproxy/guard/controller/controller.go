@@ -6,12 +6,14 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,13 +33,17 @@ const (
 	historySize         = 50
 )
 
+var errGone = errors.New("the guarded rollout is no longer in the flag file")
+
 // Target is a flag file that contains guarded rollouts.
 type Target struct {
 	Flagset string
 	Store   guard.Store
 	Format  string
-	// Refresh makes this relay proxy, and its peers, serve the new content.
-	Refresh func(ctx context.Context)
+	// Refresh makes this relay proxy serve the new content, and its peers too when the decision may be ours.
+	Refresh func(ctx context.Context, peers bool)
+
+	id string
 }
 
 // Options configures a Controller.
@@ -108,6 +114,8 @@ type release struct {
 	waiting  string
 	evidence []engine.Evidence
 	err      error
+	// broken is why the guarded rollout of the file is not valid anymore.
+	broken error
 }
 
 // New returns a controller, Run starts it.
@@ -120,6 +128,10 @@ func New(opts Options) *Controller {
 	}
 	if opts.Logger == nil {
 		opts.Logger = zap.NewNop()
+	}
+	opts.Targets = slices.Clone(opts.Targets)
+	for i := range opts.Targets {
+		opts.Targets[i].id = strconv.Itoa(i)
 	}
 	return &Controller{opts: opts, now: time.Now, releases: map[string]*release{}, history: map[string][]Record{},
 		invalid: map[string]Status{}}
@@ -159,14 +171,13 @@ func (c *Controller) follows(ctx context.Context) {
 func (c *Controller) close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key, r := range c.releases {
-		r.source.Close()
-		delete(c.releases, key)
+	for k := range c.releases {
+		c.drop(k)
 	}
 }
 
-func key(flagset, flag, rule string) string {
-	return strings.Join([]string{flagset, flag, rule}, "\x00")
+func (t *Target) key(flag, rule string) string {
+	return strings.Join([]string{t.id, flag, rule}, "\x00")
 }
 
 // load reads the flag files, opens the new releases and follows the changes made by people and other controllers.
@@ -190,17 +201,20 @@ func (c *Controller) load(ctx context.Context) {
 			c.opts.Logger.Error("guarded rollout: invalid flag file", zap.String("flagset", t.Flagset), zap.Error(err))
 			continue
 		}
-		c.reconcile(t, found, since)
+		if changed, unknown := c.reconcile(t, found, since); changed {
+			t.Refresh(ctx, unknown)
+		}
 	}
 }
 
 // reconcile ignores the releases that were decided after since: what was read may be older than the decision.
-func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64) {
+// It tells if another state was adopted, and if this controller may have written it without knowing that it succeeded.
+func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64) (changed, unknown bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	present := map[string]bool{}
 	for _, f := range found {
-		k := key(t.Flagset, f.FlagKey, f.Rule)
+		k := t.key(f.FlagKey, f.Rule)
 		present[k] = true
 		if r, ok := c.releases[k]; ok && r.decided > since {
 			continue
@@ -210,8 +224,11 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 			continue
 		}
 		if f.Err != nil {
-			c.invalidate(k, t, f, f.Err)
+			c.broken(k, t, f)
 			continue
+		}
+		if r, ok := c.releases[k]; ok && !sameState(r.engine.State(), stateOf(f.Plan)) {
+			changed, unknown = true, unknown || r.err != nil
 		}
 		if err := c.follow(k, t, f); err != nil {
 			c.invalidate(k, t, f, err)
@@ -224,11 +241,27 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 			c.drop(k)
 		}
 	}
-	for k, s := range c.invalid {
-		if s.Flagset == t.Flagset && !present[k] {
+	for k := range c.invalid {
+		if strings.HasPrefix(k, t.id+"\x00") && !present[k] {
 			delete(c.invalid, k)
 		}
 	}
+	return changed, unknown
+}
+
+// broken handles a guarded rollout that is not valid. If its release has already started, somebody made a mistake while
+// users get the new variation: it is still watched with the previous plan, and can only be rolled back.
+func (c *Controller) broken(k string, t *Target, f flagfile.Release) {
+	r, ok := c.releases[k]
+	if !ok || r.unwritten || r.engine.State().Status.Final() {
+		c.invalidate(k, t, f, f.Err)
+		return
+	}
+	if r.broken == nil || r.broken.Error() != f.Err.Error() {
+		c.opts.Logger.Error("guarded rollout: invalid change during the release, it can only be rolled back",
+			zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(f.Err))
+	}
+	r.broken = f.Err
 }
 
 func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err error) {
@@ -252,23 +285,29 @@ func (c *Controller) pause(k string, t *Target, f flagfile.Release) {
 
 func (c *Controller) drop(k string) {
 	if r, ok := c.releases[k]; ok {
-		r.source.Close()
+		r.closeSource()
 		delete(c.releases, k)
 	}
 }
 
 func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 	state := stateOf(f.Plan)
+	if r, ok := c.releases[k]; ok {
+		r.broken = nil
+	}
 	if r, ok := c.releases[k]; ok && samePlan(r.plan, f.Plan) && !restarted(r, f.Plan) {
 		if !sameState(r.engine.State(), state) {
-			r.engine.Commit(state) // written by another controller, or by a person
+			r.commit(state) // written by another controller, or by a person
 		}
 		return nil
 	}
 	c.drop(k)
-	source, err := c.opts.Open(f.FlagKey, f.Plan)
-	if err != nil {
-		return err
+	var source guard.Source // none when the release is over
+	if !state.Status.Final() {
+		var err error
+		if source, err = c.opts.Open(t.Flagset, f.FlagKey, f.Plan); err != nil {
+			return err
+		}
 	}
 	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source,
 		engine: engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval), unwritten: f.Plan.State == nil}
@@ -280,7 +319,13 @@ func restarted(r *release, p plan.GuardedRollout) bool {
 	if r.unwritten {
 		return false
 	}
-	return p.State == nil || (r.engine.State().Status.Final() && !p.State.Status.Final())
+	return p.State == nil || restarts(r.engine.State(), *p.State)
+}
+
+// restarts is true when next is not a step of the same release: a release is only watched before it starts.
+func restarts(before, next engine.State) bool {
+	return (before.Status.Final() && !next.Status.Final()) ||
+		(before.Status != engine.StatusWatching && next.Status == engine.StatusWatching)
 }
 
 func stateOf(p plan.GuardedRollout) engine.State {
@@ -314,11 +359,46 @@ func (c *Controller) tick(ctx context.Context) {
 		}
 		r.busy = true
 		c.running.Go(func() {
+			defer func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				r.busy = false
+			}()
+			defer c.survive(r)
 			c.step(ctx, r)
-			c.mu.Lock()
-			r.busy = false
-			c.mu.Unlock()
 		})
+	}
+}
+
+// survive keeps the relay proxy alive after a bug in a release. It is opened again from the state of the flag file.
+func (c *Controller) survive(r *release) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	c.opts.Logger.Error("guarded rollout: unexpected error, the release is opened again",
+		zap.String("flag", r.flag), zap.Any("panic", p), zap.Stack("stack"))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.releases[r.key()] == r {
+		c.drop(r.key())
+	}
+}
+
+func (r *release) key() string { return r.target.key(r.flag, r.rule) }
+
+// commit follows a state of the file. Nothing is watched once the release is over.
+func (r *release) commit(state engine.State) {
+	r.engine.Commit(state)
+	if state.Status.Final() {
+		r.closeSource()
+	}
+}
+
+func (r *release) closeSource() {
+	if r.source != nil {
+		r.source.Close()
+		r.source = nil
 	}
 }
 
@@ -327,13 +407,15 @@ func (c *Controller) step(ctx context.Context, r *release) {
 	if r.unwritten && !c.begin(ctx, r, now) {
 		return
 	}
-	observation, err := r.source.Poll(ctx, now)
-	observation.At = now
 	c.mu.Lock()
-	before := r.engine.State()
-	d := r.engine.Tick(observation)
-	r.waiting, r.evidence, r.err = d.Waiting, d.Evidence, err
+	source := r.source
 	c.mu.Unlock()
+	if source == nil {
+		return // it ended in the meantime
+	}
+	observation, err := source.Poll(ctx, now)
+	observation.At = now
+	before, d := c.judge(r, observation, err)
 	if err != nil {
 		c.opts.Logger.Warn("guarded rollout: impossible to read the telemetry",
 			zap.String("flag", r.flag), zap.Error(err))
@@ -346,6 +428,15 @@ func (c *Controller) step(ctx context.Context, r *release) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	c.decide(ctx, r, before, d)
+}
+
+func (c *Controller) judge(r *release, o engine.Observation, err error) (before engine.State, d engine.Decision) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	before = r.engine.State()
+	d = r.engine.Tick(o)
+	r.waiting, r.evidence, r.err = d.Waiting, d.Evidence, err
+	return before, d
 }
 
 // begin writes the first state of a release. From then on the rule serves the current variation only, and a relay proxy
@@ -369,7 +460,7 @@ func (c *Controller) decide(ctx context.Context, r *release, before engine.State
 		zap.String("rule", r.rule), zap.String("status", string(d.Next.Status)),
 		zap.Float64("percentage", d.Next.Percentage), zap.String("reason", d.Next.Reason))
 	c.mu.Lock()
-	replaced := c.releases[key(r.target.Flagset, r.flag, r.rule)] != r
+	replaced := c.releases[r.key()] != r
 	c.mu.Unlock()
 	if replaced {
 		return // a person changed or restarted the release in the meantime
@@ -377,8 +468,12 @@ func (c *Controller) decide(ctx context.Context, r *release, before engine.State
 	final, mine, err := c.write(ctx, r, before, d.Next)
 	c.mu.Lock()
 	r.err = err
-	if err == nil {
-		r.engine.Commit(final)
+	switch {
+	case err != nil:
+	case !mine && restarts(before, final):
+		c.drop(r.key()) // it is opened again with nothing of what the previous release did
+	default:
+		r.commit(final)
 		c.decisions++
 		r.decided = c.decisions
 	}
@@ -387,18 +482,20 @@ func (c *Controller) decide(ctx context.Context, r *release, before engine.State
 	case err != nil:
 		log.Error("guarded rollout: impossible to write the decision, it will be retried", zap.Error(err))
 	case !mine:
+		// It may also be our own decision, whose write was reported as failed.
+		r.target.Refresh(ctx, true)
 		log.Info("guarded rollout: another controller already decided", zap.String("adopted", string(final.Status)))
 	default:
-		r.target.Refresh(ctx)
+		r.target.Refresh(ctx, true)
 		log.Info("guarded rollout: decision", zap.Any("cause", d.Cause))
-		c.remember(Record{At: d.Next.Since, Flagset: r.target.Flagset, Flag: r.flag, Rule: r.rule,
+		c.remember(r, Record{At: d.Next.Since, Flagset: r.target.Flagset, Flag: r.flag, Rule: r.rule,
 			State: d.Next, Cause: d.Cause, Evidence: d.Evidence})
 	}
 }
 
-func (c *Controller) remember(rec Record) {
+func (c *Controller) remember(r *release, rec Record) {
 	c.mu.Lock()
-	k := key(rec.Flagset, rec.Flag, rec.Rule)
+	k := r.key()
 	c.history[k] = append(c.history[k], rec)
 	c.history[k] = c.history[k][max(0, len(c.history[k])-historySize):]
 	c.mu.Unlock()
@@ -420,10 +517,11 @@ func (c *Controller) write(ctx context.Context, r *release, before, next engine.
 			return before, false, err
 		}
 		current, findErr := inFile(content, r)
-		if findErr != nil {
+		undo := next.Status == engine.StatusRolledBack && !current.Status.Final()
+		if findErr != nil && (!undo || errors.Is(findErr, errGone)) {
 			return before, false, findErr
 		}
-		if !sameState(current, before) && (next.Status != engine.StatusRolledBack || current.Status.Final()) {
+		if !sameState(current, before) && !undo {
 			return current, false, nil
 		}
 		updated, err = flagfile.Apply(content, r.target.Format, r.flag, r.rule, next)
@@ -452,11 +550,11 @@ func inFile(content []byte, r *release) (engine.State, error) {
 			continue
 		}
 		if f.Err == nil && !samePlan(f.Plan, r.plan) {
-			return engine.State{}, errors.New("the guarded rollout was modified, the decision does not apply anymore")
+			return stateOf(f.Plan), errors.New("the guarded rollout was modified, the decision does not apply anymore")
 		}
 		return stateOf(f.Plan), f.Err
 	}
-	return engine.State{}, errors.New("the guarded rollout is no longer in the flag file")
+	return engine.State{}, errGone
 }
 
 func message(r *release, next engine.State) string {
@@ -482,8 +580,8 @@ func (c *Controller) Statuses() []Status {
 		s := Status{Flagset: r.target.Flagset, Flag: r.flag, Rule: r.rule, From: r.plan.From,
 			To: r.plan.To, State: r.engine.State(), Waiting: r.waiting, Evidence: slices.Clone(r.evidence),
 			History: slices.Clone(c.history[k])}
-		if r.err != nil {
-			s.Error = r.err.Error()
+		if err := cmp.Or(r.broken, r.err); err != nil {
+			s.Error = err.Error()
 		}
 		all[k] = s
 	}

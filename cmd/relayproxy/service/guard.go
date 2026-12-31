@@ -47,8 +47,8 @@ func NewGuard(c *config.Config, flagsets FlagsetManager, logger *zap.Logger) (*G
 	}
 	g.controller = controller.New(controller.Options{
 		Targets: targets, Logger: logger, Interval: c.Guard.Interval, ReadInterval: c.Guard.ReadInterval,
-		Open: func(flagKey string, p plan.GuardedRollout) (guard.Source, error) {
-			return g.open(c.Guard, flagKey, p, logger)
+		Open: func(flagset, flagKey string, p plan.GuardedRollout) (guard.Source, error) {
+			return g.open(c.Guard, flagset, flagKey, p, logger)
 		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -57,7 +57,8 @@ func NewGuard(c *config.Config, flagsets FlagsetManager, logger *zap.Logger) (*G
 	return g, nil
 }
 
-func (g *Guard) open(c config.Guard, flagKey string, p plan.GuardedRollout, logger *zap.Logger) (guard.Source, error) {
+func (g *Guard) open(c config.Guard, flagset, flagKey string, p plan.GuardedRollout, logger *zap.Logger) (
+	guard.Source, error) {
 	if p.FromTraces() && g.traces == nil {
 		return nil, errors.New("a metric reads the traces but guard.traces.enabled is false")
 	}
@@ -68,6 +69,7 @@ func (g *Guard) open(c config.Guard, flagKey string, p plan.GuardedRollout, logg
 		}
 		s, err := source.NewPrometheus(source.PrometheusConfig{
 			URL: c.Prometheus.URL, Headers: c.Prometheus.Headers, Exposures: p.Exposures,
+			Timeout: c.Prometheus.Timeout,
 			OnError: func(metric string, err error) {
 				logger.Warn("guarded rollout: impossible to read a metric",
 					zap.String("flag", flagKey), zap.String("metric", metric), zap.Error(err))
@@ -80,7 +82,7 @@ func (g *Guard) open(c config.Guard, flagKey string, p plan.GuardedRollout, logg
 	}
 	// The traces are opened last: they stay registered in the receiver until they are closed.
 	if p.FromTraces() {
-		sources = append(sources, g.traces.Source(flagKey, p))
+		sources = append(sources, g.traces.Source(flagset, flagKey, p))
 	}
 	return source.Combine(sources...), nil
 }
@@ -123,11 +125,17 @@ func guardFlagsetTargets(c config.Guard, name, apiKey string, f config.CommonFla
 		confs = append(confs, *f.Retrievers...)
 	}
 	client := clients[name]
-	refresh := func(ctx context.Context) {
+	refresh := func(ctx context.Context, peers bool) {
 		if client != nil {
 			client.ForceRefresh()
 		}
-		refreshPeers(ctx, c, apiKey, logger)
+		if peers {
+			refreshPeers(ctx, c, apiKey, logger)
+		}
+	}
+	if strings.EqualFold(f.FileFormat, "toml") {
+		logger.Warn("guarded rollouts are not available in TOML files, use YAML or JSON", zap.String("flagset", name))
+		return nil, nil
 	}
 	var targets []controller.Target
 	for _, conf := range confs {
@@ -192,13 +200,11 @@ func refreshPeer(ctx context.Context, peer, adminKey, flagsetKey string) error {
 // Statuses returns what is known about the guarded rollouts.
 func (g *Guard) Statuses() []controller.Status { return g.controller.Statuses() }
 
-// TracesHandler receives the OpenTelemetry traces, it is nil when they are not enabled.
-func (g *Guard) TracesHandler() http.Handler {
-	if g.traces == nil {
-		return nil
-	}
-	return g.traces.Handler()
-}
+// ReceivesTraces is true when the OpenTelemetry traces are enabled.
+func (g *Guard) ReceivesTraces() bool { return g.traces != nil }
+
+// TracesHandler receives the OpenTelemetry traces of the services that use a flagset.
+func (g *Guard) TracesHandler(flagset string) http.Handler { return g.traces.Handler(flagset) }
 
 // Close stops watching. The releases stay on their last approved percentage.
 func (g *Guard) Close() {

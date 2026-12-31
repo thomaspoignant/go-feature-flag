@@ -135,14 +135,21 @@ type outcome struct {
 
 func (o outcome) ramping() bool { return o.state.Status == engine.StatusRamping }
 
-// outcome checks what is needed to serve the state. Going back to the old variation is never refused because the rest
-// of the plan is broken.
+// outcome checks what is needed to serve the state. Once the release has started, going back to the old variation is
+// never refused because the rest of the plan or of the rule is broken.
 func (c candidate) outcome(next engine.State) (outcome, error) {
 	p := c.plan()
 	out := outcome{state: next, from: p.From, to: p.To, variation: p.From}
 	variations := c.flag.variationNames()
 	if !variations[p.From] {
 		return out, fmt.Errorf("variation %q does not exist", p.From)
+	}
+	started := p.State != nil || c.rule.Guarded.err != nil // when in doubt, it has
+	if withdrawn(next.Status) && started {
+		return out, nil
+	}
+	if err := c.audienceConflict(p); err != nil {
+		return out, err
 	}
 	if withdrawn(next.Status) {
 		return out, nil

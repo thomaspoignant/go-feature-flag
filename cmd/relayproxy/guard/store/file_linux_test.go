@@ -16,7 +16,9 @@ func TestFile_BindMount(t *testing.T) {
 		t.Skipf("can't mount a file: %v", err)
 	}
 	t.Cleanup(func() { require.NoError(t, syscall.Unmount(target, 0)) })
-	require.ErrorIs(t, replaceFile(target, []byte("x")), syscall.EBUSY)
+	tmp, err := prepareFile(target, []byte("x"))
+	require.NoError(t, err)
+	require.ErrorIs(t, os.Rename(tmp, target), syscall.EBUSY)
 	checkStore(t, NewFile(target), func(content string) {
 		require.NoError(t, os.WriteFile(source, []byte(content), 0o644))
 	})

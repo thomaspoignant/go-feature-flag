@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
@@ -35,6 +36,11 @@ type Manager struct {
 	cacheManager     cache.Manager
 	config           ManagerConfig
 	bgUpdater        backgroundUpdater
+	// started numbers the retrievals and applied is the number of the last one in the cache: the result of a slow
+	// retrieval must not replace what a more recent one has read.
+	started   atomic.Uint64
+	applied   uint64
+	appliedMu sync.Mutex
 	// pollingWg is done when the polling goroutine started by Init has returned.
 	pollingWg sync.WaitGroup
 	// stopPollingOnce guarantees that we close the background updater only once,
@@ -192,11 +198,21 @@ func (m *Manager) retrieveFlagsAndUpdateCache(ctx context.Context, isInit bool) 
 	if len(m.onErrorRetriever) > 0 {
 		_ = m.initRetrievers(ctx, m.onErrorRetriever)
 	}
+	number := m.started.Add(1)
 	newFlags, err := retrieve(ctx, m.retrievers, m.config.FileFormat)
 	if err != nil {
 		return err
 	}
-	return m.updateCacheWithRetriever(newFlags, isInit)
+	m.appliedMu.Lock()
+	defer m.appliedMu.Unlock()
+	if number < m.applied {
+		return nil
+	}
+	if err := m.updateCacheWithRetriever(newFlags, isInit); err != nil {
+		return err
+	}
+	m.applied = number
+	return nil
 }
 
 // updateCacheWithRetriever is a function that will update the cache with the new flags received from the retriever.

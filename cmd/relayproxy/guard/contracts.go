@@ -21,7 +21,7 @@ type Source interface {
 }
 
 // SourceFactory opens the source of a guarded rollout.
-type SourceFactory func(flagKey string, p plan.GuardedRollout) (Source, error)
+type SourceFactory func(flagset, flagKey string, p plan.GuardedRollout) (Source, error)
 
 // ErrConflict is returned by Store.Write when the content changed since it was read.
 var ErrConflict = errors.New("the flag file changed since it was read")

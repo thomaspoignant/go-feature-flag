@@ -939,7 +939,7 @@ It also adds the metric `gofeatureflag_flag_variation_total` to the [`/metrics`]
 The time between two reads of the telemetry.
 
 - option name: `interval`
-- type: **duration** (e.g. `1s`, `500ms`), at least `100ms`. Include a unit.
+- type: **duration** (e.g. `1s`, `500ms`), from `100ms` to `10s`. Include a unit.
 - default: **`1s`**
 - mandatory: <NotMandatory />
 
@@ -964,6 +964,7 @@ The Prometheus server queried by the metrics, or any service with the same HTTP 
 |-----------|----------------------|--------------------------------------------------------------------------------|
 | `url`     | string               | URL of the server, without `/api/v1`. It can contain a user and a password.    |
 | `headers` | `map[string]string`  | Headers added to the requests, for example `Authorization` or `X-Scope-OrgID`. |
+| `timeout` | duration             | How long a query can last. Default: `800ms`. Increase it if your server is slow. |
 
 - option name: `prometheus`
 - type: **object**

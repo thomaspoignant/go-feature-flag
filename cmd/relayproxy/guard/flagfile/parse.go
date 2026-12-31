@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/plan"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,12 +34,12 @@ type stepDef struct {
 }
 
 type ruleDef struct {
-	Name        string      `json:"name" yaml:"name"`
-	Variation   string      `json:"variation" yaml:"variation"`
-	Percentage  any         `json:"percentage" yaml:"percentage"`
-	Progressive any         `json:"progressiveRollout" yaml:"progressiveRollout"`
-	Disable     bool        `json:"disable" yaml:"disable"`
-	Guarded     *guardedDef `json:"guardedRollout" yaml:"guardedRollout"`
+	Name        string                   `json:"name" yaml:"name"`
+	Variation   string                   `json:"variation" yaml:"variation"`
+	Percentage  map[string]float64       `json:"percentage" yaml:"percentage"`
+	Progressive *flag.ProgressiveRollout `json:"progressiveRollout" yaml:"progressiveRollout"`
+	Disable     bool                     `json:"disable" yaml:"disable"`
+	Guarded     *guardedDef              `json:"guardedRollout" yaml:"guardedRollout"`
 }
 
 // serves is true when the rule says which variation to serve.
