@@ -1,0 +1,176 @@
+package engine
+
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+// lastCheck compares the variations before the percentage rises. It shares nothing with the detectors, the incidents
+// and the trials on purpose: whatever they concluded, a step is not left while the variation it serves looks worse.
+type lastCheck struct {
+	metric MetricPlan
+	bounds []float64
+	ticks  []compared
+	// outcomes of the new variation in ticks
+	outcomes float64
+}
+
+type compared struct {
+	at     time.Time
+	counts []Counts // one per bound for a latency, a single one otherwise
+}
+
+const (
+	// lastCheckChance is the probability under which a difference is not chance, and lastCheckScore the same as a number
+	// of standard errors. With less than MinSamples outcomes a mistake is likely, doubtfulChance is enough to wait.
+	lastCheckChance = 0.001
+	lastCheckScore  = 3.09
+	doubtfulChance  = 0.05
+	// exactOutcomes is how many bad outcomes the exact test can handle, the score is as good above.
+	exactOutcomes = 5000
+)
+
+// observe adds the outcomes of a tick where the new variation was served. It forgets what is older than a step, as long
+// as there is enough left to judge.
+func (l *lastCheck) observe(at time.Time, s Sample, p Plan) {
+	c := []Counts{counts(s)}
+	if l.metric.Kind == KindLatency {
+		s.Control, s.Treatment = withBuckets(s.Control, s.Bounds), withBuckets(s.Treatment, s.Bounds)
+		if len(s.Bounds) == 0 || len(s.Control.Buckets) != len(s.Bounds) || len(s.Treatment.Buckets) != len(s.Bounds) {
+			return
+		}
+		if len(l.bounds) != len(s.Bounds) {
+			l.forget()
+			l.bounds = s.Bounds
+		}
+		c = make([]Counts, len(s.Bounds))
+		for i := range c {
+			c[i] = Counts{ControlTotal: s.Control.Total, ControlBad: s.Control.Total - s.Control.Buckets[i],
+				TreatmentTotal: s.Treatment.Total, TreatmentBad: s.Treatment.Total - s.Treatment.Buckets[i]}
+		}
+	}
+	l.ticks = append(l.ticks, compared{at, c})
+	l.outcomes += s.Treatment.Total
+	for {
+		age, leaving := at.Sub(l.ticks[0].at), l.ticks[0].counts[0].TreatmentTotal
+		if age <= p.StepDuration || (age <= p.MaxStepDuration && l.outcomes-leaving < p.MinSamples) {
+			return
+		}
+		l.outcomes -= leaving
+		l.ticks = l.ticks[1:]
+	}
+}
+
+func (l *lastCheck) forget() { l.ticks, l.outcomes = nil, 0 }
+
+// worse describes a difference that chance does not explain, or returns an empty string. It is certain when the
+// difference is a reason to undo the release if it lasts, not only to wait.
+func (l *lastCheck) worse(minSamples float64) (difference string, certain bool) {
+	if len(l.ticks) == 0 {
+		return "", false
+	}
+	sums := make([]Counts, len(l.ticks[0].counts))
+	for _, t := range l.ticks {
+		for i, c := range t.counts {
+			sums[i] = sums[i].add(c)
+		}
+	}
+	for i, c := range sums {
+		if !l.beyondTolerance(c) {
+			continue
+		}
+		chance := l.chance(c)
+		certain := chance < lastCheckChance || l.score(c) > lastCheckScore
+		if certain || (c.TreatmentTotal < minSamples && chance < doubtfulChance) {
+			detail := ""
+			if l.bounds != nil {
+				detail = fmt.Sprintf(" slower than %gs", l.bounds[i])
+			}
+			return fmt.Sprintf("%s%s: %.2f%% (%.0f of %.0f) with the new variation, %.2f%% (%.0f of %.0f) with the old one",
+				l.metric.Name, detail, 100*c.TreatmentRate(), c.TreatmentBad, c.TreatmentTotal,
+				100*c.ControlRate(), c.ControlBad, c.ControlTotal), certain
+		}
+	}
+	return "", false
+}
+
+// limit is the worst rate that is tolerated for the new variation.
+func (l *lastCheck) limit(old float64) float64 {
+	if l.metric.Kind == KindConversion {
+		return old * (1 - l.metric.Tolerance)
+	}
+	return math.Min(math.Max(old*(1+l.metric.Tolerance), old+l.metric.MinChange), 1)
+}
+
+func (l *lastCheck) beyondTolerance(c Counts) bool {
+	if c.ControlTotal < 1 || c.TreatmentTotal < 1 {
+		return false
+	}
+	if l.metric.Kind == KindConversion {
+		return c.TreatmentRate() < l.limit(c.ControlRate())
+	}
+	return c.TreatmentRate() > l.limit(c.ControlRate())
+}
+
+// chance is Fisher's exact test: the probability to see at least such a difference when the odds ratio is the tolerated
+// one, given the number of bad outcomes of both variations. It is right with a handful of outcomes.
+func (l *lastCheck) chance(c Counts) float64 {
+	bad := c.ControlBad + c.TreatmentBad
+	if bad > exactOutcomes || c.ControlBad > c.ControlTotal || c.TreatmentBad > c.TreatmentTotal {
+		return 1
+	}
+	odds := math.Log(1 + l.metric.Tolerance)
+	if l.metric.Kind == KindConversion {
+		odds = math.Log(1 - math.Min(l.metric.Tolerance, 0.99))
+	}
+	low, high := math.Max(0, math.Ceil(bad-c.ControlTotal)), math.Min(bad, c.TreatmentTotal)
+	tail, all := math.Inf(-1), math.Inf(-1)
+	for x := low; x <= high; x++ {
+		w := logChoose(c.TreatmentTotal, x) + logChoose(c.ControlTotal, bad-x) + odds*x
+		all = logAdd(all, w)
+		if (l.metric.Kind == KindConversion) == (x < c.TreatmentBad) || x == c.TreatmentBad {
+			tail = logAdd(tail, w)
+		}
+	}
+	return math.Exp(tail - all)
+}
+
+// score is how far the variations are beyond the tolerance, in standard errors.
+func (l *lastCheck) score(c Counts) float64 {
+	old, seen := math.Min(c.ControlRate(), 1), math.Min(c.TreatmentRate(), 1)
+	// the likelihood of the rates that were seen, over the one of the most likely rates within the tolerance
+	loss := func(rate float64) float64 {
+		return c.ControlTotal*relativeEntropy(old, rate) + c.TreatmentTotal*relativeEntropy(seen, l.limit(rate))
+	}
+	lo, hi := 0.0, 1.0
+	for range 60 {
+		a, b := lo+(hi-lo)/3, hi-(hi-lo)/3
+		if loss(a) < loss(b) {
+			hi = b
+		} else {
+			lo = a
+		}
+	}
+	return math.Sqrt(2 * loss((lo+hi)/2))
+}
+
+func relativeEntropy(p, q float64) float64 {
+	q = math.Min(math.Max(q, 1e-12), 1-1e-12)
+	out := 0.0
+	if p > 0 {
+		out += p * math.Log(p/q)
+	}
+	if p < 1 {
+		out += (1 - p) * math.Log((1-p)/(1-q))
+	}
+	return math.Max(out, 0)
+}
+
+// withBuckets completes a variation without any outcome.
+func withBuckets(a Arm, bounds []float64) Arm {
+	if a.Total == 0 {
+		a.Buckets = make([]float64, len(bounds))
+	}
+	return a
+}

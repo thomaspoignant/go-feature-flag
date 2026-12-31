@@ -2,6 +2,7 @@ package sim
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
@@ -36,73 +37,47 @@ type Policy interface {
 var Epoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Run runs a release with a policy, until it ends or limit is over.
-func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration, watch func(at time.Time, t Tick, percentage float64),
+func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration,
+	watch func(at time.Time, t Tick, percentage float64),
 ) Result {
 	setup = setup.WithDefaults()
 	w := NewWorld(s, seed)
 	w.PerUser = setup.PerUser
 	res := Result{Scenario: s.Name, Harmful: s.Harmful}
-	lag := int(math.Round(float64(setup.Lag) / float64(setup.Tick)))
-	queue := make([]Tick, 0, lag+1)
-	type applied struct {
-		at         time.Time
-		percentage float64
-	}
-	var pending []applied
-	served, wanted := 0.0, 0.0
-	var start, first, last, stopped time.Time
+	pipe := pipeline{setup: setup, lag: int(math.Round(float64(setup.Lag) / float64(setup.Tick)))}
+	flag := served{propagation: setup.Propagation}
+	var first, last time.Time
+	stopped := false
 	for at := Epoch; at.Sub(Epoch) < limit; at = at.Add(setup.Tick) {
-		for len(pending) > 0 && !pending[0].at.After(at) {
-			served = pending[0].percentage
-			pending = pending[1:]
-			if start.IsZero() && served > 0 {
-				start = at
-			}
-		}
-		since := time.Duration(-1)
-		if !start.IsZero() {
-			since = at.Sub(start)
-		}
-		t := w.Step(since, setup.Tick, served)
+		since := flag.update(at)
+		t := w.Step(since, setup.Tick, flag.percentage)
 		if t.Active {
 			if first.IsZero() {
 				first = at
 			}
 			last = at.Add(setup.Tick)
 			res.Harmed += t.Harmed
-			res.Exposed = math.Max(res.Exposed, served)
+			res.Exposed = math.Max(res.Exposed, flag.percentage)
 		}
 		if watch != nil {
-			watch(at, t, served)
+			watch(at, t, flag.percentage)
 		}
-		if !stopped.IsZero() {
-			if len(pending) == 0 {
+		if stopped {
+			if len(flag.pending) == 0 {
 				break
 			}
 			continue
 		}
-		queue = append(queue, t)
-		if len(queue) <= lag {
+		seen, ok := pipe.read(at, t)
+		if !ok {
 			continue
 		}
-		seen := queue[0]
-		queue = queue[1:]
-		available := true
-		for _, b := range s.Blackouts {
-			if from := time.Duration(b.At); since >= from && since < from+time.Duration(b.Duration) {
-				available = false
-			}
-		}
-		done, back, reason, metric := p.Tick(at, seen, available)
-		if now := p.Percentage(); now != wanted {
-			if now == 0 && !back {
-				res.Probes++
-			}
-			wanted = now
-			pending = append(pending, applied{at.Add(setup.Propagation), now})
+		done, back, reason, metric := p.Tick(at, seen, !s.blackout(since))
+		if flag.want(at, p.Percentage()) && p.Percentage() == 0 && !back {
+			res.Probes++
 		}
 		if done {
-			stopped = at
+			stopped = true
 			res.Length = at.Sub(Epoch)
 			res.RolledBack, res.Completed, res.Reason, res.Metric = back, !back, reason, metric
 		}
@@ -110,10 +85,77 @@ func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration, wa
 	if !first.IsZero() {
 		res.Struck, res.Seconds = true, last.Sub(first).Seconds()
 	}
-	if stopped.IsZero() {
+	if !stopped {
 		res.Length = limit
+		if g, ok := p.(*Guarded); ok {
+			res.Reason = g.Last.Waiting
+		}
 	}
 	return res
+}
+
+// served is the percentage that the application gets, some time after it is decided.
+type served struct {
+	propagation        time.Duration
+	percentage, wanted float64
+	pending            []applied
+	start              time.Time
+}
+
+type applied struct {
+	at         time.Time
+	percentage float64
+}
+
+// update returns the time since the first exposed user, negative before.
+func (f *served) update(at time.Time) time.Duration {
+	for len(f.pending) > 0 && !f.pending[0].at.After(at) {
+		f.percentage = f.pending[0].percentage
+		f.pending = f.pending[1:]
+		if f.start.IsZero() && f.percentage > 0 {
+			f.start = at
+		}
+	}
+	if f.start.IsZero() {
+		return -1
+	}
+	return at.Sub(f.start)
+}
+
+func (f *served) want(at time.Time, percentage float64) (changed bool) {
+	if percentage == f.wanted {
+		return false
+	}
+	f.wanted = percentage
+	f.pending = append(f.pending, applied{at.Add(f.propagation), percentage})
+	return true
+}
+
+// pipeline delays the telemetry, and only shows it at each scrape.
+type pipeline struct {
+	setup    Setup
+	lag      int
+	queue    []Tick
+	scraping Tick
+}
+
+func (p *pipeline) read(at time.Time, t Tick) (seen Tick, ok bool) {
+	p.queue = append(p.queue, t)
+	if len(p.queue) <= p.lag {
+		return Tick{}, false
+	}
+	p.scraping = p.scraping.add(p.queue[0])
+	p.queue = p.queue[1:]
+	if at.Sub(Epoch)%max(p.setup.Scrape, p.setup.Tick) == 0 {
+		seen, p.scraping = p.scraping, Tick{}
+	}
+	return seen, true
+}
+
+func (s Scenario) blackout(since time.Duration) bool {
+	return slices.ContainsFunc(s.Blackouts, func(b Window) bool {
+		return since >= time.Duration(b.At) && since < time.Duration(b.At)+time.Duration(b.Duration)
+	})
 }
 
 // Guarded is the policy of this package's reason to be.
@@ -133,13 +175,7 @@ func (g *Guarded) Percentage() float64 { return g.Release.State().Percentage }
 
 // Tick implements Policy.
 func (g *Guarded) Tick(at time.Time, t Tick, ok bool) (bool, bool, string, string) {
-	o := engine.Observation{At: at}
-	if ok {
-		o.Samples, o.Exposures = t.Samples, &engine.Exposures{Control: t.Control, Treatment: t.Treatment}
-		c := t.Samples["conversion"]
-		o.Reports = &engine.Exposures{Control: c.Control.Total, Treatment: c.Treatment.Total}
-	}
-	d := g.Release.Tick(o)
+	d := g.Release.Tick(observation(at, t, ok))
 	g.Last = d
 	metric := ""
 	if d.Cause != nil {
@@ -150,6 +186,16 @@ func (g *Guarded) Tick(at time.Time, t Tick, ok bool) (bool, bool, string, strin
 	}
 	st := g.Release.State()
 	return st.Status.Final(), st.Status == engine.StatusRolledBack, st.Reason, metric
+}
+
+func observation(at time.Time, t Tick, ok bool) engine.Observation {
+	o := engine.Observation{At: at, Exposures: &engine.Exposures{}}
+	if ok && t.Samples != nil {
+		o.Samples, o.Exposures = t.Samples, &engine.Exposures{Control: t.Control, Treatment: t.Treatment}
+		c := t.Samples[metricConversion]
+		o.Reports = &engine.Exposures{Control: c.Control.Total, Treatment: c.Treatment.Total}
+	}
+	return o
 }
 
 // Clock is the progressive rollout of today: the same steps, whatever happens.
@@ -190,13 +236,14 @@ type Pager struct {
 
 // NewPager is a usual alert: 5% of errors or 10% of requests over 1s for 1 minute, reverted 5 minutes later.
 func NewPager(setup Setup) *Pager {
-	return &Pager{Clock: Clock{Setup: setup.WithDefaults()}, ErrorRate: 0.05, Slow: 0.10, For: time.Minute, Reaction: 5 * time.Minute}
+	return &Pager{Clock: Clock{Setup: setup.WithDefaults()}, ErrorRate: 0.05, Slow: 0.10,
+		For: time.Minute, Reaction: 5 * time.Minute}
 }
 
 // Tick implements Policy.
 func (p *Pager) Tick(at time.Time, t Tick, ok bool) (bool, bool, string, string) {
 	if ok {
-		e, l := t.Samples["errors"], t.Samples["latency"]
+		e, l := t.Samples[metricErrors], t.Samples[metricLatency]
 		c := engine.Counts{ControlTotal: e.Control.Total + e.Treatment.Total, ControlBad: e.Control.Bad + e.Treatment.Bad}
 		c.TreatmentTotal = l.Control.Total + l.Treatment.Total
 		if len(l.Bounds) > 7 {
@@ -216,9 +263,9 @@ func (p *Pager) Tick(at time.Time, t Tick, ok bool) (bool, bool, string, string)
 	}
 	symptom := ""
 	if sum.ControlRate() > p.ErrorRate {
-		symptom = "errors"
+		symptom = metricErrors
 	} else if sum.TreatmentRate() > p.Slow {
-		symptom = "latency"
+		symptom = metricLatency
 	}
 	if symptom == "" {
 		p.since = time.Time{}
@@ -232,6 +279,6 @@ func (p *Pager) Tick(at time.Time, t Tick, ok bool) (bool, bool, string, string)
 		p.now = 0
 		return true, true, "reverted by hand", p.symptom
 	}
-	done, _, _, _ := p.Clock.Tick(at, t, ok)
-	return done && p.paged.IsZero(), false, "", ""
+	over, _, _, _ := p.Clock.Tick(at, t, ok) //nolint:dogsled // the clock only knows when it ends
+	return over && p.paged.IsZero(), false, "", ""
 }

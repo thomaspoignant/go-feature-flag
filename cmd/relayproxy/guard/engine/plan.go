@@ -129,9 +129,21 @@ func (p Plan) Validate() error {
 		return errors.New("falseRollback must be a probability below 0.5")
 	case p.Holdback < 0 || p.Holdback >= 50:
 		return errors.New("holdback must be between 0 and 50")
+	case p.MinSamples < 0:
+		return errors.New("minSamples must be positive")
 	case len(p.Metrics) == 0:
 		return errors.New("at least one metric is required")
 	}
+	for name, d := range map[string]time.Duration{"baseline": p.Baseline, "settle": p.Settle, "warmUp": p.WarmUp,
+		"blindAfter": p.BlindAfter, "rollbackWhenBlind": p.RollbackWhenBlind, "probe": p.Probe} {
+		if d < 0 {
+			return fmt.Errorf("%s must be positive", name)
+		}
+	}
+	return p.validateMetrics()
+}
+
+func (p Plan) validateMetrics() error {
 	names := map[string]bool{}
 	for _, m := range p.Metrics {
 		if m.Name == "" || names[m.Name] {
@@ -141,8 +153,8 @@ func (p Plan) Validate() error {
 		if m.Kind != KindErrors && m.Kind != KindLatency && m.Kind != KindConversion {
 			return fmt.Errorf("metric %s: unknown type %q, use errors, latency or conversion", m.Name, m.Kind)
 		}
-		if m.Tolerance < 0 || m.MinChange < 0 {
-			return fmt.Errorf("metric %s: tolerance and minChange must be positive", m.Name)
+		if m.Tolerance < 0 || m.MinChange < 0 || m.Delay < 0 {
+			return fmt.Errorf("metric %s: tolerance, minChange and delay must be positive", m.Name)
 		}
 	}
 	return nil
@@ -164,8 +176,12 @@ func (p Plan) Percentage(step int) float64 {
 	return max(100-p.Holdback, floor)
 }
 
-// clusterTemper discounts the evidence when several outcomes can come from the same user.
-const clusterTemper = 3
+const (
+	// clusterTemper discounts the evidence when several outcomes can come from the same user.
+	clusterTemper = 1.5
+	// healthTemper does the same when a service is compared with its past.
+	healthTemper = 3
+)
 
 func (p Plan) temper() float64 {
 	if p.PerUser {

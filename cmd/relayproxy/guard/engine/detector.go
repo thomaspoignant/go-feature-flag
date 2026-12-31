@@ -25,6 +25,11 @@ func (c Counts) add(o Counts) Counts {
 	}
 }
 
+func (c Counts) scale(f float64) Counts {
+	return Counts{ControlTotal: c.ControlTotal * f, ControlBad: c.ControlBad * f,
+		TreatmentTotal: c.TreatmentTotal * f, TreatmentBad: c.TreatmentBad * f}
+}
+
 // ControlRate is the share of bad outcomes in the control variation.
 func (c Counts) ControlRate() float64 { return rate(c.ControlBad, c.ControlTotal) }
 
@@ -45,11 +50,16 @@ func rate(x, n float64) float64 {
 // hypothesis each likelihood ratio has an expectation of at most 1. The change can start at any tick, so
 // every tick opens a new test with a share of a budget that sums to 1. The sum is an e-process: whatever the
 // duration of the release and however often we look, it exceeds 1/alpha with a probability of at most alpha.
+//
+// Half of the budget is for the first tick after each step, because it is when most of the bad releases break.
 type detector struct {
 	alternatives []float64 // logarithms of the harmful odds ratios we look for
 	horizon      float64
 	temper       float64
 	ticks        float64
+	steps        float64
+	stepped      bool   // the next informative tick is the first one of a step
+	carry        Counts // what the rounding left out: some sources interpolate their counters
 
 	logE  []float64 // per alternative, log of the budgeted sum over all the possible starts
 	cusum []run     // per alternative, the most likely start of the harm
@@ -82,23 +92,45 @@ func newDetector(alternatives []float64, horizon, temper float64) *detector {
 // tolerated is the odds ratio below which the release is considered harmless, it is at least 1.
 func (d *detector) observe(at time.Time, c Counts, tolerated float64) {
 	tolerated = math.Log(tolerated)
-	n0, x0 := math.Round(c.ControlTotal), math.Round(c.ControlBad)
-	n1, x1 := math.Round(c.TreatmentTotal), math.Round(c.TreatmentBad)
-	x0, x1 = math.Min(x0, n0), math.Min(x1, n1)
+	whole := d.whole(c)
+	n0, x0 := whole.ControlTotal, math.Min(whole.ControlBad, whole.ControlTotal)
+	n1, x1 := whole.TreatmentTotal, math.Min(whole.TreatmentBad, whole.TreatmentTotal)
 	bad := x0 + x1
 	if n0 <= 0 || n1 <= 0 || bad == 0 || bad == n0+n1 {
 		d.cusumOnly(c)
 		return // the tick cannot tell the variations apart
 	}
 	h := newHypergeometric(n0, n1, bad)
-	base := x1*tolerated - h.logMoment(tolerated)
-	d.update(at, c, func(alt float64) float64 { return x1*alt - h.logMoment(alt) - base })
+	base := x1*tolerated - h.logSum(tolerated)
+	d.update(at, c, d.temper, func(alt float64) float64 { return x1*alt - h.logSum(alt) - base })
+}
+
+// whole rounds the counts and keeps the rest for the next tick.
+func (d *detector) whole(c Counts) Counts {
+	d.carry = d.carry.add(c)
+	out := Counts{ControlTotal: nearest(d.carry.ControlTotal), ControlBad: nearest(d.carry.ControlBad),
+		TreatmentTotal: nearest(d.carry.TreatmentTotal), TreatmentBad: nearest(d.carry.TreatmentBad)}
+	d.carry = d.carry.add(Counts{ControlTotal: -out.ControlTotal, ControlBad: -out.ControlBad,
+		TreatmentTotal: -out.TreatmentTotal, TreatmentBad: -out.TreatmentBad})
+	return out
+}
+
+func nearest(x float64) float64 { return math.Floor(x + 0.5) }
+
+// step announces that the percentage changed.
+func (d *detector) step() { d.stepped = true }
+
+// forget drops the evidence. It can only make the test more careful.
+func (d *detector) forget() {
+	for i := range d.logE {
+		d.logE[i], d.cusum[i] = math.Inf(-1), run{}
+	}
 }
 
 // observeShare adds a tick where events are split between the variations: each belongs to the treatment with
 // probability share when there is no harm. An odds ratio multiplies the odds of the harmful side.
 func (d *detector) observeShare(at time.Time, c Counts, s share, tolerated float64) {
-	harmful, harmless := math.Round(s.harmful), math.Round(s.harmless)
+	harmful, harmless := s.harmful, s.harmless
 	if harmful+harmless == 0 || s.expected <= 0 || s.expected >= 1 {
 		d.cusumOnly(c)
 		return
@@ -109,11 +141,14 @@ func (d *detector) observeShare(at time.Time, c Counts, s share, tolerated float
 		return -harmful*math.Log1p(math.Exp(-o)) - harmless*math.Log1p(math.Exp(o))
 	}
 	base := ll(logOdds + math.Log(tolerated))
-	d.update(at, c, func(alt float64) float64 { return ll(logOdds+alt) - base })
+	d.update(at, c, math.Max(s.temper, d.temper), func(alt float64) float64 { return ll(logOdds+alt) - base })
 }
 
 // share is how events were split between a harmful and a harmless side, and the share expected on the harmful one.
-type share struct{ harmful, harmless, expected float64 }
+type share struct {
+	harmful, harmless, expected float64
+	temper                      float64 // when it has to be higher than the one of the detector
+}
 
 // cusumOnly keeps the counts of the running evidence complete when a tick is not informative.
 func (d *detector) cusumOnly(c Counts) {
@@ -124,12 +159,18 @@ func (d *detector) cusumOnly(c Counts) {
 	}
 }
 
-func (d *detector) update(at time.Time, c Counts, logRatio func(alternative float64) float64) {
+func (d *detector) update(at time.Time, c Counts, temper float64, logRatio func(alternative float64) float64) {
 	// the shares of the budget telescope to 1: h/((s+h)(s+h+1)) for s = 0, 1, 2...
-	budget := math.Log(d.horizon) - math.Log(d.ticks+d.horizon) - math.Log(d.ticks+d.horizon+1)
+	budget := d.horizon / (d.ticks + d.horizon) / (d.ticks + d.horizon + 1) / 2
 	d.ticks++
+	if d.stepped {
+		d.steps++
+		d.stepped = false
+		budget += 1 / (d.steps * (d.steps + 1)) / 2
+	}
+	budget = math.Log(budget)
 	for i, alt := range d.alternatives {
-		l := logRatio(alt) / d.temper
+		l := logRatio(alt) / temper
 		d.logE[i] = logAdd(d.logE[i], budget) + l
 		r := &d.cusum[i]
 		if r.log <= 0 {
@@ -173,54 +214,62 @@ func logAdd(a, b float64) float64 {
 	return a + math.Log1p(math.Exp(b-a))
 }
 
-// hypergeometric is the distribution of the number of bad outcomes in the treatment, given their total number.
-type hypergeometric struct {
-	low     float64
-	logProb []float64
-
-	// for the ticks with thousands of bad outcomes, a normal with the same mean and variance
-	normal               bool
-	mean, variance, high float64
-}
-
-const maxTerms = 4096
+// hypergeometric is the distribution of the number x of bad outcomes in the treatment, given their total number. With
+// an odds ratio exp(t), the weight of x is C(n1,x) C(n0,bad-x) exp(t*x).
+type hypergeometric struct{ n0, n1, bad, low, high float64 }
 
 func newHypergeometric(n0, n1, bad float64) hypergeometric {
-	low, high := math.Max(0, bad-n0), math.Min(bad, n1)
-	if high-low >= maxTerms {
-		n := n0 + n1
-		mean := bad * n1 / n
-		return hypergeometric{normal: true, mean: mean, variance: mean * (n0 / n) * (n - bad) / (n - 1), high: high}
-	}
-	h := hypergeometric{low: low, logProb: make([]float64, int(high-low)+1)}
-	l, sum := 0.0, math.Inf(-1)
-	for i := range h.logProb {
-		j := low + float64(i)
-		h.logProb[i] = l
-		sum = logAdd(sum, l)
-		l += math.Log((n1-j)*(bad-j)) - math.Log((j+1)*(n0-bad+j+1))
-	}
-	for i := range h.logProb {
-		h.logProb[i] -= sum
-	}
-	return h
+	return hypergeometric{n0: n0, n1: n1, bad: bad, low: math.Max(0, bad-n0), high: math.Min(bad, n1)}
 }
 
-// logMoment is log E[exp(t*X)].
-func (h hypergeometric) logMoment(t float64) float64 {
-	if t == 0 {
-		return 0
+const (
+	// negligible is the share of the largest weight under which the others are ignored.
+	negligible = 1e-12
+	// largeVariance is when the weights are summed as a normal density instead of one by one.
+	largeVariance = 1e4
+)
+
+// logSum is the logarithm of the sum of the weights. It walks from the largest one in both directions.
+func (h hypergeometric) logSum(t float64) float64 {
+	odds := math.Exp(t)
+	mode := h.mode(odds)
+	peak := logChoose(h.n1, mode) + logChoose(h.n0, h.bad-mode) + t*mode
+	if v := h.variance(mode); v > largeVariance {
+		return peak + math.Log(2*math.Pi*v)/2
 	}
-	if h.normal {
-		return math.Min(h.mean*t+h.variance*t*t/2, h.high*t)
+	sum := 1.0
+	for w, x := 1.0, mode; x < h.high && w > negligible; x++ {
+		w *= odds * (h.n1 - x) * (h.bad - x) / ((x + 1) * (h.n0 - h.bad + x + 1))
+		sum += w
 	}
-	peak := math.Inf(-1)
-	for i, l := range h.logProb {
-		peak = math.Max(peak, l+t*(h.low+float64(i)))
-	}
-	sum := 0.0
-	for i, l := range h.logProb {
-		sum += math.Exp(l + t*(h.low+float64(i)) - peak)
+	for w, x := 1.0, mode; x > h.low && w > negligible; x-- {
+		w *= x * (h.n0 - h.bad + x) / (odds * (h.n1 - x + 1) * (h.bad - x + 1))
+		sum += w
 	}
 	return peak + math.Log(sum)
+}
+
+// mode is where the weights of x-1 and x are the same: odds*(n1-x+1)*(bad-x+1) = x*(n0-bad+x).
+func (h hypergeometric) mode(odds float64) float64 {
+	a := odds - 1
+	b := odds*(h.n1+h.bad+2) + h.n0 - h.bad
+	c := odds * (h.n1 + 1) * (h.bad + 1)
+	// this form of the root of the quadratic stays finite when odds is 1
+	x := 2 * c / (b + math.Sqrt(math.Max(b*b-4*a*c, 0)))
+	return math.Min(math.Max(math.Floor(x), h.low), h.high)
+}
+
+// variance around the mode, from the curvature of the logarithm of the weights.
+func (h hypergeometric) variance(x float64) float64 {
+	return 1 / (1/(x+1) + 1/(h.n1-x+1) + 1/(h.bad-x+1) + 1/(h.n0-h.bad+x+1))
+}
+
+func logChoose(n, k float64) float64 {
+	if k <= 0 || k >= n {
+		return 0
+	}
+	a, _ := math.Lgamma(n + 1)
+	b, _ := math.Lgamma(k + 1)
+	c, _ := math.Lgamma(n - k + 1)
+	return a - b - c
 }

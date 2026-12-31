@@ -8,6 +8,13 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
 )
 
+// The metrics of the simulated service.
+const (
+	metricErrors     = "errors"
+	metricLatency    = "latency"
+	metricConversion = "conversion"
+)
+
 // Service is the application the release is made on.
 type Service struct {
 	RPS         float64 `json:"rps"`         // average requests per second
@@ -19,6 +26,12 @@ type Service struct {
 	LatencyMS   float64 `json:"latencyMs"`   // median duration
 	Spread      float64 `json:"spread"`      // sigma of the log-normal duration
 	Conversion  float64 `json:"conversion"`  // share of the requests that convert
+	// Buyers is the sigma of the log-normal propensity of the users to convert, 0 is uniform.
+	Buyers float64 `json:"buyers,omitempty"`
+	// UserSpeed is the sigma of the log-normal speed of the devices of the users. Default: 0.2
+	UserSpeed float64 `json:"userSpeed,omitempty"`
+	// ConversionDelay is the average time between a request and its conversion.
+	ConversionDelay Duration `json:"conversionDelay,omitempty"`
 }
 
 // Effect is something that happens during the release.
@@ -30,7 +43,8 @@ type Effect struct {
 	Ramp Duration `json:"ramp"`
 	// Both hits the two variations (an incident that the release does not cause).
 	Both bool `json:"both"`
-	// FromLoad only triggers once this percentage of the audience has the new variation. If Shared, both variations suffer.
+	// FromLoad only triggers once this percentage of the audience has the new variation. If Shared, both variations
+	// suffer.
 	FromLoad float64 `json:"fromLoad"`
 	Shared   bool    `json:"shared"`
 	// Share of the users that are affected, 0 is everybody.
@@ -40,7 +54,9 @@ type Effect struct {
 	Slower     float64 `json:"slower"`     // multiplies the duration, 0 does nothing
 	Conversion float64 `json:"conversion"` // relative drop, 1 loses all of them
 	Silent     float64 `json:"silent"`     // probability that a request never reports
-	Traffic    float64 `json:"traffic"`    // multiplies the traffic (only with Both), 0 does nothing
+	// Fallback is the probability that the flag cannot be evaluated: the old variation is served and nothing is counted.
+	Fallback float64 `json:"fallback,omitempty"`
+	Traffic  float64 `json:"traffic"` // multiplies the traffic (only with Both), 0 does nothing
 }
 
 // Scenario is a release and what goes wrong with it.
@@ -70,10 +86,16 @@ type Setup struct {
 	// Tick is the time between two reads of the telemetry, Lag the time a request needs to be readable.
 	Tick time.Duration `json:"tick"`
 	Lag  time.Duration `json:"lag"`
+	// Scrape is the time between two updates of the telemetry, like the scrapes of Prometheus. Default: each tick.
+	Scrape time.Duration `json:"scrape"`
 	// Propagation is the time between a decision and the last evaluation of the previous percentage.
 	Propagation time.Duration `json:"propagation"`
 	// PerUser is true when the telemetry comes from traces that carry the user, false for plain counters.
 	PerUser bool `json:"perUser"`
+	// Relays is how many controllers run the release and share the flag file. Default: 1
+	Relays int `json:"relays"`
+	// Restart is when the first controller loses its memory, counted from the first probe. 0 never does.
+	Restart time.Duration `json:"restart"`
 	// FalseRollback is passed to the plan.
 	FalseRollback float64 `json:"falseRollback"`
 }
@@ -103,9 +125,9 @@ func (s Setup) Plan() engine.Plan {
 	return engine.Plan{
 		Steps: s.Steps, StepDuration: s.StepDuration, FalseRollback: s.FalseRollback, PerUser: s.PerUser,
 		Metrics: []engine.MetricPlan{
-			{Name: "errors", Kind: engine.KindErrors},
-			{Name: "latency", Kind: engine.KindLatency},
-			{Name: "conversion", Kind: engine.KindConversion},
+			{Name: metricErrors, Kind: engine.KindErrors},
+			{Name: metricLatency, Kind: engine.KindLatency},
+			{Name: metricConversion, Kind: engine.KindConversion},
 		},
 	}.WithDefaults()
 }

@@ -3,6 +3,7 @@ package sim
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
@@ -17,8 +18,15 @@ type user struct {
 	broken bool
 	picked float64 // position for the effects that hit a share of the users
 	speed  float64
+	buyer  float64 // multiplies the probability to convert, 1 on average
 
 	failedUntil, timedUntil time.Duration
+}
+
+// conversion happens some time after the request, in the variation that the user saw.
+type conversion struct {
+	at      time.Duration
+	treated bool
 }
 
 // World is the simulated service.
@@ -28,6 +36,8 @@ type World struct {
 	users    []user
 	cum      []float64
 	fresh    int
+	speeds   float64
+	later    []conversion
 	now      time.Duration
 	// PerUser counts a failing user once, see Setup.
 	PerUser bool
@@ -36,6 +46,10 @@ type World struct {
 // NewWorld draws the users of the service.
 func NewWorld(s Scenario, seed uint64) *World {
 	w := &World{scenario: s, rng: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))} //nolint:gosec // a simulation
+	w.speeds = s.Service.UserSpeed
+	if w.speeds == 0 {
+		w.speeds = 0.2
+	}
 	w.users = make([]user, max(s.Service.Users, 1))
 	for i := range w.users {
 		w.users[i] = w.newUser()
@@ -48,7 +62,8 @@ func (w *World) newUser() user {
 	s := w.scenario.Service
 	return user{
 		bucket: w.rng.Float64() * 100, picked: w.rng.Float64(), broken: w.rng.Float64() < s.BrokenUsers,
-		rate: math.Exp(w.rng.NormFloat64() * s.HeavyTail), speed: math.Exp(w.rng.NormFloat64() * 0.2),
+		rate: math.Exp(w.rng.NormFloat64() * s.HeavyTail), speed: math.Exp(w.rng.NormFloat64() * w.speeds),
+		buyer: math.Exp(w.rng.NormFloat64()*s.Buyers - s.Buyers*s.Buyers/2),
 	}
 }
 
@@ -106,96 +121,170 @@ type Tick struct {
 	Active bool `json:"active"`
 }
 
+// add merges the telemetry of two ticks.
+func (t Tick) add(o Tick) Tick {
+	out := Tick{Harmed: t.Harmed + o.Harmed, Control: t.Control + o.Control, Treatment: t.Treatment + o.Treatment,
+		Active: t.Active || o.Active, Samples: map[string]engine.Sample{}}
+	for name, s := range o.Samples {
+		before := t.Samples[name]
+		s.Control, s.Treatment = addArms(before.Control, s.Control), addArms(before.Treatment, s.Treatment)
+		out.Samples[name] = s
+	}
+	return out
+}
+
+func addArms(a, b engine.Arm) engine.Arm {
+	out := engine.Arm{Total: a.Total + b.Total, Bad: a.Bad + b.Bad, Buckets: slices.Clone(b.Buckets)}
+	for i, v := range a.Buckets {
+		out.Buckets[i] += v
+	}
+	return out
+}
+
 // Step runs the service for dt. since is the time since the first exposed user, negative before.
 func (w *World) Step(since time.Duration, dt time.Duration, percentage float64) Tick {
-	sc, sv := w.scenario, w.scenario.Service
-	traffic := sv.RPS * dt.Seconds()
+	traffic, active := w.conditions(since, dt, percentage)
+	w.churn(dt)
+	w.now += dt
+	arm := func() engine.Arm { return engine.Arm{Buckets: make([]float64, len(Bounds))} }
+	t := telemetry{latency: engine.Sample{Bounds: Bounds, Control: arm(), Treatment: arm()}}
+	out := Tick{}
+	for range poisson(w.rng, max(traffic, 0)) {
+		u := w.pick()
+		r := w.request(u, active, percentage)
+		if r.harmed {
+			out.Harmed++
+			out.Active = true
+		}
+		switch {
+		case r.fallback > 0 && w.rng.Float64() < r.fallback:
+			r.treated = false
+		case r.treated:
+			out.Treatment++
+		default:
+			out.Control++
+		}
+		if r.silent > 0 && w.rng.Float64() < r.silent {
+			continue
+		}
+		w.report(u, r, &t)
+	}
+	w.convert(&t.conversion)
+	out.Samples = map[string]engine.Sample{
+		metricErrors: t.errors, metricLatency: t.latency, metricConversion: t.conversion}
+	return out
+}
+
+// activeEffect is an effect that happens now, with a strength from 0 to 1.
+type activeEffect struct {
+	Effect
+	strength float64
+}
+
+// conditions returns the average number of requests, and what happens to them.
+func (w *World) conditions(since, dt time.Duration, percentage float64) (traffic float64, active []activeEffect) {
+	sc := w.scenario
+	traffic = sc.Service.RPS * dt.Seconds()
 	if sc.Swing > 0 && sc.SwingPeriod > 0 {
 		traffic *= 1 + sc.Swing*math.Sin(2*math.Pi*since.Seconds()/time.Duration(sc.SwingPeriod).Seconds())
 	}
-	active := make([]Effect, 0, len(sc.Effects))
-	strength := make([]float64, 0, len(sc.Effects))
 	for _, e := range sc.Effects {
-		f := e.strength(since, percentage)
+		f := e.strengthAt(since, percentage)
 		if f <= 0 {
 			continue
 		}
 		if e.Both && e.Traffic > 0 {
 			traffic *= 1 + (e.Traffic-1)*f
 		}
-		active, strength = append(active, e), append(strength, f)
+		active = append(active, activeEffect{e, f})
 	}
-	w.churn(dt)
-	w.now += dt
-	errs := engine.Sample{}
-	lat := engine.Sample{Bounds: Bounds, Control: engine.Arm{Buckets: make([]float64, len(Bounds))},
-		Treatment: engine.Arm{Buckets: make([]float64, len(Bounds))}}
-	conv := engine.Sample{}
-	out := Tick{}
-	for range poisson(w.rng, max(traffic, 0)) {
-		u := w.pick()
-		treated := u.bucket < percentage
-		if treated {
-			out.Treatment++
-		} else {
-			out.Control++
-		}
-		pErr, slower, pConv, silent := sv.ErrorRate, u.speed, sv.Conversion, 0.0
-		if u.broken {
-			pErr = math.Min(1, pErr*100)
-		}
-		harmed := false
-		for i, e := range active {
-			if !(treated || e.Both || e.Shared) || (e.Share > 0 && u.picked >= e.Share) {
-				continue
-			}
-			f := strength[i]
-			pErr += (1 - pErr) * e.Errors * f
-			if e.Slower > 0 {
-				slower *= 1 + (e.Slower-1)*f
-			}
-			pConv *= 1 - e.Conversion*f
-			silent = math.Max(silent, e.Silent*f)
-			harmed = harmed || (!e.Both && sc.Harmful)
-		}
-		if harmed {
-			out.Harmed++
-			out.Active = true
-		}
-		if silent > 0 && w.rng.Float64() < silent {
-			continue
-		}
-		e, l, c := &errs.Control, &lat.Control, &conv.Control
-		if treated {
-			e, l, c = &errs.Treatment, &lat.Treatment, &conv.Treatment
-		}
-		c.Total++
-		failed := w.rng.Float64() < pErr
-		if !failed && w.rng.Float64() < pConv {
-			c.Bad++
-		}
-		if !w.PerUser || w.now >= u.failedUntil {
-			e.Total++
-			if failed {
-				e.Bad++
-				u.failedUntil = w.now + failureMemory
-			}
-		}
-		if w.PerUser && w.now < u.timedUntil {
-			continue
-		}
-		u.timedUntil = w.now + timingInterval
-		l.Total++
-		d := sv.LatencyMS / 1000 * slower * math.Exp(w.rng.NormFloat64()*sv.Spread)
-		for i := len(Bounds) - 1; i >= 0 && d <= Bounds[i]; i-- {
-			l.Buckets[i]++
-		}
-	}
-	out.Samples = map[string]engine.Sample{"errors": errs, "latency": lat, "conversion": conv}
-	return out
+	return traffic, active
 }
 
-func (e Effect) strength(since time.Duration, percentage float64) float64 {
+// request holds the probabilities of what a request can become.
+type request struct {
+	treated, harmed                   bool
+	fails, converts, silent, fallback float64
+	slower                            float64
+}
+
+func (w *World) request(u *user, active []activeEffect, percentage float64) request {
+	sv := w.scenario.Service
+	r := request{treated: u.bucket < percentage, fails: sv.ErrorRate, slower: u.speed,
+		converts: math.Min(1, sv.Conversion*u.buyer)}
+	if u.broken {
+		r.fails = math.Min(1, r.fails*100)
+	}
+	for _, e := range active {
+		touched := r.treated || e.Both || e.Shared
+		if !touched || (e.Share > 0 && u.picked >= e.Share) {
+			continue
+		}
+		r.fails += (1 - r.fails) * e.Errors * e.strength
+		if e.Slower > 0 {
+			r.slower *= 1 + (e.Slower-1)*e.strength
+		}
+		r.converts *= 1 - e.Conversion*e.strength
+		r.silent = math.Max(r.silent, e.Silent*e.strength)
+		r.fallback = math.Max(r.fallback, e.Fallback*e.strength)
+		r.harmed = r.harmed || (!e.Both && w.scenario.Harmful)
+	}
+	return r
+}
+
+type telemetry struct{ errors, latency, conversion engine.Sample }
+
+// report draws the outcome of a request and counts it.
+func (w *World) report(u *user, r request, t *telemetry) {
+	sv := w.scenario.Service
+	e, l, c := &t.errors.Control, &t.latency.Control, &t.conversion.Control
+	if r.treated {
+		e, l, c = &t.errors.Treatment, &t.latency.Treatment, &t.conversion.Treatment
+	}
+	c.Total++
+	failed := w.rng.Float64() < r.fails
+	if !failed && w.rng.Float64() < r.converts {
+		if sv.ConversionDelay == 0 {
+			c.Bad++
+		} else {
+			delay := time.Duration(w.rng.ExpFloat64() * float64(sv.ConversionDelay))
+			w.later = append(w.later, conversion{w.now + delay, r.treated})
+		}
+	}
+	if !w.PerUser || w.now >= u.failedUntil {
+		e.Total++
+		if failed {
+			e.Bad++
+			u.failedUntil = w.now + failureMemory
+		}
+	}
+	if w.PerUser && w.now < u.timedUntil {
+		return
+	}
+	u.timedUntil = w.now + timingInterval
+	l.Total++
+	d := sv.LatencyMS / 1000 * r.slower * math.Exp(w.rng.NormFloat64()*sv.Spread)
+	for i := len(Bounds) - 1; i >= 0 && d <= Bounds[i]; i-- {
+		l.Buckets[i]++
+	}
+}
+
+// convert counts the conversions of the earlier requests.
+func (w *World) convert(s *engine.Sample) {
+	w.later = slices.DeleteFunc(w.later, func(c conversion) bool {
+		if c.at > w.now {
+			return false
+		}
+		if c.treated {
+			s.Treatment.Bad++
+		} else {
+			s.Control.Bad++
+		}
+		return true
+	})
+}
+
+func (e Effect) strengthAt(since time.Duration, percentage float64) float64 {
 	at := time.Duration(e.At)
 	if since < at || (e.Duration > 0 && since >= at+time.Duration(e.Duration)) {
 		return 0

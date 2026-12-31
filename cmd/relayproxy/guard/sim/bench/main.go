@@ -28,40 +28,22 @@ func main() {
 	policy := flag.String("policy", "guard", "guard, clock or pager")
 	step := flag.Duration("step", 2*time.Minute, "duration of a step")
 	perUser := flag.Bool("traces", false, "telemetry from traces that carry the user, instead of counters")
+	harsh := flag.Bool("harsh", false, "draw the harsher catalogue")
+	relays := flag.Int("relays", 1, "number of controllers that run the release")
+	restart := flag.Duration("restart", 0, "restart a controller that long after the first probe")
+	scrape := flag.Duration("scrape", 0, "time between two scrapes of the telemetry, 0 reads it each second")
 	verbose := flag.Bool("v", false, "print the releases that went wrong")
 	scenarios := flag.String("scenarios", "", "JSON array of scenarios to run instead of the generated ones")
 	out := flag.String("out", "", "write the results as JSON")
 	flag.Parse()
 
-	setup := sim.Setup{StepDuration: *step, PerUser: *perUser}.WithDefaults()
+	setup := sim.Setup{StepDuration: *step, PerUser: *perUser, Scrape: *scrape,
+		Relays: *relays, Restart: *restart}.WithDefaults()
 	var jobs []job
 	if *scenarios != "" {
-		raw, err := os.ReadFile(*scenarios)
-		if err != nil {
-			panic(err)
-		}
-		var all []sim.Scenario
-		if err := json.Unmarshal(raw, &all); err != nil {
-			panic(err)
-		}
-		for i, s := range all {
-			group := "healthy"
-			if s.Harmful {
-				group = s.Name
-			}
-			jobs = append(jobs, job{s, *seed + uint64(i), group})
-		}
+		jobs = readJobs(*scenarios, *seed)
 	} else {
-		for i := range *healthy {
-			s := *seed<<32 + uint64(i)
-			jobs = append(jobs, job{sim.Healthy(rand.New(rand.NewPCG(s, 1))), s, "healthy"})
-		}
-		for f, family := range sim.Faults {
-			for i := range *faulty {
-				s := *seed<<32 + uint64(f+1)<<24 + uint64(i)
-				jobs = append(jobs, job{sim.Faulty(rand.New(rand.NewPCG(s, 2)), family), s, family})
-			}
-		}
+		jobs = drawJobs(*harsh, *healthy, *faulty, *seed)
 	}
 	results := make([]sim.Result, len(jobs))
 	var wg sync.WaitGroup
@@ -69,17 +51,7 @@ func main() {
 	for range runtime.NumCPU() {
 		wg.Go(func() {
 			for i := range next {
-				var p sim.Policy
-				limit := 60 * time.Minute
-				switch *policy {
-				case "clock":
-					p = &sim.Clock{Setup: setup}
-				case "pager":
-					p = sim.NewPager(setup)
-				default:
-					p = sim.NewGuarded(setup)
-				}
-				results[i] = sim.Run(jobs[i].scenario, setup, p, jobs[i].seed, limit, nil)
+				results[i] = sim.Run(jobs[i].scenario, setup, newPolicy(*policy, setup), jobs[i].seed, time.Hour, nil)
 			}
 		})
 	}
@@ -97,6 +69,61 @@ func main() {
 	}
 }
 
+func newPolicy(name string, setup sim.Setup) sim.Policy {
+	switch {
+	case name == "clock":
+		return &sim.Clock{Setup: setup}
+	case name == "pager":
+		return sim.NewPager(setup)
+	case setup.Relays > 1 || setup.Restart > 0:
+		return sim.NewRelays(setup)
+	default:
+		return sim.NewGuarded(setup)
+	}
+}
+
+func readJobs(file string, seed uint64) []job {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		panic(err)
+	}
+	var all []sim.Scenario
+	if err := json.Unmarshal(raw, &all); err != nil {
+		panic(err)
+	}
+	jobs := make([]job, 0, len(all))
+	for i, s := range all {
+		group := "healthy"
+		if s.Harmful {
+			group = s.Name
+		}
+		jobs = append(jobs, job{s, seed + uint64(i), group})
+	}
+	return jobs
+}
+
+func drawJobs(harsh bool, healthy, faulty int, seed uint64) []job {
+	healthyOf, faultyOf, faults := sim.Healthy, sim.Faulty, sim.Faults
+	if harsh {
+		healthyOf, faultyOf, faults = sim.HarshHealthy, sim.HarshFaulty, sim.HarshFaults
+	}
+	draw := func(s, stream uint64) *rand.Rand {
+		return rand.New(rand.NewPCG(s, stream)) //nolint:gosec // a simulation that can be repeated
+	}
+	jobs := make([]job, 0, healthy+faulty*len(faults))
+	for i := range healthy {
+		s := seed<<32 + uint64(i)
+		jobs = append(jobs, job{healthyOf(draw(s, 1)), s, "healthy"})
+	}
+	for f, family := range faults {
+		for i := range faulty {
+			s := seed<<32 + uint64(f+1)<<24 + uint64(i)
+			jobs = append(jobs, job{faultyOf(draw(s, 2), family), s, family})
+		}
+	}
+	return jobs
+}
+
 func report(jobs []job, results []sim.Result, verbose bool) {
 	var groups []string
 	by := map[string][]int{}
@@ -106,9 +133,10 @@ func report(jobs []job, results []sim.Result, verbose bool) {
 		}
 		by[j.group] = append(by[j.group], i)
 	}
-	fmt.Printf("%-12s %6s %8s %7s %7s %8s %7s %7s %7s %9s\n", "group", "runs", "undone", "done", "stuck", "probed", "p50 s", "p90 s", "max s", "exposed%")
+	fmt.Printf("%-14s %6s %8s %7s %7s %8s %7s %7s %7s %9s %8s %7s\n", "group", "runs", "undone", "done", "stuck",
+		"probed", "p50 s", "p90 s", "max s", "exposed%", "harmed", "length")
 	for _, g := range groups {
-		var secs, exposed []float64
+		var secs, exposed, harmed, length []float64
 		back, done, stuck, probed, n := 0, 0, 0, 0, 0
 		for _, i := range by[g] {
 			r := results[i]
@@ -116,6 +144,7 @@ func report(jobs []job, results []sim.Result, verbose bool) {
 				continue
 			}
 			n++
+			length = append(length, r.Length.Minutes())
 			if r.Probes > 0 {
 				probed++
 			}
@@ -123,6 +152,7 @@ func report(jobs []job, results []sim.Result, verbose bool) {
 			case r.RolledBack:
 				back++
 				secs, exposed = append(secs, r.Seconds), append(exposed, r.Exposed)
+				harmed = append(harmed, r.Harmed)
 			case r.Completed:
 				done++
 			default:
@@ -133,8 +163,9 @@ func report(jobs []job, results []sim.Result, verbose bool) {
 				fmt.Printf("  seed=%d %+v\n    %s\n", jobs[i].seed, r, s)
 			}
 		}
-		fmt.Printf("%-12s %6d %8d %7d %7d %8d %7.0f %7.0f %7.0f %9.1f\n", g, n, back, done, stuck, probed,
-			quantile(secs, 0.5), quantile(secs, 0.9), quantile(secs, 1), quantile(exposed, 0.5))
+		fmt.Printf("%-14s %6d %8d %7d %7d %8d %7.0f %7.0f %7.0f %9.1f %8.0f %7.1f\n", g, n, back, done, stuck, probed,
+			quantile(secs, 0.5), quantile(secs, 0.9), quantile(secs, 1), quantile(exposed, 0.5), quantile(harmed, 0.5),
+			quantile(length, 0.5))
 	}
 }
 

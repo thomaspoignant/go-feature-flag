@@ -3,94 +3,189 @@ package engine
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
-// healthWindow is what "now" means when a service is compared with its own past.
-const healthWindow = 10 * time.Second
+const (
+	// healthWindow is what "now" means when a service is compared with its own past.
+	healthWindow = 10 * time.Second
+	healthMemory = 5 * time.Minute
+	// healthEvidence is the log-likelihood ratio needed to say that the service degraded.
+	healthEvidence = 9
+	// An incident is over when less than curedShare of it remains, and when luck does not explain it: curedEvidence
+	// is a log-likelihood ratio.
+	curedShare    = 0.25
+	curedEvidence = 4
+	// healthMinPast and healthMinNow are how many outcomes are needed to know the past and the present.
+	healthMinPast = 200
+	healthMinNow  = 10
+	// slowShare is the share of slow requests that the health watches in the latency.
+	slowShare = 0.1
+)
+
+// moment is a sample of both variations together, in the control fields.
+type moment struct {
+	at     time.Time
+	counts Counts
+}
 
 // health compares the outcomes of both variations together with their recent past. Unlike the detectors it can be
 // fooled by any incident, so it never undoes a release by itself: it starts a probe.
 type health struct {
-	window     []Counts // Total and Bad of both variations in the control fields
-	next       int
-	past       Counts
-	decay      float64
-	sickTicks  int
-	adaptAfter int
+	kind      Kind
+	temper    float64
+	minChange float64
+
+	window    []moment // the last seconds, the oldest first
+	past      Counts
+	pastAt    time.Time
+	sickSince time.Time
+
+	// What is slow is decided once, or the past and the present would not measure the same thing.
+	bounds  []float64
+	learned []float64
+	slow    int
 }
 
-const (
-	healthMemory   = 5 * time.Minute
-	healthEvidence = 9
-)
-
-func newHealth(tick time.Duration) *health {
-	size := max(1, int(healthWindow/tick))
-	return &health{window: make([]Counts, size), decay: math.Exp(-float64(tick) / float64(healthMemory)),
-		adaptAfter: int(healthMemory / tick)}
+func newHealth(p Plan, m MetricPlan) *health {
+	h := &health{kind: m.Kind, temper: healthTemper, minChange: m.MinChange, slow: -1}
+	if p.PerUser {
+		h.temper = 1
+	}
+	return h
 }
 
-func (h *health) observe(m *monitor, s Sample) {
-	c := Counts{ControlTotal: s.Control.Total + s.Treatment.Total}
-	switch m.metric.Kind {
+func (h *health) observe(at time.Time, s Sample) {
+	c := Counts{ControlTotal: s.Control.Total + s.Treatment.Total, ControlBad: s.Control.Bad + s.Treatment.Bad}
+	switch h.kind {
 	case KindErrors:
-		c.ControlBad = s.Control.Bad + s.Treatment.Bad
 	case KindLatency:
-		if m.cuts == nil || m.cuts[1].control < 0 || len(s.Control.Buckets) == 0 || len(s.Treatment.Buckets) == 0 {
+		slow, ok := h.slower(s)
+		if !ok {
 			return
 		}
-		b := m.cuts[1].control
-		c.ControlBad = c.ControlTotal - s.Control.Buckets[b] - s.Treatment.Buckets[b]
+		c.ControlBad = slow
 	default:
 		return
 	}
-	leaving := h.window[h.next]
-	h.window[h.next] = c
-	h.next = (h.next + 1) % len(h.window)
-	if h.symptom(m) != "" {
-		h.sickTicks++
-		if h.sickTicks < h.adaptAfter {
-			return
-		}
-		h.past = Counts{} // it lasts for so long that it is the new normal
+	h.window = append(h.window, moment{at, c})
+	leaving := 0
+	for leaving < len(h.window)-1 && at.Sub(h.window[leaving].at) >= healthWindow {
+		leaving++
 	}
-	h.sickTicks = 0
-	h.past.ControlTotal = h.past.ControlTotal*h.decay + leaving.ControlTotal
-	h.past.ControlBad = h.past.ControlBad*h.decay + leaving.ControlBad
+	if h.symptom() == "" {
+		h.sickSince = time.Time{}
+	} else if h.sickSince.IsZero() {
+		h.sickSince = at
+	}
+	if !h.sickSince.IsZero() && at.Sub(h.sickSince) >= healthMemory {
+		h.past, h.sickSince = Counts{}, time.Time{} // it lasts for so long that it is the new normal
+	}
+	for _, m := range h.window[:leaving] {
+		if h.sickSince.IsZero() {
+			h.remember(m)
+		}
+	}
+	h.window = h.window[leaving:]
+}
+
+func (h *health) remember(m moment) {
+	decay := math.Exp(-m.at.Sub(h.pastAt).Seconds() / healthMemory.Seconds())
+	h.pastAt = m.at
+	h.past = Counts{ControlTotal: h.past.ControlTotal*decay + m.counts.ControlTotal,
+		ControlBad: h.past.ControlBad*decay + m.counts.ControlBad}
+}
+
+// slower counts the slow requests, once it knows what is slow for this service.
+func (h *health) slower(s Sample) (float64, bool) {
+	total := s.Control.Total + s.Treatment.Total
+	if total == 0 {
+		return 0, h.slow >= 0 // an empty sample may come without its bounds
+	}
+	if !slices.Equal(h.bounds, s.Bounds) {
+		h.bounds, h.learned, h.slow = slices.Clone(s.Bounds), make([]float64, len(s.Bounds)+1), -1
+		h.window, h.past, h.sickSince = nil, Counts{}, time.Time{}
+	}
+	var both []float64
+	for _, arm := range []Arm{s.Control, s.Treatment} {
+		if arm.Total == 0 {
+			continue
+		}
+		if len(arm.Buckets) != len(h.bounds) {
+			return 0, false
+		}
+		if both == nil {
+			both = make([]float64, len(h.bounds))
+		}
+		for i, b := range arm.Buckets {
+			both[i] += b
+		}
+	}
+	if h.slow < 0 {
+		for i, b := range both {
+			h.learned[i] += b
+		}
+		h.learned[len(h.bounds)] += total
+		if h.learned[len(h.bounds)] < latencyMinHistory {
+			return 0, false
+		}
+		h.slow = closestBound(h.learned, slowShare)
+		return 0, false
+	}
+	return total - both[h.slow], true
 }
 
 // excess is how much the share of bad outcomes is above the past.
-func (h *health) excess() float64 {
-	now := h.now()
-	return now.ControlRate() - (h.past.ControlBad+0.5)/(h.past.ControlTotal+1)
-}
+func (h *health) excess() float64 { return h.now().ControlRate() - h.before() }
+
+func (h *health) before() float64 { return (h.past.ControlBad + 0.5) / (h.past.ControlTotal + 1) }
 
 func (h *health) now() Counts {
 	now := Counts{}
-	for _, c := range h.window {
-		now = now.add(c)
+	for _, m := range h.window {
+		now = now.add(m.counts)
 	}
 	return now
 }
 
-// symptom describes the degradation, it is empty when the service is as healthy as before.
-func (h *health) symptom(m *monitor) string {
+// cured is true when an incident, that added excess to the share of bad outcomes, is over.
+func (h *health) cured(excess float64) bool {
 	now := h.now()
-	if h.past.ControlTotal < 100 || now.ControlTotal < 10 {
+	sick := now.ControlTotal * (h.before() + excess)
+	evidence := sick - now.ControlBad
+	if now.ControlBad > 0 {
+		evidence += now.ControlBad * math.Log(now.ControlBad/sick)
+	}
+	return h.excess() < curedShare*excess && evidence >= curedEvidence*h.temper
+}
+
+// covers is true when "now" only contains what happened after a time.
+func (h *health) covers(after time.Time) bool {
+	return len(h.window) > 0 && !h.window[0].at.Before(after)
+}
+
+// measurable is false when there is too little traffic to say anything.
+func (h *health) measurable() bool {
+	return h.past.ControlTotal >= healthMinPast && h.now().ControlTotal >= healthMinNow
+}
+
+// symptom describes the degradation, it is empty when the service is as healthy as before.
+func (h *health) symptom() string {
+	if !h.measurable() {
 		return ""
 	}
-	before := (h.past.ControlBad + 0.5) / (h.past.ControlTotal + 1)
+	now, before := h.now(), h.before()
 	rate := now.ControlRate()
-	if rate < 2.5*before || rate-before < math.Max(0.03, 4*m.metric.MinChange) {
+	if rate < 2.5*before || rate-before < math.Max(0.03, 4*h.minChange) {
 		return ""
 	}
 	// log-likelihood ratio of a Poisson count: is the excess more than noise?
-	if now.ControlBad*math.Log(rate/before)-now.ControlTotal*(rate-before) < healthEvidence*m.plan.temper() {
+	if now.ControlBad*math.Log(rate/before)-now.ControlTotal*(rate-before) < healthEvidence*h.temper {
 		return ""
 	}
 	what := "failures"
-	if m.metric.Kind == KindLatency {
+	if h.kind == KindLatency {
 		what = "slow requests"
 	}
 	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*rate, what, 100*before)
