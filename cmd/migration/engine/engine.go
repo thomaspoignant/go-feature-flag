@@ -37,6 +37,8 @@ type Answer struct {
 	Error        string `json:"error,omitempty"`
 	// ErrorRule is the index of the targeting rule that failed, only with ReasonError. It is -1 for another error.
 	ErrorRule int `json:"-"`
+	// LeftOut has the rules that matched before the answer, and whose split gave nothing. -1 is the default rule.
+	LeftOut []int `json:"-"`
 	// Delegate is the answer of the flag DelegateFlag, when the rule serves the answer of another flag.
 	DelegateFlag string  `json:"delegateFlag,omitempty"`
 	Delegate     *Answer `json:"delegate,omitempty"`
@@ -390,6 +392,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 			return serveOff(f, Answer{Reason: ReasonRequirement, Rule: -1, Requirement: f.def.Requires[i].Flag})
 		}
 	}
+	var leftOut []int
 	for i := range f.rules {
 		r := &f.rules[i]
 		ok, err := r.match(e)
@@ -399,11 +402,13 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 		if !ok {
 			continue
 		}
-		a := Answer{Reason: ReasonRule, Rule: i, RuleName: r.def.Name, RuleKind: r.def.Kind}
+		a := Answer{Reason: ReasonRule, Rule: i, RuleName: r.def.Name, RuleKind: r.def.Kind, LeftOut: leftOut}
 		a, ok, err = e.serve(f, r, a)
 		if err != nil || ok {
 			return a, err
 		}
+		leftOut = append(leftOut, i)
+		a.LeftOut = leftOut
 		if r.def.OnMiss == flagfile.OnMissOff {
 			return serveOff(f, a)
 		}
@@ -411,7 +416,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 			break
 		}
 	}
-	a := Answer{Reason: ReasonDefault, Rule: -1}
+	a := Answer{Reason: ReasonDefault, Rule: -1, LeftOut: leftOut}
 	if f.defaultRule == nil {
 		return a, nil
 	}
@@ -420,6 +425,7 @@ func (e *Eval) eval(f *flag) (Answer, error) {
 	if err != nil || ok {
 		return served, err
 	}
+	a.LeftOut = append(a.LeftOut, -1)
 	return serveOff(f, a)
 }
 

@@ -138,6 +138,12 @@ func TestEvaluate(t *testing.T) {
 	assert.Equal(t, "staff", delegated.Delegate.RuleName)
 	assert.True(t, en.Evaluate("requires-ok", map[string]any{"user": "ann"}).InExperiment)
 
+	for flag, want := range map[string][]int{
+		"rules": nil, "miss-next": {0}, "miss-default": {0}, "miss-off": {0}, "default-miss": {-1},
+	} {
+		assert.Equal(t, want, en.Evaluate(flag, map[string]any{"user": "ann"}).LeftOut, flag)
+	}
+
 	strict, err := engine.New(file, dialect{exhaustive: true})
 	require.NoError(t, err)
 	assert.Equal(t, engine.ReasonError, strict.Evaluate("short-circuit", map[string]any{"user": "ann"}).Reason)

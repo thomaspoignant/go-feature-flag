@@ -52,7 +52,12 @@ What is still not reached is in the report, in three lists:
   contradict each other, an answer that a required flag never gives. There is nothing to prove, but look at these rules:
   they are often mistakes in the project;
 - users reached it, but the evaluator of the vendor cannot be compared for them: not proven;
-- no user was found: not proven. One may exist.
+- no user was found: not proven. One may exist. In a project with very long flags, the search for a reason stops at a
+  limit: the report then says for how many parts this search did not finish.
+
+`rule 2 (left out)` is one of these parts. It is for the users who match the conditions of rule 2, but are left out by its
+percentage, its coverage or its rollout, or do not have the attribute that it shares: they get the off variation, or the
+answer of a rule after it. A percentage inside the conditions of a segment is not listed, it is a condition like the others.
 
 When the last two are empty, the report says "Every rule and every outcome that a user can reach was exercised." With
 `--json`, see `unreached` for each flag; `certain` is true for the first list.
@@ -183,8 +188,11 @@ OpenFeature providers do not know these fields.
   the import prints a warning for each of them.
 - Flagsmith: its Go SDK and the Python core of its server read an identity override in another way when a segment uses
   the value of a flag. The own answers of this service are those of the Python core. `prove` compares with the Go SDK, or
-  with the Python core when `MIGRATION_FLAGSMITH_PYTHON` names an interpreter having it. Some malformed documents are
-  refused, others are accepted with a warning.
+  with the Python core when `MIGRATION_FLAGSMITH_PYTHON` names an interpreter having it. A context with `"engine": "go"`
+  next to `identifier` and `traits` gets the answers of the Go SDK from our engine. `prove` writes it in every user, also in
+  the ones of `--users`, so that both sides follow the same evaluator (it removes it for the Python core). They differ for
+  the users whose place is exactly the limit of a percentage, about 1 in 10,000 for each limit: the Go SDK even gives an
+  option of 0% to the first place. Some malformed documents are refused, others are accepted with a warning.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
 - Unleash, browsers without a proxy in front of the service: the address of a user is written `10.0.0.1`, as Edge does. An

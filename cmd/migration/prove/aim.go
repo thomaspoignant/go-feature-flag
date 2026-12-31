@@ -7,6 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
 // Mixer is implemented by the references whose users can be written in several forms, when adding the attributes of a
@@ -23,6 +26,9 @@ type aimAt struct {
 	search *searcher
 	found  []aimedUser
 	spent  int64
+	// parts is the one of run.
+	parts    func(string, map[string]any, engine.Answer, time.Time, []rolloutRule) []string
+	rollouts []rolloutRule
 }
 
 type aimedUser struct {
@@ -88,6 +94,7 @@ func (run *run) aim(took time.Duration) (stopped bool) {
 		for _, t := range tasks {
 			found = append(found, t.found...)
 			budget -= t.spent
+			run.searched += t.spent
 			t.found, t.spent = nil, 0
 		}
 		budget -= run.compareAimed(found, budget)
@@ -129,6 +136,21 @@ func (run *run) stillLeft(tasks []*aimAt) []*aimAt {
 
 // withoutImpossible leaves out the parts that certainly nobody reaches.
 func (run *run) withoutImpossible(tasks []*aimAt) []*aimAt {
+	const part = 3 // the rest is for the end, when more users are known
+	keys := make([]string, len(tasks))
+	for i, t := range tasks {
+		keys[i] = t.flag
+	}
+	order := map[string]*aimAt{}
+	for _, t := range tasks {
+		order[t.flag] = t
+	}
+	for i, key := range run.bySize(keys) {
+		run.reasons.share(reasonWork*(part-1)/part, len(keys)-i)
+		for _, p := range order[key].left {
+			run.reasons.of(key, p)
+		}
+	}
 	return keep(tasks, func(t *aimAt) []target {
 		return slices.DeleteFunc(t.left, func(p target) bool {
 			_, certain := run.reasons.of(t.flag, p)
@@ -151,6 +173,20 @@ func (run *run) notReached(flag string, list []target) []target {
 	})
 }
 
+// targets lists the parts of a flag that a user could reach.
+func (run *run) targets(key string, def *flagfile.Flag) []target {
+	out := targets(def)
+	for i := range def.Targeting {
+		if run.reasons.leavesOut(key, &def.Targeting[i]) {
+			out = append(out, target{rule: i, out: true})
+		}
+	}
+	if run.reasons.leavesOut(key, def.DefaultRule) {
+		out = append(out, target{rule: defaultRule, out: true})
+	}
+	return out
+}
+
 // tasks prepares the search of each flag that has something left.
 func (run *run) tasks() []*aimAt {
 	var out []*aimAt
@@ -159,9 +195,9 @@ func (run *run) tasks() []*aimAt {
 		if def == nil || def.Disable {
 			continue
 		}
-		left := run.notReached(key, targets(def))
+		left := run.notReached(key, run.targets(key, def))
 		if len(left) > 0 {
-			out = append(out, &aimAt{flag: key, left: left})
+			out = append(out, &aimAt{flag: key, left: left, parts: run.parts, rollouts: run.rollouts[key]})
 		}
 	}
 	if len(out) == 0 {
@@ -231,12 +267,13 @@ func (t *aimAt) run(offer int64, deadline time.Time, accept func(flag string, us
 			continue
 		}
 		user := s.search(t.flag, p, offer, deadline, func(user map[string]any) bool {
-			label, outcome := labels(s.en.EvaluateAt(t.flag, user, s.now))
-			return (outcome == p.label() || p.variation == "" && label == p.label()) && accept(t.flag, user)
+			parts := t.parts(t.flag, user, s.en.EvaluateAt(t.flag, user, s.now), s.now, t.rollouts)
+			return slices.Contains(parts, p.label()) && accept(t.flag, user)
 		})
 		if user != nil {
-			label, outcome := labels(s.en.EvaluateAt(t.flag, user, s.now))
-			found[label], found[outcome] = true, true
+			for _, label := range t.parts(t.flag, user, s.en.EvaluateAt(t.flag, user, s.now), s.now, t.rollouts) {
+				found[label] = true
+			}
 			t.found = append(t.found, aimedUser{Clone(user), t.flag})
 		}
 		if time.Now().After(deadline) {

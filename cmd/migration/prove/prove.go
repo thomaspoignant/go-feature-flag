@@ -45,6 +45,14 @@ type ReasonText interface {
 	ReasonIsText()
 }
 
+// Peer is implemented by the references of the vendors whose evaluators do not all agree, when the context says which
+// one is wanted.
+type Peer interface {
+	// Peer writes in a user of the operator the evaluator that this reference runs, so that our engine answers like it.
+	// It must not change the user it receives.
+	Peer(user map[string]any) map[string]any
+}
+
 // Reference gives access to the vendor's own evaluator. It must not use the engine nor the importer.
 type Reference interface {
 	Vendor() string
@@ -89,6 +97,9 @@ type Options struct {
 	// Aim is the work spent, after the random users, on users aimed at the rules and variations not reached yet. 1, the
 	// default, is about as long as the random users at most. A negative number, or no random user, turns it off.
 	Aim float64
+	// OnlyDifferences leaves NeverServed and Unreached empty: with thousands of rules, they take longer than the
+	// comparison. No user is aimed.
+	OnlyDifferences bool
 }
 
 // Difference is an answer that would change for a user.
@@ -109,7 +120,8 @@ type FlagReport struct {
 	Different int64 `json:"different"`
 	// OnlyReason counts the differences that have the same value and variation, for the vendors with a ReasonText.
 	OnlyReason int64 `json:"onlyReason,omitempty"`
-	// NeverServed lists the rules and variations that were compared for no user: they are not proven.
+	// NeverServed lists the rules and variations that were compared for no user: they are not proven. "rule 1 (left
+	// out)" stands for the users who match a rule, and get nothing from its split.
 	NeverServed []string `json:"neverServed,omitempty"`
 	// Unreached says why no user reached a part of the flag. It has everything in NeverServed, and also the variations
 	// of weight 0 and the flags that are off.
@@ -133,7 +145,11 @@ type Report struct {
 	// AimStopped tells that the clock stopped the search of aimed users. Another run can then find more of them.
 	AimStopped bool              `json:"aimStopped,omitempty"`
 	Warnings   []vendors.Warning `json:"warnings,omitempty"`
+	work       work
 }
+
+// work is what was done after the first users. The tests look at it: the time depends on the machine.
+type work struct{ reasons, aim int64 }
 
 // Exact tells if every answer was identical.
 func (r *Report) Exact() bool { return r.Answers > 0 && r.Answers == r.Identical }
@@ -146,6 +162,8 @@ type worker struct {
 	want     Evaluator
 	rendered Evaluator
 	number   int // of the user being compared
+	// rollouts are the ones of run that left nobody out yet.
+	rollouts map[string][]rolloutRule
 }
 
 // Run compares both sides.
@@ -178,6 +196,13 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	}
 	if opts.MaxDifferences == 0 {
 		opts.MaxDifferences = 20
+	}
+	if p, ok := ref.(Peer); ok {
+		users := make([]map[string]any, len(opts.Users))
+		for i, u := range opts.Users {
+			users[i] = p.Peer(u)
+		}
+		opts.Users = users
 	}
 	if opts.Workers <= 0 {
 		opts.Workers = runtime.GOMAXPROCS(0)
@@ -222,15 +247,25 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 			return random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
 		},
 	}
-	run.reasons = newReasons(run)
+	run.reasons, run.rollouts = newReasons(run), rolloutsOf(en)
+	for _, w := range ws {
+		w.rollouts = map[string][]rolloutRule{}
+		for key, list := range run.rollouts {
+			w.rollouts[key] = slices.Clone(list)
+		}
+	}
 	started := time.Now()
 	run.compare(total, func(n int) (map[string]any, []string) {
 		return run.user(n), flags
 	})
+	if opts.OnlyDifferences {
+		return merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences), nil
+	}
 	stopped := run.aim(time.Since(started))
 	r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
 	r.Aimed, r.AimStopped = int64(len(run.aimed)), stopped
 	run.explain(r)
+	r.work = work{run.reasons.work.spent, run.searched}
 	return r, nil
 }
 
@@ -245,7 +280,80 @@ type run struct {
 	random  func(n int) map[string]any
 	done    int // users compared
 	aimed   []aimedUser
-	reasons *reasons
+	// searched is the work of the search of aimed users.
+	searched int64
+	reasons  *reasons
+	// rollouts are the rules of Unleash with a rollout, by flag.
+	rollouts map[string][]rolloutRule
+}
+
+// rolloutRule finds the users that the rollout of a rule leaves out. The engine only says that the rule does not match.
+type rolloutRule struct {
+	rule  int
+	rest  []engine.Matcher
+	takes engine.Matcher
+}
+
+func rolloutsOf(en *engine.Engine) map[string][]rolloutRule {
+	out := map[string][]rolloutRule{}
+	for key, def := range en.File.Flags {
+		for i := range def.Targeting {
+			rest, rollout := rolloutOf(en.File, &def.Targeting[i])
+			if rollout == nil {
+				continue
+			}
+			r, scope := rolloutRule{rule: i}, engine.Scope{Flag: key}
+			var err error
+			if r.takes, err = en.Matcher(rollout, scope); err != nil {
+				continue
+			}
+			for _, c := range rest {
+				m, err := en.Matcher(c, scope)
+				if err != nil {
+					m = func(*engine.Eval) (bool, error) { return false, nil }
+				}
+				r.rest = append(r.rest, m)
+			}
+			out[key] = append(out[key], r)
+		}
+	}
+	return out
+}
+
+// leaves tells if a user has everything that the rule wants, except a place in its rollout.
+func (r rolloutRule) leaves(e *engine.Eval) bool {
+	for _, m := range r.rest {
+		if ok, err := m(e); !ok || err != nil {
+			return false
+		}
+	}
+	in, err := r.takes(e)
+	return !in && err == nil
+}
+
+// parts names what a user reached in a flag: the part that gave the answer, and the rules that left this user out.
+// It only looks at the given rollouts.
+func (run *run) parts(
+	key string, user map[string]any, a engine.Answer, now time.Time, rollouts []rolloutRule,
+) []string {
+	rule, outcome := labels(a)
+	out := []string{rule, outcome}
+	for _, i := range a.LeftOut {
+		out = append(out, target{rule: i, out: true}.label())
+	}
+	if len(rollouts) == 0 || a.Reason != engine.ReasonRule && a.Reason != engine.ReasonDefault {
+		return out
+	}
+	e, err := run.en.Start(key, user, now)
+	if err != nil {
+		return out
+	}
+	for _, r := range rollouts {
+		if (a.Reason == engine.ReasonDefault || r.rule < a.Rule) && r.leaves(e) {
+			out = append(out, target{rule: r.rule, out: true}.label())
+		}
+	}
+	return out
 }
 
 // user gives a user again, by number.
@@ -283,7 +391,7 @@ func (run *run) compare(users int, next func(n int) (map[string]any, []string)) 
 			for n := i; n < users; n += len(run.workers) {
 				user, flags := next(n)
 				w.number = run.done + n
-				w.user(run.en, run.file, run.ref, flags, user, run.opts.MaxDifferences)
+				w.user(run, flags, user)
 			}
 		})
 	}
@@ -291,9 +399,8 @@ func (run *run) compare(users int, next func(n int) (map[string]any, []string)) 
 	run.done += users
 }
 
-func (w *worker) user(
-	en *engine.Engine, file *flagfile.File, ref Reference, flags []string, user map[string]any, maxDiff int,
-) {
+func (w *worker) user(run *run, flags []string, user map[string]any) {
+	en, file, ref, maxDiff := run.en, run.file, run.ref, run.opts.MaxDifferences
 	same := true
 	skipper, _ := w.want.(Skipper)
 	for _, f := range flags {
@@ -303,7 +410,12 @@ func (w *worker) user(
 		if skipper != nil {
 			why, sdk = skipper.Skip(f, user)
 		}
-		w.reach(f, answer, why == "")
+		if !run.opts.OnlyDifferences {
+			w.reach(f, run.parts(f, user, answer, time.Now(), w.rollouts[f]), why == "")
+			w.rollouts[f] = slices.DeleteFunc(w.rollouts[f], func(r rolloutRule) bool {
+				return w.compared[f][target{rule: r.rule, out: true}.label()]
+			})
+		}
 		ok := true
 		if why == "" {
 			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
@@ -335,9 +447,8 @@ func (w *worker) skip(f, why string, sdk bool) {
 	fr.NotCompared[why] += n
 }
 
-func (w *worker) reach(f string, a engine.Answer, compared bool) {
-	rule, outcome := labels(a)
-	for _, label := range []string{rule, outcome} {
+func (w *worker) reach(f string, parts []string, compared bool) {
+	for _, label := range parts {
 		if _, ok := w.reached[f][label]; !ok {
 			w.reached[f][label] = w.number
 		}

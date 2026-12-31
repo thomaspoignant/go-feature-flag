@@ -1,9 +1,10 @@
 package prove
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -22,7 +23,6 @@ type proof struct {
 	ids map[string]int
 	// opposite is the same condition with the other value of "negate". They are never both true.
 	opposite map[int]int
-	steps    int
 	// facts are the conditions whose operator is known.
 	facts map[int]*fact
 	// rollouts are the conditions of Unleash on the place of a user.
@@ -30,14 +30,48 @@ type proof struct {
 	// where is the segment being written, and depth how many of them.
 	where string
 	depth int
+	// drawn are the rollouts that only depend on the identifier of the user, in the order of the rules.
+	drawn []int
 	// local tells that all the users are compared with the evaluator of Flipt inside its SDKs. Its server reads some
 	// conditions in another way.
 	local bool
 	loops bool                         // Flagsmith: segments that read the answer of a flag can depend on themselves
 	full  func(s *flagfile.Split) bool // every user gets a variation
-	next  map[formulaKey][]formula     // what follow found
+	next  map[literal][]literal        // what follow found
 	// results tells what a condition can give, when it does not depend on the user.
 	results func(c *flagfile.Condition) (results, bool)
+	// supposing gives what the reason being written supposes about the users, after calling f.
+	supposing func(f func()) (limits []string)
+	suppose   func(limits ...string)
+
+	groups   map[string]*group              // the facts, by attribute
+	texts    map[*flagfile.Condition]string // see text
+	segments map[string]segmentFormula
+	known    []truth // by condition, for the formula being solved
+	trail    []literal
+	work     *budget // shared by the whole project
+	left     int     // steps, for the formula being solved
+	// keep asks for the conditions that were true or false in the first answer that was found.
+	keep  bool
+	model []literal
+}
+
+type segmentFormula struct {
+	formula formula
+	ok      bool
+	limits  []string
+}
+
+func newProof(file *flagfile.File, work *budget) *proof {
+	return &proof{
+		file: file, work: work, ids: map[string]int{}, opposite: map[int]int{}, facts: map[int]*fact{},
+		rollouts: map[int]*flagfile.Condition{}, next: map[literal][]literal{}, groups: map[string]*group{},
+		texts: map[*flagfile.Condition]string{}, segments: map[string]segmentFormula{},
+		results:   func(*flagfile.Condition) (results, bool) { return results{}, false },
+		full:      func(*flagfile.Split) bool { return false },
+		supposing: func(f func()) []string { f(); return nil },
+		suppose:   func(...string) {},
+	}
 }
 
 type formulaKind int
@@ -74,6 +108,8 @@ func (p *proof) id(key string) int {
 // condition writes a condition of a flag, or its opposite.
 func (p *proof) condition(c *flagfile.Condition, want bool) formula {
 	switch {
+	case !p.work.take(1):
+		return certainly() // nothing is known of it
 	case c == nil:
 		return p.list(nil, true, want)
 	case !want && p.mayBreak(c, 0):
@@ -167,48 +203,74 @@ func (p *proof) leaf(c *flagfile.Condition, want bool) formula {
 	}
 	if f, ok := rolloutFact(c); ok {
 		id := p.id(fmt.Sprintf("rollout %s %v", f.about, f.values))
-		p.facts[id], p.rollouts[id] = f, c
+		p.learn(id, f)
+		p.draw(id, c)
 		return formula{kind: kind, id: id}
 	}
 	if f, ok := bucketFact(c); ok && p.file.Source.Vendor == vendorStatsig {
 		id := p.id(fmt.Sprintf("bucket %s %s %v", f.about, f.how, f.values))
-		p.facts[id] = f
+		p.learn(id, f)
 		return formula{kind: kind, id: id}
 	}
 	if c.Split != nil { // some are drawn again at each evaluation
 		id := p.id(fmt.Sprintf("alone %d", len(p.ids)))
 		if c.Op == opRollout {
-			p.rollouts[id] = c
+			p.draw(id, c)
+		}
+		if c.Op == "inRange" && want { // a namespace of GrowthBook
+			return allOf(formula{kind: kind, id: id}, formula{kind: isTrue, id: p.hashed(c.Split)})
 		}
 		return formula{kind: kind, id: id}
-	}
-	write := func(negate bool) string {
-		same := *c
-		same.Negate = negate
-		data, err := json.Marshal(same)
-		if err != nil {
-			return fmt.Sprintf("alone %d", len(p.ids))
-		}
-		return string(data)
 	}
 	vendor, place := p.file.Source.Vendor, ""
 	if strings.Contains(c.Op, "Hashed") || c.Op == opFlagsmithSplit || c.Op == opHashedID {
 		place = p.where // the same condition is something else in another segment
 	}
-	id, other := p.id(place+write(c.Negate)), p.id(place+write(!c.Negate))
+	name := place + "\x00" + p.text(c)
+	id, other := p.id(fmt.Sprintf("%s %v", name, c.Negate)), p.id(fmt.Sprintf("%s %v", name, !c.Negate))
 	p.opposite[id], p.opposite[other] = other, id
 	if sure && len(read.answers) > 0 {
-		p.facts[id] = &fact{comparison: comparison{how: howAnswers}, about: "\x00" + flagRead(c), answers: read.answers}
+		p.learn(id, &fact{comparison: comparison{how: howAnswers}, about: "\x00" + flagRead(c), answers: read.answers})
 	}
 	if p.facts[id] == nil {
 		if f := factOf(vendor, c, p.where); f != nil && (p.local || !strings.HasPrefix(c.Op, "number.is")) {
-			if f.never(vendor) && want {
-				return never()
-			}
-			p.facts[id] = f
+			p.learn(id, f)
 		}
 	}
+	if f := p.facts[id]; want && f != nil && f.how != howAnswers && f.never(vendor) {
+		return never()
+	}
 	return formula{kind: kind, id: id}
+}
+
+// text is a condition without its "negate". Two conditions with the same text are the same one.
+func (p *proof) text(c *flagfile.Condition) string {
+	out, ok := p.texts[c]
+	if ok {
+		return out
+	}
+	p.work.take(1 + len(c.Values))
+	same := *c
+	same.Negate = false
+	if data, err := json.Marshal(same); err == nil {
+		sum := sha256.Sum256(data) // some lists have hundreds of thousands of values
+		out = hex.EncodeToString(sum[:])
+	} else {
+		out = fmt.Sprintf("alone %d", len(p.ids))
+	}
+	p.texts[c] = out
+	return out
+}
+
+func (p *proof) draw(id int, c *flagfile.Condition) {
+	if p.rollouts[id] != nil {
+		return
+	}
+	p.rollouts[id] = c
+	byUser := slices.Contains([]string{"", stickinessDefault, fieldUserID}, c.Split.Attribute)
+	if byUser && c.Split.Method == methodRollout {
+		p.drawn = append(p.drawn, id)
+	}
 }
 
 // members writes the conditions of the segments that a condition uses, for the vendors where it means nothing else.
@@ -287,7 +349,19 @@ func constant(value bool) formula {
 	return never()
 }
 
+// segment is the formula of the users who are in a segment, or out of it. Many rules can use the same one.
 func (p *proof) segment(key string, segment *flagfile.Segment, in bool) (formula, bool) {
+	id := fmt.Sprintf("%d %v %s", p.depth, in, key)
+	out, ok := p.segments[id]
+	if !ok {
+		out.limits = p.supposing(func() { out.formula, out.ok = p.writeSegment(key, segment, in) })
+		p.segments[id] = out
+	}
+	p.suppose(out.limits...)
+	return out.formula, out.ok
+}
+
+func (p *proof) writeSegment(key string, segment *flagfile.Segment, in bool) (formula, bool) {
 	vendor := p.file.Source.Vendor
 	free := false // Flagsmith uses it for a user without identity
 	if vendor == vendorFlagsmith {
@@ -384,105 +458,6 @@ func withoutIdentity(segment *flagfile.Segment) (free bool, reads []string) {
 	return free, reads
 }
 
-// possible tells if a formula can be true. When it takes too long, it can.
-func (p *proof) possible(f formula) bool {
-	p.steps = 0
-	return p.solve([]formula{f}, map[int]bool{})
-}
-
-const maxProofSteps = 20_000
-
-func (p *proof) solve(todo []formula, known map[int]bool) bool {
-	var choices []formula
-	var set []int
-	defer func() {
-		for _, id := range set {
-			delete(known, id)
-		}
-	}()
-	for len(todo) > 0 {
-		if p.steps++; p.steps > maxProofSteps {
-			return true
-		}
-		f := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		switch f.kind {
-		case isAll:
-			todo = append(todo, f.kids...)
-		case isAny:
-			if len(f.kids) == 1 {
-				todo = append(todo, f.kids[0])
-			} else {
-				choices = append(choices, f)
-			}
-		default:
-			want := f.kind == isTrue
-			if v, ok := known[f.id]; ok {
-				if v != want {
-					return false
-				}
-				continue
-			}
-			known[f.id] = want
-			set = append(set, f.id)
-			if other, ok := p.opposite[f.id]; ok && want {
-				todo = append(todo, formula{kind: isFalse, id: other})
-			}
-			todo = append(todo, p.follow(f.id, want)...)
-		}
-	}
-	if len(choices) == 0 {
-		return true
-	}
-	// The shortest choice first: an empty one is impossible.
-	i := 0
-	for j := range choices {
-		if len(choices[j].kids) < len(choices[i].kids) {
-			i = j
-		}
-	}
-	rest := slices.Concat(choices[:i], choices[i+1:])
-	return slices.ContainsFunc(choices[i].kids, func(kid formula) bool {
-		return p.solve(append(slices.Clone(rest), kid), known)
-	})
-}
-
-// follow lists what a condition says about the others on the same attribute.
-func (p *proof) follow(id int, value bool) []formula {
-	f := p.facts[id]
-	if f == nil {
-		return nil
-	}
-	if p.next == nil {
-		p.next = map[formulaKey][]formula{}
-	}
-	key := formulaKey{id, 0, len(p.facts)}
-	if value {
-		key[1] = 1
-	}
-	out, ok := p.next[key]
-	if ok {
-		return out
-	}
-	for _, other := range slices.Sorted(maps.Keys(p.facts)) {
-		if other == id {
-			continue
-		}
-		if known, result := f.follows(value, p.facts[other]); known {
-			kind := isFalse
-			if result {
-				kind = isTrue
-			}
-			out = append(out, formula{kind: kind, id: other})
-		}
-	}
-	p.next[key] = out
-	return out
-}
-
-// formulaKey is a condition, what it is, and how many facts were known.
-type formulaKey [3]int
-
 // takes is true when a rule that matches a user always gives the answer, or sends the user after all the rules.
 func (p *proof) takes(r *flagfile.Rule) bool {
 	return r.OnMiss != flagfile.OnMissNext || r.Split == nil || r.Flag != "" && p.file.Flags[r.Flag] != nil ||
@@ -506,7 +481,7 @@ func (p *proof) share(s *flagfile.Split, want bool) formula {
 	limit := math.Ceil(s.Buckets[0].Weight)
 	f.order, f.keys = [][]float64{{limit}}, []string{fmt.Sprint(limit)}
 	id := p.id("place " + f.keys[0])
-	p.facts[id] = f
+	p.learn(id, f)
 	if want {
 		return formula{kind: isTrue, id: id}
 	}
@@ -520,6 +495,6 @@ func (p *proof) needs(id int, identifier string, all formula) bool {
 	const longest = 1000
 	f := p.facts[id]
 	// The same number can be written in several ways, and each one has its place.
-	return f.about == identifier && f.how == howEqual && f.domain == "" && f.single && !f.negative && !f.fold &&
-		len(f.values) <= longest && !p.possible(allOf(all, formula{kind: isFalse, id: id}))
+	return f != nil && f.about == identifier && f.how == howEqual && f.domain == "" && f.single && !f.negative &&
+		!f.fold && len(f.values) <= longest && !p.possible(all, formula{kind: isFalse, id: id})
 }

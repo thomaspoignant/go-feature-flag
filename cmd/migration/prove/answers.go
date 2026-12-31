@@ -3,6 +3,7 @@ package prove
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,19 +105,32 @@ func (rs *reasons) full(key string, s *flagfile.Split) bool {
 	if got := rs.spread(key, s); got != nil {
 		return !got[noVariation]
 	}
+	return takesAll(s)
+}
+
+// takesAll is full for the vendors that need no try.
+func takesAll(s *flagfile.Split) bool {
 	total := 0.0
 	for _, b := range s.Buckets {
-		total += b.Weight
+		total += weightOf(s, b)
 	}
 	switch s.Method {
 	case "launchdarkly-rollout", "launchdarkly-experiment", methodVariant, methodFlagsmith, methodAutotune:
 		return true
 	case "statsig-percentage":
-		return total >= 100
-	case "configcat-percentage": // every user has an identifier, even an empty one. See whyNever for no user at all.
+		return total*100 > 9999 // the last of its ten thousand places
+	case methodConfigCat: // every user has an identifier, even an empty one. See withoutUser for no user at all.
 		return total >= 100 && (s.Attribute == "" || s.Attribute == "Identifier")
 	}
 	return false
+}
+
+// weightOf is the weight that the vendor uses.
+func weightOf(s *flagfile.Split, b flagfile.Bucket) float64 {
+	if s.Method == methodConfigCat {
+		return math.Trunc(b.Weight)
+	}
+	return b.Weight
 }
 
 // results are the answers that a condition can give to all the users together. It has none when it always fails, and
@@ -131,9 +145,16 @@ func (r results) has(want bool) bool { return want && r.yes || !want && r.no }
 
 // impossible names the condition that is never true, when there is one alone.
 func (rs *reasons) brokenGate(key string) bool {
+	if out, ok := rs.broke[key]; ok {
+		return out
+	}
 	rs.reading = append(rs.reading, key)
 	defer func() { rs.reading = rs.reading[:len(rs.reading)-1] }()
-	return rs.broken(key, 0)
+	out := rs.broken(key, 0)
+	if len(rs.reading) == 1 && !rs.work.ended { // otherwise it can depend on the gates being looked at
+		rs.broke[key] = out
+	}
+	return out
 }
 
 // broken tells if a flag of Statsig is an error for every user, because of an operator that the SDKs do not know.
@@ -151,10 +172,11 @@ func (rs *reasons) broken(key string, depth int) bool {
 		return false
 	}
 	p := rs.proof(key)
-	if p.possible(p.condition(first.If, false)) {
+	never, always := p.condition(first.If, false), p.condition(first.If, true)
+	if p.possible(never) {
 		return false
 	}
-	return !p.possible(p.condition(first.If, true)) || rs.broken(first.Flag, depth+1)
+	return !p.possible(always) || rs.broken(first.Flag, depth+1)
 }
 
 // flagRead gives the flag whose answer decides alone of a condition, for the conditions that only depend on a flag.
@@ -215,17 +237,20 @@ func (rs *reasons) ofCondition(scope engine.Scope, c *flagfile.Condition) (resul
 		return rs.constant(scope, c)
 	}
 	key := flag + "\x00" + fmt.Sprintf("%p", c)
-	if r, ok := rs.known[key]; ok {
-		rs.suppose(r.limits...)
-		return r.results, r.ok
+	known, ok := rs.known[key]
+	if !ok {
+		match, err := rs.run.en.Matcher(c, engine.Scope{Flag: flag})
+		if err != nil {
+			return results{}, false
+		}
+		known.limits = rs.supposing(func() { known.results, known.ok = rs.ofFlag(flag, parent, match) })
+		rs.known[key] = known
 	}
-	match, err := rs.run.en.Matcher(c, engine.Scope{Flag: flag})
-	if err != nil {
-		return results{}, false
+	if !known.ok {
+		rs.unsure++
 	}
-	r, ok := rs.ofFlag(flag, parent, match)
-	rs.known[key] = knownResults{r, ok, slices.Clone(rs.limits)}
-	return r, ok
+	rs.suppose(known.limits...)
+	return known.results, known.ok
 }
 
 // constant gives the answer of a condition of Flagsmith on the environment, or on the settings of a feature: it is the
@@ -358,15 +383,19 @@ func emptyList(s *flagfile.Segment) bool {
 }
 
 func (rs *reasons) ofRequirement(flag string, q *flagfile.Requirement) (results, bool) {
-	return rs.ofFlag(flag, q.Flag, func(e *engine.Eval) (bool, error) { return e.Requirement(q) })
+	r, ok := rs.ofFlag(flag, q.Flag, func(e *engine.Eval) (bool, error) { return e.Requirement(q) })
+	if !ok {
+		rs.unsure++
+	}
+	return r, ok
 }
 
 // ofFlag gives the results of a condition that only depends on the answer of another flag. It needs a user for each
 // answer that this flag can give, among the ones who were compared.
 func (rs *reasons) ofFlag(flag, parent string, match engine.Matcher) (results, bool) {
 	out := results{answers: map[string]bool{}}
+	const draws = 8 // some answers are drawn again at each evaluation
 	try := func(user map[string]any, label string) bool {
-		const draws = 8 // some answers are drawn again at each evaluation
 		var first bool
 		for i := range draws {
 			if _, outcome := labels(rs.run.en.Evaluate(parent, user)); label != "" && outcome != label {
@@ -396,7 +425,7 @@ func (rs *reasons) ofFlag(flag, parent string, match engine.Matcher) (results, b
 		return out, rs.run.done > 0 && try(rs.run.user(0), "")
 	}
 	answers, ok := rs.answers(parent, def)
-	if !ok || len(answers) == 0 || rs.canFail(def) {
+	if !ok || len(answers) == 0 || !rs.evaluated(def, draws*len(answers)) {
 		return out, false
 	}
 	for _, label := range answers {
@@ -426,7 +455,7 @@ func (rs *reasons) canFail(def *flagfile.Flag) bool {
 }
 
 // variations lists what a rule can serve.
-func (rs *reasons) variations(key string, i int, r *flagfile.Rule, off string) []string {
+func (rs *reasons) variations(key string, i int, r *flagfile.Rule) []string {
 	switch {
 	case r.Split != nil:
 		var served []string
@@ -439,9 +468,6 @@ func (rs *reasons) variations(key string, i int, r *flagfile.Rule, off string) [
 		if r.Split.Method == methodVariant && noWeight {
 			served = append(served, "enabled") // Unleash answers without a variant
 		}
-		if !rs.full(key, r.Split) && (r.OnMiss == flagfile.OnMissOff || i == defaultRule) {
-			served = append(served, off)
-		}
 		return served
 	case r.Variation != nil:
 		return []string{*r.Variation}
@@ -449,8 +475,33 @@ func (rs *reasons) variations(key string, i int, r *flagfile.Rule, off string) [
 	return []string{""}
 }
 
+type flagAnswers struct {
+	list   []string
+	ok     bool
+	limits []string
+}
+
 // answers lists the parts of a flag that can answer, with their variation. ok is false when the list is not sure.
 func (rs *reasons) answers(key string, def *flagfile.Flag) (list []string, ok bool) {
+	if rs.writing[key] {
+		rs.unsure++
+		return nil, false // flags that depend on each other
+	}
+	known, found := rs.parents[key]
+	if !found {
+		known.limits = rs.supposing(func() {
+			known.list, known.ok = rs.listAnswers(key, def)
+			known.ok = known.ok && !rs.canFail(def)
+		})
+		if len(rs.reading) == 0 && !rs.work.over() {
+			rs.parents[key] = known
+		}
+	}
+	rs.suppose(known.limits...)
+	return known.list, known.ok
+}
+
+func (rs *reasons) listAnswers(key string, def *flagfile.Flag) (list []string, ok bool) {
 	name := func(reason, variation string) string { return reason + " → " + variation }
 	off := ""
 	if def.OffVariation != nil {
@@ -467,24 +518,9 @@ func (rs *reasons) answers(key string, def *flagfile.Flag) (list []string, ok bo
 		}
 	}
 	add := func(i int, r *flagfile.Rule) bool {
-		if r.Flag != "" {
-			return false
-		}
-		rule := target{rule: i}
-		for _, variation := range rs.variations(key, i, r, off) {
-			if _, exists := def.Variations[variation]; !exists && variation != "" {
-				continue // an error, not an answer
-			}
-			label := name(rule.label(), variation)
-			if rs.run.isReached(key, label) {
-				list = append(list, label)
-				continue
-			}
-			if _, certain := rs.why(key, target{i, variation}); !certain {
-				return false
-			}
-		}
-		return true
+		more, ok := rs.ruleAnswers(key, def, i, r, off)
+		list = append(list, more...)
+		return ok
 	}
 	for i := range def.Targeting {
 		if !add(i, &def.Targeting[i]) {
@@ -495,6 +531,36 @@ func (rs *reasons) answers(key string, def *flagfile.Flag) (list []string, ok bo
 		return nil, false
 	}
 	return list, true
+}
+
+// ruleAnswers lists the answers of one rule.
+func (rs *reasons) ruleAnswers(
+	key string, def *flagfile.Flag, i int, r *flagfile.Rule, off string,
+) (list []string, ok bool) {
+	if r.Flag != "" {
+		return nil, false
+	}
+	name := func(variation string) string { return target{rule: i}.label() + " → " + variation }
+	for _, variation := range rs.variations(key, i, r) {
+		if _, exists := def.Variations[variation]; !exists && variation != "" {
+			continue // an error, not an answer
+		}
+		if rs.run.isReached(key, name(variation)) {
+			list = append(list, name(variation))
+		} else if _, certain := rs.why(key, target{rule: i, variation: variation}); !certain {
+			return nil, false
+		}
+	}
+	if r.Split == nil || r.OnMiss != flagfile.OnMissOff && i != defaultRule || rs.full(key, r.Split) {
+		return list, true
+	}
+	// The users that the split leaves out get the off variation.
+	out := target{rule: i, out: true}
+	if rs.run.isReached(key, out.label()) {
+		return append(list, name(off)), true
+	}
+	_, certain := rs.why(key, out)
+	return list, certain
 }
 
 type knownResults struct {

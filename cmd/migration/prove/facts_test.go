@@ -138,9 +138,7 @@ func TestNeeds(t *testing.T) {
 	}{{"equals", true}, {"isOneOf", true}, {"isNotOneOf", false}, {"numberEquals", false}}
 	for _, tt := range tests {
 		t.Run(tt.op, func(t *testing.T) {
-			p := &proof{file: &flagfile.File{Source: flagfile.Source{Vendor: vendorConfigCat}}, ids: map[string]int{},
-				opposite: map[int]int{}, facts: map[int]*fact{}, rollouts: map[int]*flagfile.Condition{},
-				results: func(*flagfile.Condition) (results, bool) { return results{}, false }}
+			p := newProof(&flagfile.File{Source: flagfile.Source{Vendor: vendorConfigCat}}, &budget{limit: 1000})
 			values := []any{"0"}
 			if tt.op == "numberEquals" {
 				values = []any{0.0}

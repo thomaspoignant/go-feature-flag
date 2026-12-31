@@ -179,6 +179,7 @@ func printReport(w io.Writer, r *prove.Report) {
 func printUnreached(w io.Writer, r *prove.Report) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
 	var notFound, notCompared, impossible []string
+	notSearched := 0
 	list := func(key string, parts []string) string {
 		return fmt.Sprintf("  %s: %s", key, strings.Join(parts, ", "))
 	}
@@ -191,6 +192,9 @@ func printUnreached(w io.Writer, r *prove.Report) {
 			case u.Why == prove.NotCompared:
 				skipped = append(skipped, u.Part)
 			default:
+				if u.Why == prove.NotSearched {
+					notSearched++
+				}
 				if _, hint, ok := strings.Cut(u.Why, prove.NotFound+": "); ok {
 					u.Part += " (" + hint + ")"
 				}
@@ -216,6 +220,10 @@ func printUnreached(w io.Writer, r *prove.Report) {
 		if r.AimStopped {
 			p("  The search for these users was stopped because it took too long: run it again with a larger --aim.")
 		}
+	}
+	if notSearched > 0 {
+		p("  Some flags are too long to look at everything. For %d of these parts, the search for a reason stopped at its"+
+			" limit: maybe no user can reach them.", notSearched)
 	}
 	if len(impossible) > 0 {
 		p("\nNo user can reach these parts:\n%s", strings.Join(impossible, "\n"))

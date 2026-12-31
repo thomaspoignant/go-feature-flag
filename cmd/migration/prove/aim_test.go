@@ -55,6 +55,18 @@ func flagsmith(attribute string) string {
 		"django_id": 1, "multivariate_feature_state_values": []}], "identity_overrides": []}`, attribute)
 }
 
+func statsig(gates ...string) string {
+	return fmt.Sprintf(`{"has_updates": true, "time": 1798000000000, "dynamic_configs": [], "layer_configs": [],
+		"feature_gates": [%s]}`, strings.Join(gates, ","))
+}
+
+func statsigGate(name, condition, value string, percent float64) string {
+	return fmt.Sprintf(`{"name": %q, "type": "feature_gate", "salt": %q, "enabled": true, "defaultValue": false,
+		"idType": "userID", "entity": "feature_gate", "rules": [{"id": "r", "name": "r", "salt": "r", "passPercentage": %v,
+		"returnValue": true, "idType": "userID", "conditions": [{"type": %q, "targetValue": %q, "operator": null,
+		"field": null, "additionalValues": {}, "idType": "userID"}]}]}`, name, name, percent, condition, value)
+}
+
 func rollout(percent int) string {
 	return fmt.Sprintf(`{"name": "flexibleRollout", "parameters": {"rollout": "%d", "stickiness": "userId",
 		"groupId": "g"}, "constraints": []}`, percent)
@@ -142,6 +154,30 @@ func TestUnreached(t *testing.T) {
 			{"name": "b", "weight": 500, "weightType": "fix", "stickiness": "default"}]}`), []prove.Unreached{
 			{Part: "rule 1", Why: prove.NotCompared}, {Part: "DEFAULT", Why: prove.NotCompared},
 		}},
+		{"the last variation of LaunchDarkly has the last place", "launchdarkly",
+			launchDarkly(`{"clauses": [{"attribute": "country", "op": "in", "values": ["FR"]}], "rollout": {"variations": [
+				{"variation": 1, "weight": 100000}, {"variation": 2, "weight": 0}]}}`), []prove.Unreached{
+				{Part: "rule 1 → variation-2", Why: "no user found: its weight is 0, but the last variation also has the users " +
+					"that the rounding leaves, fewer than one in ten million"},
+			}},
+		{"a percentage that takes every place", "statsig", statsig(statsigGate("flag", "public", "", 99.995)),
+			[]prove.Unreached{{Part: "DEFAULT", Why: "rule 1 answers every user before it", Certain: true}}},
+		{"another flag that rarely leaves somebody out", "statsig",
+			statsig(statsigGate("flag", "fail_gate", "parent", 100), statsigGate("parent", "public", "", 99.99)),
+			[]prove.Unreached{{Part: "rule 1", Why: prove.NotFound}}},
+		{"left out by a rollout of Unleash", "unleash", unleash(strings.Replace(rollout(50), `"constraints": []`,
+			`"constraints": [{"contextName": "userId", "operator": "IN", "values": ["a"]}]`, 1)), []prove.Unreached{
+			{Part: "rule 1", Why: "its conditions only accept a few users, and the rollouts leave all of them out", Certain: true},
+		}},
+		{"a rollout that takes them", "unleash", unleash(strings.Replace(rollout(90), `"constraints": []`,
+			`"constraints": [{"contextName": "userId", "operator": "IN", "values": ["a"]}]`, 1)), []prove.Unreached{
+			{Part: "rule 1 (left out)", Why: "its conditions only accept a few users, and the rollouts take all of them", Certain: true},
+		}},
+		{"left out by a coverage", "growthbook",
+			growthBook(`{"condition": {"country": "FR"}, "force": 1, "coverage": 0.997, "hashAttribute": "id"}`), nil},
+		{"a namespace needs the attribute", "growthbook", growthBook(`{"condition": {"country": "FR"}, "key": "e",
+			"hashAttribute": "id", "variations": [1, 2], "weights": [0.5, 0.5], "coverage": 1, "namespace": ["n", 0, 0.9]}`),
+			[]prove.Unreached{{Part: "rule 1 (left out)", Why: "its split leaves nobody out", Certain: true}}},
 		{"nothing says that it is impossible", "growthbook",
 			growthBook(`{"condition": {"plan": {"$regex": "^a$"}, "email": {"$regex": "^b$"},
 				"$not": {"plan": {"$regex": "a"}}}, "force": 1}`),
@@ -151,9 +187,52 @@ func TestUnreached(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			report := run(t, tt.vendor, prove.Options{Raw: []byte(tt.raw), Random: 500, Seed: 3})
 			assert.True(t, report.Exact())
-			assert.Equal(t, tt.want, report.Flags["flag"].Unreached)
+			key := map[bool]string{false: "flag", true: "gate:flag"}[tt.vendor == "statsig"]
+			assert.Equal(t, tt.want, report.Flags[key].Unreached)
 		})
 	}
+}
+
+// The Go SDK of Flagsmith gives an option of 0% to the user whose place is exactly 0, when it is the first one.
+func TestOptionWithoutWeight(t *testing.T) {
+	option := func(id, percent int) string {
+		return fmt.Sprintf(`{"id": %d, "percentage_allocation": %d, "multivariate_feature_option": {"value": "%d"}}`,
+			id, percent, id)
+	}
+	raw := strings.Replace(flagsmith("plan"), `"multivariate_feature_state_values": []}], "identity`,
+		`"multivariate_feature_state_values": [`+option(11, 0)+","+option(12, 0)+","+option(13, 50)+`]}], "identity`, 1)
+	report := run(t, "flagsmith", prove.Options{Raw: []byte(raw), Random: 500, Aim: -1})
+	assert.Equal(t, []prove.Unreached{
+		{Part: "DEFAULT → option-1", Why: prove.NotFound},
+		{Part: "DEFAULT → option-2", Why: "its weight is 0", Certain: true},
+	}, report.Flags["flag"].Unreached)
+	report = run(t, "flagsmith", prove.Options{Raw: []byte(raw), Random: 500, Aim: 100, Seed: 1})
+	assert.True(t, report.Exact())
+	assert.Equal(t, []prove.Unreached{{Part: "DEFAULT → option-2", Why: "its weight is 0", Certain: true}},
+		report.Flags["flag"].Unreached, "somebody has it")
+
+	// Users of the operator, without "engine": the ones at 0 and at 50 do not get the same option from every evaluator.
+	users := make([]map[string]any, 30_000)
+	for i := range users {
+		users[i] = map[string]any{"identifier": fmt.Sprintf("user-%d", i)}
+	}
+	report = run(t, "flagsmith", prove.Options{Raw: []byte(raw), Users: users})
+	assert.True(t, report.Exact(), "%v", report.Differences)
+	assert.Nil(t, users[0]["engine"], "it is a copy")
+	assert.Len(t, report.Flags["flag"].Unreached, 2, "the rule, and the second option")
+}
+
+// A gate at 99.99% has two answers, and a few hundred users only show one of them.
+func TestLeftOut(t *testing.T) {
+	raw := []byte(statsig(statsigGate("flag", "public", "", 99.99)))
+	hidden := prove.Unreached{Part: "DEFAULT", Why: "rule 1 answers every user before it", Certain: true}
+	report := run(t, "statsig", prove.Options{Raw: raw, Random: 300, Aim: -1})
+	assert.Equal(t, []prove.Unreached{{Part: "rule 1 (left out)", Why: prove.NotFound}, hidden},
+		report.Flags["gate:flag"].Unreached)
+	assert.Contains(t, report.Flags["gate:flag"].NeverServed, "rule 1 (left out)")
+	report = run(t, "statsig", prove.Options{Raw: raw, Random: 300})
+	assert.True(t, report.Exact())
+	assert.Equal(t, []prove.Unreached{hidden}, report.Flags["gate:flag"].Unreached, "an aimed user is left out")
 }
 
 func TestSwitchedOff(t *testing.T) {

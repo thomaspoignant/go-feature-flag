@@ -23,6 +23,8 @@ import (
 type target struct {
 	rule      int // defaultRule for the default rule
 	variation string
+	// out is for the users who match the rule, and are left out by its split or its rollout.
+	out bool
 }
 
 const defaultRule = -1
@@ -36,8 +38,13 @@ func (t target) label() string {
 	if t.variation != "" {
 		out += " → " + t.variation
 	}
+	if t.out {
+		out += leftOut
+	}
 	return out
 }
+
+const leftOut = " (left out)"
 
 // targets lists the parts of a flag that a user could reach: its rules, then the variations of each split.
 func targets(def *flagfile.Flag) []target {
@@ -67,7 +74,7 @@ func variationsOf(i int, r *flagfile.Rule) []target {
 	}
 	var out []target
 	for _, b := range r.Split.Buckets {
-		if t := (target{i, b.Variation}); b.Variation != "" && !slices.Contains(out, t) {
+		if t := (target{rule: i, variation: b.Variation}); b.Variation != "" && !slices.Contains(out, t) {
 			out = append(out, t)
 		}
 	}
@@ -91,12 +98,15 @@ func servedBy(r *flagfile.Rule, variation string) bool {
 	}
 	total := 0.0
 	for _, b := range s.Buckets {
-		total += b.Weight
+		total += weightOf(s, b)
 	}
 	before, limit := 0.0, whole(s.Method)
 	for i, b := range s.Buckets {
 		taken := limit > 0 && before >= limit
-		before += b.Weight
+		before += weightOf(s, b)
+		if s.Method == methodFlagsmith && i == 0 && b.Variation == variation {
+			return true // the Go SDK gives the first place of all to the first option, even without weight
+		}
 		if s.Method == methodFlagsmith && r.If == nil && i == len(s.Buckets)-1 && b.Variation == variation {
 			return true // the users without identity
 		}
@@ -122,7 +132,7 @@ func servedBy(r *flagfile.Rule, variation string) bool {
 // whole is the sum of weights after which the next variations of a split have nothing, 0 when there is no such sum.
 func whole(method string) float64 {
 	switch {
-	case method == methodFlagsmith, method == "configcat-percentage":
+	case method == methodFlagsmith, method == methodConfigCat:
 		return 100
 	case strings.HasPrefix(method, launchDarkly): // one more, for the rounding of the sum
 		return launchDarklyTotal + 1
@@ -132,6 +142,7 @@ func whole(method string) float64 {
 
 const (
 	methodFlagsmith   = "flagsmith"
+	methodConfigCat   = "configcat-percentage"
 	launchDarkly      = "launchdarkly-"
 	launchDarklyTotal = 100_000
 )
@@ -206,6 +217,7 @@ type compiledRule struct {
 	match  *node
 	served *atom            // the split gives a variation
 	gives  map[string]*atom // the split gives this variation
+	out    *node            // the users that the rollout of Unleash leaves out
 }
 
 type compiledFlag struct {
@@ -298,6 +310,12 @@ func (s *searcher) flag(key string) *compiledFlag {
 
 func (s *searcher) rule(def *flagfile.Rule, scope engine.Scope) compiledRule {
 	r := compiledRule{def: def, match: s.node(def.If, scope)}
+	if rest, rollout := rolloutOf(s.en.File, def); rollout != nil {
+		r.out = &node{op: nodeAll, kids: []*node{{op: nodeNot, kids: []*node{s.node(rollout, scope)}}}}
+		for _, c := range rest {
+			r.out.kids = append(r.out.kids, s.node(c, scope))
+		}
+	}
 	if def.Split == nil || def.Flag != "" {
 		return r
 	}
@@ -541,6 +559,11 @@ func (s *searcher) goalOf(a *atom, want bool) goal {
 			continue
 		}
 		options := targets(def)
+		for i := range def.Targeting {
+			if r := &def.Targeting[i]; r.OnMiss == flagfile.OnMissOff && r.Split != nil && !takesAll(r.Split) {
+				options = append(options, target{rule: i, out: true})
+			}
+		}
 		if len(def.Requires) > 0 {
 			options = append(options, target{rule: failedRequirement})
 		}
@@ -580,11 +603,14 @@ func (s *searcher) flagDistance(e *engine.Eval, g goal, depth int) int {
 	if r == nil {
 		return far
 	}
+	if g.target.out && r.out != nil {
+		return total + s.distance(e, r.out, true, depth)
+	}
 	total += s.distance(e, r.match, true, depth)
 	if a := r.gives[g.target.variation]; a != nil {
 		total += s.atomDistance(e, a, true, depth)
 	} else if r.served != nil {
-		total += s.atomDistance(e, r.served, true, depth)
+		total += s.atomDistance(e, r.served, !g.target.out, depth)
 	}
 	return total
 }
@@ -734,10 +760,13 @@ func (s *searcher) chooseFor(e *engine.Eval, g goal, depth int) *change {
 		}
 		list = append(list, c)
 	}
-	if r := f.rule(g.target.rule); r != nil {
+	if r := f.rule(g.target.rule); r != nil && g.target.out && r.out != nil {
+		list = append(list, s.choose(e, r.out, true, depth))
+	} else if r != nil {
 		list = append(list, s.choose(e, r.match, true, depth))
-		if a := cmp.Or(r.gives[g.target.variation], r.served); a != nil && !s.holds(e, a, true) {
-			list = append(list, &change{a, true})
+		want := !g.target.out
+		if a := cmp.Or(r.gives[g.target.variation], r.served); a != nil && !s.holds(e, a, want) {
+			list = append(list, &change{a, want})
 		}
 	}
 	return s.any(list)

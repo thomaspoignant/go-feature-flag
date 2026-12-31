@@ -15,7 +15,7 @@ import (
 // Unreached is a part of a flag that no user reached, or only users whose answers could not be compared.
 type Unreached struct {
 	Part string `json:"part"`
-	// Why starts with NotFound or NotCompared when it is not certain.
+	// Why starts with NotFound or NotCompared when it is not certain. See also NotSearched.
 	Why string `json:"why"`
 	// Certain tells that no user can reach it. Otherwise no user was found, but one may exist.
 	Certain bool `json:"certain"`
@@ -26,42 +26,50 @@ const everyRule = "every rule"
 
 // explain says why the parts that no user reached were not.
 func (run *run) explain(r *Report) {
-	reasons := run.reasons
-	reasons.forget()
-	for _, key := range run.flags {
+	run.reasons.forget()
+	keys := run.bySize(run.flags)
+	for i, key := range keys {
+		run.reasons.share(reasonWork, len(keys)-i)
 		def, fr := run.en.File.Flags[key], r.Flags[key]
-		if def == nil {
-			continue
-		}
 		if def.Disable {
 			fr.Unreached = []Unreached{{Part: everyRule, Why: "the flag is switched off", Certain: true}}
 			continue
 		}
-		add := func(t target, why string, certain bool) {
-			fr.Unreached = append(fr.Unreached, Unreached{Part: t.label(), Why: why, Certain: certain})
-		}
-		check := func(i int, rule *flagfile.Rule) {
-			if rule == nil {
-				return
-			}
-			if t := (target{rule: i}); len(run.notReached(key, []target{t})) > 0 {
-				fr.NeverServed = append(fr.NeverServed, t.label())
-				why, certain := reasons.of(key, t)
-				add(t, why, certain)
-				return // its variations have the same reason
-			}
-			for _, t := range run.notReached(key, variationsOf(i, rule)) {
-				if servedBy(rule, t.variation) {
-					fr.NeverServed = append(fr.NeverServed, t.label())
-				}
-				why, certain := reasons.of(key, t)
-				add(t, why, certain)
-			}
-		}
 		for i := range def.Targeting {
-			check(i, &def.Targeting[i])
+			run.explainRule(key, fr, i, &def.Targeting[i])
 		}
-		check(defaultRule, def.DefaultRule)
+		if def.DefaultRule != nil {
+			run.explainRule(key, fr, defaultRule, def.DefaultRule)
+		}
+	}
+}
+
+func (run *run) explainRule(key string, fr *FlagReport, i int, rule *flagfile.Rule) {
+	missing := func(t target) bool { return len(run.notReached(key, []target{t})) > 0 }
+	add := func(t target, why string, certain, served bool) {
+		if served {
+			fr.NeverServed = append(fr.NeverServed, t.label())
+		}
+		fr.Unreached = append(fr.Unreached, Unreached{Part: t.label(), Why: why, Certain: certain})
+	}
+	whole, certain := target{rule: i}, true
+	hidden := missing(whole)
+	if hidden { // its variations have the same reason
+		var why string
+		why, certain = run.reasons.of(key, whole)
+		add(whole, why, certain, true)
+	} else {
+		for _, t := range run.notReached(key, variationsOf(i, rule)) {
+			why, certain := run.reasons.of(key, t)
+			add(t, why, certain, servedBy(rule, t.variation))
+		}
+	}
+	out := target{rule: i, out: true}
+	if !run.reasons.leavesOut(key, rule) || !missing(out) {
+		return
+	}
+	if why, sure := run.reasons.of(key, out); !hidden || certain && !sure {
+		add(out, why, sure, true)
 	}
 }
 
@@ -76,19 +84,49 @@ type reasons struct {
 	reading []string          // the gates being looked at, by brokenGate
 	limits  []string          // what the reason being written supposes about the users
 	certain map[string]string // what is sure, by flag and part
+	flags   map[string]*rules
+	writing map[string]bool // the flags whose formulas are being written
+	parents map[string]flagAnswers
+	broke   map[string]bool // the gates that are an error for every user
+	// unsure counts what can change when more users are compared.
+	unsure int
+	work   *budget
+}
+
+// reasonWork is the work spent on the reasons of a project, at most. It takes about ten seconds.
+var reasonWork int64 = 1_000_000_000 //nolint:gochecknoglobals // a constant that a test changes
+
+// share leaves the same work for each of the flags that are left, below a limit for all of them.
+func (rs *reasons) share(limit int64, flags int) {
+	rs.work.ended = false
+	rs.work.limit = rs.work.spent + max(0, limit-rs.work.spent)/int64(max(1, flags))
+}
+
+// supposing gives what f supposes about the users.
+func (rs *reasons) supposing(f func()) []string {
+	before := rs.limits
+	rs.limits = nil
+	f()
+	limits := rs.limits
+	rs.limits = before
+	return limits
 }
 
 func newReasons(run *run) *reasons {
 	return &reasons{
 		run: run, never: map[string]reason{}, known: map[string]knownResults{},
-		spreads: map[string]map[string]map[string]bool{}, certain: map[string]string{},
+		spreads: map[string]map[string]map[string]bool{}, certain: map[string]string{}, flags: map[string]*rules{},
+		writing: map[string]bool{},
+		parents: map[string]flagAnswers{}, broke: map[string]bool{}, work: &budget{},
 	}
 }
 
 // forget leaves out what was not sure: the last users can have shown more.
 func (rs *reasons) forget() {
-	maps.DeleteFunc(rs.never, func(_ string, r reason) bool { return r.why == "" })
+	maps.DeleteFunc(rs.never, func(_ string, r reason) bool { return r.why == "" && r.open })
 	maps.DeleteFunc(rs.known, func(_ string, r knownResults) bool { return !r.ok })
+	maps.DeleteFunc(rs.parents, func(_ string, r flagAnswers) bool { return !r.ok })
+	maps.DeleteFunc(rs.flags, func(_ string, r *rules) bool { return r.open })
 }
 
 // of is why, and remembers what is sure.
@@ -109,12 +147,39 @@ func (rs *reasons) of(key string, t target) (why string, certain bool) {
 type reason struct {
 	why    string
 	limits []string
+	// open tells that it can change when more users are compared, or that the work ended before its end.
+	open, ended bool
+}
+
+// remember looks for a reason once.
+func (rs *reasons) remember(id string, look func() string) string {
+	r, ok := rs.never[id]
+	if !ok {
+		rs.never[id] = reason{open: true} // for the flags that depend on each other
+		before, ended := rs.unsure, rs.work.ended
+		rs.work.ended = false
+		r.limits = rs.supposing(func() { r.why = look() })
+		r.ended = rs.work.ended
+		r.open = rs.unsure != before || r.ended
+		rs.never[id] = r
+		rs.work.ended = ended
+	}
+	if r.open {
+		rs.unsure++
+	}
+	rs.work.ended = rs.work.ended || r.ended && r.why == ""
+	rs.suppose(r.limits...)
+	return r.why
 }
 
 func (rs *reasons) why(key string, t target) (why string, certain bool) {
-	before := rs.limits
-	rs.limits = nil
+	before, ended := rs.limits, rs.work.ended
+	rs.limits, rs.work.ended = nil, false
 	why, certain = rs.search(key, t)
+	if why == NotFound && rs.work.ended {
+		why = NotSearched
+	}
+	rs.work.ended = rs.work.ended || ended
 	for _, limit := range rs.limits {
 		if certain && !strings.Contains(why, limit) {
 			why += limit
@@ -131,7 +196,9 @@ func (rs *reasons) why(key string, t target) (why string, certain bool) {
 
 // The reasons that are not certain.
 const (
-	NotFound    = "no user found"
+	NotFound = "no user found"
+	// NotSearched is for the projects with very long flags: such a part can also be one that nobody can reach.
+	NotSearched = NotFound + ", and the search for a reason stopped at its limit"
 	NotCompared = "users reached it, but their answers could not be compared"
 )
 
@@ -172,6 +239,9 @@ func (rs *reasons) search(key string, t target) (string, bool) {
 			return NotFound, false
 		case hasWeight(rule.Split, t.variation):
 			return "the variations before it already take 100%", true
+		case lastOfLaunchDarkly(rule.Split, t.variation):
+			return NotFound + ": its weight is 0, but the last variation also has the users that the rounding leaves, " +
+				"fewer than one in ten million", false
 		}
 		return "its weight is 0", true
 	}
@@ -180,160 +250,74 @@ func (rs *reasons) search(key string, t target) (string, bool) {
 	}
 	outcome := t
 	t.variation = ""
-	id := key + "\x00" + t.label()
-	known, ok := rs.never[id]
-	rs.suppose(known.limits...)
-	why := known.why
-	if !ok {
-		rs.never[id] = reason{} // for the flags that depend on each other
-		why = rs.whyNot(key, t)
-		if why != "" && rs.withoutUser(key, t) {
-			why = ""
+	why := rs.remember(key+"\x00"+t.label(), func() string {
+		why := rs.whyNot(key, t)
+		if why != "" && rs.withoutUser(rs.rules(key), t) {
+			return ""
 		}
-		rs.never[id] = reason{why, slices.Clone(rs.limits)}
+		return why
+	})
+	if why == "" && rule.Split != nil && (outcome.variation != "" || outcome.out) {
+		why = rs.few(key, outcome)
 	}
 	if why != "" {
 		return why, true
 	}
-	if outcome.variation != "" && rule.Split != nil {
-		if why = rs.few(key, outcome); why != "" {
-			return why, true
-		}
-	}
 	return NotFound, false
 }
 
-// withoutUser tells if an evaluation without any attribute reaches a part of a flag. The reasons are about users.
-func (rs *reasons) withoutUser(key string, t target) bool {
-	users := []map[string]any{nil, {}}
-	if rs.run.en.File.Source.Vendor == vendorFlipt && rs.run.onlyLocal() {
-		rs.suppose(locally)
-		users = []map[string]any{{fieldEngine: fliptLocal}}
-	}
-	for _, user := range users {
-		rule, outcome := labels(rs.run.en.Evaluate(key, user))
-		if t.label() == rule || t.label() == outcome {
-			return true
-		}
-	}
-	return false
+// lastOfLaunchDarkly finds the variation that also has the places after the last weight. When the weights are 100%
+// together, there is still the last place itself, because of the rounding.
+func lastOfLaunchDarkly(s *flagfile.Split, variation string) bool {
+	return strings.HasPrefix(s.Method, launchDarkly) && s.Buckets[len(s.Buckets)-1].Variation == variation
 }
 
 func (rs *reasons) proof(key string) *proof {
-	p := &proof{file: rs.run.en.File, ids: map[string]int{}, opposite: map[int]int{}, facts: map[int]*fact{},
-		rollouts: map[int]*flagfile.Condition{}}
+	p := newProof(rs.run.en.File, rs.work)
 	p.local = p.file.Source.Vendor == vendorFlipt && rs.run.onlyLocal()
 	p.full = func(s *flagfile.Split) bool { return rs.full(key, s) }
 	p.results = func(c *flagfile.Condition) (results, bool) {
 		return rs.ofCondition(engine.Scope{Flag: key, Segment: p.where}, c)
 	}
+	p.supposing, p.suppose = rs.supposing, rs.suppose
 	p.loops = p.file.Source.Vendor == vendorFlagsmith && loops(p.file, key, nil, map[string]bool{})
 	return p
 }
 
-// whyNot says why no user can reach a rule. It returns an empty text when one may exist.
+// whyNot says why no user can reach a rule, or be left out by its split. It returns an empty text when one may exist.
 func (rs *reasons) whyNot(key string, t target) string {
 	def, rule := rs.run.en.File.Flags[key], ruleOf(rs.run.en.File.Flags[key], t.rule)
-	if why := rs.whyNoRule(key, def); why != "" {
+	if why := rs.remember(key+"\x00", func() string { return rs.whyNoRule(key, def) }); why != "" {
 		return why
 	}
-	if rule.OnMiss == flagfile.OnMissNext && rule.Split != nil && rule.Flag == "" && !servesAny(rule.Split) &&
+	if !t.out && rule.OnMiss == flagfile.OnMissNext && rule.Split != nil && rule.Flag == "" && !servesAny(rule.Split) &&
 		rule.Split.Method != methodVariant { // Unleash then answers without a variant
 		return "every weight of its split is 0"
 	}
 	if rs.broken(rule.Flag, 0) {
 		return fmt.Sprintf("the flag %q that gives its answer is an error for every user", rule.Flag)
 	}
-	p := rs.proof(key)
-	own := allOf(p.condition(rule.If, true), p.share(rule.Split, true))
-	if !p.possible(own) {
-		return rs.impossible(key, p, rule.If)
+	r := rs.rules(key)
+	f, before := r.of(t)
+	rs.suppose(f.limits...)
+	own := allOf(f.match, f.share)
+	if t.out {
+		own = f.out
 	}
-	before := def.Targeting
-	if t.rule != defaultRule {
-		before = before[:t.rule]
-	}
-	var missed []formula
-	for i := range before {
-		if t.rule == defaultRule && rs.skips(key, p, &before[i], missed) {
-			return ""
+	if !r.possible(own) {
+		if t.out && r.possible(f.match) {
+			return "its split leaves nobody out"
 		}
-		miss := p.misses(&before[i])
-		if !p.possible(miss) {
-			if !p.possible(p.condition(before[i].If, true)) {
-				return ruleLabel(i) + " is an error for every user, and the flag stops there"
-			}
-			return ruleLabel(i) + " answers every user before it"
-		}
-		if !p.possible(allOf(own, miss)) {
-			return "every user who matches it also matches " + ruleLabel(i) + ", which answers first"
-		}
-		missed = append(missed, miss)
+		return rs.impossible(key, r.proof, rule.If)
 	}
-	if !p.possible(allOf(append(missed, own)...)) {
-		return "the rules before it answer every user who matches it"
+	if why := rs.blame(r, t, own, before); why != "" {
+		return why
 	}
-	if rs.fewPlaces(key, p, allOf(append(missed, own)...)) {
-		return "its conditions only accept a few users, and the rollouts leave all of them out"
+	if rs.fewPlaces(r, t, allOf(own, allOf(r.misses[:before]...))) {
+		return "its conditions only accept a few users, and the rollouts " + map[bool]string{
+			false: "leave all of them out", true: "take all of them"}[t.out]
 	}
 	return ""
-}
-
-// fewPlaces tells if a rule of Unleash only accepts a list of users, and if the rollouts, its own or the ones of the
-// rules before it, send all of them somewhere else.
-func (rs *reasons) fewPlaces(key string, p *proof, all formula) bool {
-	if len(p.rollouts) == 0 {
-		return false
-	}
-	type drawn struct {
-		id    int
-		match engine.Matcher
-	}
-	var rollouts []drawn
-	for _, id := range slices.Sorted(maps.Keys(p.rollouts)) {
-		c := p.rollouts[id]
-		byUser := slices.Contains([]string{"", stickinessDefault, fieldUserID}, c.Split.Attribute)
-		if !byUser || c.Split.Method != methodRollout {
-			continue
-		}
-		if match, err := rs.run.en.Matcher(c, engine.Scope{Flag: key}); err == nil {
-			rollouts = append(rollouts, drawn{id, match})
-		}
-	}
-	reaches := func(v any) bool {
-		if v == "" {
-			return true // Unleash uses another field, or draws a number
-		}
-		e, err := rs.run.en.Start(key, map[string]any{fieldUserID: v}, time.Now())
-		if err != nil {
-			return true
-		}
-		list := []formula{all}
-		for _, r := range rollouts {
-			ok, err := r.match(e)
-			if err != nil {
-				return true
-			}
-			kind := isFalse
-			if ok {
-				kind = isTrue
-			}
-			list = append(list, formula{kind: kind, id: r.id})
-		}
-		return p.possible(allOf(list...))
-	}
-	for _, id := range slices.Sorted(maps.Keys(p.facts)) {
-		if p.needs(id, "\x00"+fieldUserID, all) && !slices.ContainsFunc(p.facts[id].values, reaches) {
-			return true
-		}
-	}
-	return false
-}
-
-// skips tells if a user can go straight from a rule to the default rule.
-func (rs *reasons) skips(key string, p *proof, r *flagfile.Rule, missed []formula) bool {
-	return r.OnMiss == flagfile.OnMissDefault && r.Split != nil && !rs.full(key, r.Split) &&
-		p.possible(allOf(append(slices.Clone(missed), p.condition(r.If, true))...))
 }
 
 // whyNoRule says why the evaluation of a flag never comes to its rules.
@@ -353,34 +337,47 @@ func (rs *reasons) whyNoRule(key string, def *flagfile.Flag) string {
 	return contradictory(def.Requires)
 }
 
+// leavesOut tells if some users can match a rule without being in its split, or in its rollout. They get the off
+// variation, or the answer of a rule after it.
+func (rs *reasons) leavesOut(key string, rule *flagfile.Rule) bool {
+	if rule == nil || rule.Flag != "" {
+		return false
+	}
+	if _, rollout := rolloutOf(rs.run.en.File, rule); rollout != nil {
+		r, sure := ofRollout(vendorUnleash, rollout.Split)
+		return !sure || r.no
+	}
+	return rule.Split != nil && !rs.full(key, rule.Split)
+}
+
 // few finds the outcomes that the split of a rule gives to nobody, when the conditions only accept a few identifiers.
 func (rs *reasons) few(key string, t target) string {
 	def := rs.run.en.File.Flags[key]
 	rule := ruleOf(def, t.rule)
+	if _, rollout := rolloutOf(rs.run.en.File, rule); t.out && rollout != nil {
+		return "" // see fewPlaces
+	}
 	about, user := rs.identifier(rule.Split)
 	if user == nil {
 		return ""
 	}
-	p := rs.proof(key)
-	path := []formula{p.condition(rule.If, true)}
-	for i := range def.Targeting {
-		if i == t.rule {
-			break
-		}
-		if t.rule == defaultRule && def.Targeting[i].OnMiss == flagfile.OnMissDefault {
-			return ""
-		}
-		path = append(path, p.misses(&def.Targeting[i]))
+	r := rs.rules(key)
+	f, before := r.of(t)
+	if t.rule == defaultRule && slices.ContainsFunc(def.Targeting, func(r flagfile.Rule) bool {
+		return r.OnMiss == flagfile.OnMissDefault
+	}) {
+		return ""
 	}
+	path := allOf(f.match, allOf(r.misses[:before]...))
 	split, err := rs.run.en.Splitter(rule.Split, engine.Scope{Flag: key})
 	if err != nil {
 		return ""
 	}
-	for _, id := range slices.Sorted(maps.Keys(p.facts)) {
-		if !p.needs(id, about, allOf(path...)) {
-			continue
-		}
-		if !slices.ContainsFunc(p.facts[id].values, func(v any) bool {
+	for _, id := range r.lists(about, path) {
+		if !slices.ContainsFunc(r.facts[id].values, func(v any) bool {
+			if !rs.evaluated(&flagfile.Flag{}, 1) {
+				return true
+			}
 			e, err := rs.run.en.Start(key, user(v), time.Now())
 			if err != nil {
 				return true
@@ -389,8 +386,11 @@ func (rs *reasons) few(key string, t target) string {
 				return true // Unleash uses another field or draws a number, ConfigCat can see it as missing
 			}
 			got, ok, err := split(e)
-			return err != nil || ok && got.Variation == t.variation
+			return err != nil || ok != t.out && (t.out || got.Variation == t.variation)
 		}) {
+			if t.out {
+				return "its conditions only accept a few identifiers, and the split leaves none of them out"
+			}
 			return "its conditions only accept a few identifiers, and the split gives something else to all of them"
 		}
 	}

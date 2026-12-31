@@ -198,6 +198,9 @@ type fact struct {
 	null       bool            // a user without the attribute can match
 	answers    map[string]bool // of the flag that it reads: what the condition is for each one
 	order      [][]float64     // the values, when they are ordered. nil when one of them is not simple.
+
+	keyed           map[string]struct{} // see keySet
+	simple, legible truth               // see texts and readable
 }
 
 // factOf reads a condition. where is the segment that has it, if any.
@@ -548,19 +551,19 @@ func relation(a, b *fact) (implies, excludes bool) {
 // textRelation compares each value of a list of texts with another condition.
 func textRelation(a, b *fact) (implies, excludes bool) {
 	all, none := true, true
+	compare := b.comparer()
+	if compare == nil || !a.texts() || !b.readable() {
+		return false, false
+	}
 	for _, v := range a.values {
-		s, ok := v.(string)
-		if !ok || !simpleText.MatchString(s) {
-			return false, false
-		}
+		s, _ := v.(string)
 		if b.fold {
 			s = strings.ToLower(s)
 		}
-		match, known := b.matches(s)
-		if !known {
-			return false, false
+		match := compare(s)
+		if all, none = all && match, none && !match; !all && !none {
+			break
 		}
-		all, none = all && match, none && !match
 	}
 	return all, none
 }
@@ -573,20 +576,30 @@ func (f *fact) at(n float64) *fact {
 }
 
 func (f *fact) within(b *fact) bool {
+	values := b.keySet()
 	for _, k := range f.keys {
-		if !slices.Contains(b.keys, k) {
+		if _, ok := values[k]; !ok {
 			return false
 		}
 	}
 	return true
 }
 
-// matches compares a text of a user. known is false when the comparison is not one of texts.
-func (f *fact) matches(s string) (match, known bool) {
+// comparer compares a text of a user. It is nil when the comparison is not one of texts.
+func (f *fact) comparer() func(s string) bool {
 	var compare func(s, part string) bool
 	switch f.how {
 	case howEqual:
-		compare = func(s, part string) bool { return s == part }
+		list := map[string]struct{}{}
+		for _, v := range f.values {
+			if s, ok := v.(string); ok {
+				list[s] = struct{}{}
+			}
+		}
+		return func(s string) bool {
+			_, ok := list[s]
+			return ok
+		}
 	case howStarts:
 		compare = strings.HasPrefix
 	case howEnds:
@@ -594,36 +607,80 @@ func (f *fact) matches(s string) (match, known bool) {
 	case howContains:
 		compare = strings.Contains
 	default:
-		return false, false
+		return nil
 	}
-	for _, v := range f.values {
-		part, ok := v.(string)
-		if !ok || part != "" && !simpleText.MatchString(part) {
-			return false, false
-		}
-		match = match || compare(s, part)
+	return func(s string) bool {
+		return slices.ContainsFunc(f.values, func(v any) bool {
+			part, _ := v.(string)
+			return compare(s, part)
+		})
 	}
-	return match, true
 }
 
 // inTheOrder compares two parts of an ordered line, at each of their limits and between them.
 func inTheOrder(a, b *fact) (implies, excludes bool) {
-	limits := slices.Concat(a.order, b.order)
+	if len(a.order) == 1 && len(b.order) == 1 { // most of them have one value
+		return inTheOrderOfTwo(a, b)
+	}
+	limits := make([][]float64, 0, len(a.order)+len(b.order))
+	limits = append(append(limits, a.order...), b.order...)
 	slices.SortFunc(limits, slices.Compare)
 	limits = slices.CompactFunc(limits, slices.Equal)
 	implies, excludes = true, a.single && b.single
+	inA, inB := a.ordered(limits), b.ordered(limits)
 	for i := range 2*len(limits) + 1 { // odd numbers are the limits
-		has := func(f *fact) bool {
-			return slices.ContainsFunc(f.order, func(limit []float64) bool {
-				j, _ := slices.BinarySearchFunc(limits, limit, slices.Compare)
-				return isOrdered(f.how, cmp.Compare(i, 2*j+1))
-			})
-		}
-		if has(a) {
-			implies, excludes = implies && has(b), excludes && !has(b)
+		if inA(i) {
+			has := inB(i)
+			if implies, excludes = implies && has, excludes && !has; !implies && !excludes {
+				break
+			}
 		}
 	}
 	return implies, excludes
+}
+
+// inTheOrderOfTwo is inTheOrder for conditions with one value.
+func inTheOrderOfTwo(a, b *fact) (implies, excludes bool) {
+	limitA, limitB, last := 1, 1, 2
+	if c := slices.Compare(a.order[0], b.order[0]); c < 0 {
+		limitB, last = 3, 4
+	} else if c > 0 {
+		limitA, last = 3, 4
+	}
+	implies, excludes = true, a.single && b.single
+	for i := range last + 1 {
+		if isOrdered(a.how, cmp.Compare(i, limitA)) {
+			has := isOrdered(b.how, cmp.Compare(i, limitB))
+			implies, excludes = implies && has, excludes && !has
+		}
+	}
+	return implies, excludes
+}
+
+// ordered tells if a condition is true at a place of the line, when at least one of its values must match.
+func (f *fact) ordered(limits [][]float64) func(place int) bool {
+	least, most := 2*len(limits)+1, -1
+	places := make([]int, 0, 4) //nolint:mnd // most of them have one value
+	for _, limit := range f.order {
+		j, _ := slices.BinarySearchFunc(limits, limit, slices.Compare)
+		least, most = min(least, 2*j+1), max(most, 2*j+1)
+		if f.how == howEqual {
+			places = append(places, 2*j+1)
+		}
+	}
+	slices.Sort(places)
+	return func(place int) bool {
+		switch f.how {
+		case howEqual:
+			_, ok := slices.BinarySearch(places, place)
+			return ok
+		case howLess, howAtMost:
+			return isOrdered(f.how, cmp.Compare(place, most))
+		case howMore, howAtLeast:
+			return isOrdered(f.how, cmp.Compare(place, least))
+		}
+		return len(f.order) > 0 && (least != most || place != least) // different from one of them
+	}
 }
 
 func isOrdered(how string, c int) bool {
@@ -644,6 +701,12 @@ func isOrdered(how string, c int) bool {
 
 // follows tells what a condition says about another one, when it is true or false.
 func (f *fact) follows(value bool, other *fact) (known, result bool) {
+	return f.followsWith(value, other, relation)
+}
+
+func (f *fact) followsWith(
+	value bool, other *fact, relation func(a, b *fact) (implies, excludes bool),
+) (known, result bool) {
 	if f.about != other.about {
 		return false, false
 	}

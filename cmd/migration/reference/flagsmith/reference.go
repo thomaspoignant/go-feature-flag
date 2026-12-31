@@ -38,7 +38,22 @@ type Reference struct{}
 var (
 	_ prove.Reference  = Reference{}
 	_ prove.ReasonText = Reference{}
+	_ prove.Peer       = Reference{}
 )
+
+// Peer implements prove.Peer. The Go SDK and the Python core do not agree on the users whose place is exactly the
+// limit of a percentage, for example. By default our engine answers like the Python core, for the SDKs in remote
+// evaluation.
+func (Reference) Peer(user map[string]any) map[string]any {
+	user = maps.Clone(user)
+	if user == nil {
+		user = map[string]any{}
+	}
+	if user["engine"] = "go"; python() != "" {
+		delete(user, "engine")
+	}
+	return user
+}
 
 // ReasonIsText implements prove.ReasonText: the reason has the name of the segment, as people read it.
 func (Reference) ReasonIsText() {}
