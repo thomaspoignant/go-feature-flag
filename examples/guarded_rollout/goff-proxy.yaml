@@ -13,4 +13,6 @@ guard:
   prometheus:
     url: http://localhost:9090
   traces:
-    enabled: true # receives the traces on POST /v1/traces
+    # Receives the traces on POST /v1/traces. Whoever can send traces can influence a release: outside of a private
+    # network, add authorizedKeys.evaluation to require an API key.
+    enabled: true
