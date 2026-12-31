@@ -57,12 +57,12 @@
 //   - Node.js reads some values in its own way: spaces around the values of a constraint are removed, but not the ones
 //     of a list of users or addresses; IN [""] matches nobody; an empty text is the number 0; "0x0c", " 12", a date
 //     without a time and the version " 1.2.3" are valid; an inverted constraint whose own value is invalid is true.
-//   - rare values on which this service follows none of them: a version whose pre-release number has 20 digits or
-//     more, with SEMVER_LTE or SEMVER_GTE, and the currentTime "0".
 //     The answer here is again the one of two SDKs: NOT (NUM_LT 12) is false for a user whose value is an empty text,
 //     as in Node.js and Go, and true in Yggdrasil. The only values of users that are not read as in Node.js are the
 //     dates in the words of a language or in an order of their own ("May 6, 2031", "05/06/2031", "1"): here they are
 //     not valid;
+//   - rare values on which this service follows none of them: a version whose pre-release number has 20 digits or
+//     more, with SEMVER_LTE or SEMVER_GTE, and the currentTime "0";
 //   - Yggdrasil also reads "infinity" and "INF" as numbers, "2031-05-06T00:00:00 Z" and a second 60 as dates;
 //   - IN_CIDR: Node.js accepts a user whose address is a range, or has a zone (10.1.2.3/8, fe80::1%eth0); Yggdrasil
 //     ignores a range with spaces around it. \w, \d, \s and \b in REGEX also know the letters outside of ASCII there;
