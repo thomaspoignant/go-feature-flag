@@ -5,7 +5,6 @@ import (
 	"crypto/sha1" //nolint:gosec // the identifiers of git are SHA-1 hashes
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -144,5 +143,5 @@ func githubResult(resp *http.Response) error {
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		reason += " (is the token allowed to write the contents of the repository?)"
 	}
-	return errors.New(strings.TrimSpace(fmt.Sprintf("GitHub refused the commit with code %d: %s", resp.StatusCode, reason)))
+	return fmt.Errorf("GitHub refused the commit with code %d: %s", resp.StatusCode, reason)
 }

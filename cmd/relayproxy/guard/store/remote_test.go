@@ -162,8 +162,10 @@ func TestConfigMap(t *testing.T) {
 		if req.Method == http.MethodPut {
 			status := r.write(req, http.StatusConflict, func(body []byte) (string, bool) {
 				var got struct {
-					Metadata struct{ ResourceVersion string }
-					Data     map[string]string
+					Metadata struct {
+						ResourceVersion string `json:"resourceVersion"`
+					} `json:"metadata"`
+					Data map[string]string `json:"data"`
 				}
 				require.NoError(t, json.Unmarshal(body, &got))
 				assert.Equal(t, "kept", got.Data["other"])

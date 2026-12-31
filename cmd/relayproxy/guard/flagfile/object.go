@@ -78,10 +78,10 @@ func (o *object) replaceString(e *entry, value string) splice {
 }
 
 func (o *object) quoteLike(quote byte, value string) string {
-	switch {
-	case quote == '"':
+	switch quote {
+	case '"':
 		return jsonString(value)
-	case quote == '\'':
+	case '\'':
 		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 	default:
 		return o.scalar(value)
@@ -133,7 +133,7 @@ func (o *object) remove(e *entry) splice {
 	}
 	// The first field of a list item is on the line of the dash, what follows takes its place.
 	end := e.end
-	for end < len(o.text) && bytes.IndexByte([]byte(" \r\n"), o.text[end]) >= 0 {
+	for end < len(o.text) && strings.IndexByte(" \r\n", o.text[end]) >= 0 {
 		end++
 	}
 	return splice{e.start, end, ""}

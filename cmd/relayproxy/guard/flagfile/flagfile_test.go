@@ -364,7 +364,7 @@ func TestApply_KeepsComments(t *testing.T) {
 
 func TestApply_Reason(t *testing.T) {
 	for _, format := range []string{"yaml", "json"} {
-		content := map[string]string{"yaml": yamlFile, "json": strings.Replace(jsonFile, `"name": "beta"`, `"name": "beta"`, 1)}[format]
+		content := map[string]string{"yaml": yamlFile, "json": jsonFile}[format]
 		rule := map[string]string{"yaml": "", "json": "beta"}[format]
 		for in, want := range map[string]string{
 			"line 1\nline 2\x00\x7f\u2028":   "line 1 line 2",
@@ -408,6 +408,8 @@ func TestApply_Refused(t *testing.T) {
 			"\nx: {variations: {old: 1, new: 2}, defaultRule: {percentage: *p}}", "anchor"},
 		"the percentage is merged": {"yaml", "", "x: {variations: {old: 1}, defaultRule: &r {percentage: {old: 100}}}\n" +
 			flagG + "    <<: *r\n    " + guard, "still has a percentage"},
+		"valid but odd syntax": {"yaml", "", flagG + "    " + strings.Replace(guard, "metrics: ", "x:: [a], metrics: ", 1),
+			"could not locate"},
 		"same names": {"yaml", "r1", "g: {variations: {old: 1, new: 2}, defaultRule: {variation: old}, targeting: [{name: r1, " +
 			guard + "}, {name: r1, variation: old}]}", "several"},
 		"schedule": {"yaml", "", flagG + "    " + guard +

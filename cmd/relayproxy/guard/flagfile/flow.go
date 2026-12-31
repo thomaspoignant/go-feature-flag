@@ -54,6 +54,9 @@ func scanObject(text []byte, pos int) ([]entry, error) {
 		if err != nil {
 			return nil, err
 		}
+		if e.end <= pos {
+			return nil, errSyntax // not a field: never loop on it
+		}
 		entries = append(entries, e)
 		pos = e.end
 	}
@@ -84,8 +87,8 @@ func scanKey(text []byte, pos int) int {
 		return skipQuoted(text, pos)
 	}
 	end := pos
-	for ; end < len(text) && bytes.IndexByte([]byte(",{}[]\n"), text[end]) < 0; end++ {
-		if text[end] == ':' && (end+1 == len(text) || bytes.IndexByte([]byte(" \t\r\n,{}[]"), text[end+1]) >= 0) {
+	for ; end < len(text) && strings.IndexByte(",{}[]\n", text[end]) < 0; end++ {
+		if text[end] == ':' && (end+1 == len(text) || strings.IndexByte(" \t\r\n,{}[]", text[end+1]) >= 0) {
 			break
 		}
 	}
@@ -103,8 +106,12 @@ func scanItems(text []byte, pos int) ([]int, error) {
 			pos++
 			continue
 		}
+		end := skipValue(text, pos)
+		if end <= pos {
+			return nil, errSyntax // not an item: never loop on it
+		}
 		items = append(items, pos)
-		pos = skipValue(text, pos)
+		pos = end
 	}
 	return items, nil
 }
@@ -134,7 +141,7 @@ func skipValue(text []byte, pos int) int {
 		pos++
 		if !isSpace(c) {
 			end = pos
-			tokenStart = bytes.IndexByte([]byte("{[,:"), c) >= 0
+			tokenStart = strings.IndexByte("{[,:", c) >= 0
 		}
 	}
 	return end
