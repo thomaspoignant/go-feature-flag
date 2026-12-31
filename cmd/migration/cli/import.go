@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -106,7 +107,9 @@ func importOne(cmd *cobra.Command, v vendors.Vendor, env vendors.Environment, ba
 	if err != nil {
 		return err
 	}
-	file.Source.Environment, file.Source.Project = env.Name, env.Project
+	// The name in the document comes first: conditions can read it, and the label of --key can be another one.
+	file.Source.Environment = cmp.Or(file.Source.Environment, env.Name)
+	file.Source.Project = cmp.Or(file.Source.Project, env.Project)
 	file.Source.ImportedAt = time.Now().UTC().Truncate(time.Second)
 	flags, original := base+".yaml", base+".original.json"
 	if !force {

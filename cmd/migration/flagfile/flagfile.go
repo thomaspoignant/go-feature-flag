@@ -37,8 +37,9 @@ type File struct {
 
 // Source says where the flags come from. Vendor selects the dialect used to evaluate the file.
 type Source struct {
-	Vendor      string `json:"vendor" yaml:"vendor"`
-	Project     string `json:"project,omitempty" yaml:"project,omitempty"`
+	Vendor  string `json:"vendor" yaml:"vendor"`
+	Project string `json:"project,omitempty" yaml:"project,omitempty"`
+	// Environment is the name in the document of the vendor. The segments of Flagsmith can read it.
 	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
 	// Version is the version of the vendor's server, when the answers of its API depend on it.
 	Version    string    `json:"version,omitempty" yaml:"version,omitempty"`

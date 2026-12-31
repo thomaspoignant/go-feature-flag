@@ -205,6 +205,8 @@ OpenFeature providers do not know these fields.
   the ones of `--users`, so that both sides follow the same evaluator (it removes it for the Python core). They differ for
   the users whose place is exactly the limit of a percentage, about 1 in 10,000 for each limit: the Go SDK even gives an
   option of 0% to the first place. Some malformed documents are refused, others are accepted with a warning.
+- Flagsmith: segments can read the name of the environment, which is `source.environment` in the flag file. Keep the name
+  that Flagsmith uses. Files imported before 1 January 2027 have the label given to `--key`: import them again.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
 - Unleash, browsers without a proxy in front of the service: the address of a user is written `10.0.0.1`, as Edge does. An
