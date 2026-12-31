@@ -1,0 +1,12 @@
+[
+  {"name": "errors-20pct", "kind": "error", "size": 0.2, "share": 1, "onset": 0, "ramp": 0, "rps": 60, "swing": 0},
+  {"name": "errors-5pct-late", "kind": "error", "size": 0.05, "share": 1, "onset": 25, "ramp": 0, "rps": 80, "swing": 0.2},
+  {"name": "slower-x1.8", "kind": "latency", "size": 1.8, "share": 1, "onset": 0, "ramp": 0, "rps": 60, "swing": 0},
+  {"name": "hang-30pct-of-users", "kind": "hang", "size": 1, "share": 0.3, "onset": 10, "ramp": 0, "rps": 60, "swing": 0},
+  {"name": "crash-late", "kind": "crash", "size": 1, "share": 1, "onset": 30, "ramp": 0, "rps": 60, "swing": 0},
+  {"name": "conversion-minus-60pct", "kind": "conversion", "size": 0.6, "share": 1, "onset": 0, "ramp": 0, "rps": 80, "swing": 0},
+  {"name": "payment-dependency", "kind": "dependency", "size": 0.5, "share": 1, "onset": 5, "ramp": 20, "rps": 60, "swing": 0},
+  {"name": "shared-pool", "kind": "shared", "size": 1, "share": 1, "onset": 0, "ramp": 0, "rps": 60, "swing": 0},
+  {"name": "healthy", "kind": "none", "size": 0, "share": 0, "onset": 0, "ramp": 0, "rps": 60, "swing": 0.3},
+  {"name": "unrelated-incident", "kind": "error", "size": 0.15, "share": 1, "onset": 25, "ramp": 0, "rps": 60, "swing": 0, "both": true}
+]
