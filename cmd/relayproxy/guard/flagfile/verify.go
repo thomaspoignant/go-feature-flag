@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"gopkg.in/yaml.v3"
@@ -70,15 +71,19 @@ func verifyState(content []byte, format string, target candidate, want outcome) 
 		if c.index != target.index || c.err != nil {
 			continue
 		}
-		got, state := c.rule.Guarded.plan.State, want.state
-		if got != nil && got.Started.Equal(state.Started) && got.Since.Equal(state.Since) {
-			state.Started, state.Since = got.Started, got.Since
-			if *got == state && c.rule.Guarded.plan.From == want.from {
-				return nil
-			}
+		got := c.rule.Guarded.plan.State
+		if got != nil && sameState(*got, want.state) && c.rule.Guarded.plan.From == want.from {
+			return nil
 		}
 	}
 	return errors.New("the state is not the expected one")
+}
+
+// sameState compares the fields that Apply writes. A field it does not know must not block a rollback, a test checks
+// that it knows them all.
+func sameState(a, b engine.State) bool {
+	return a.Status == b.Status && a.Step == b.Step && a.Percentage == b.Percentage && a.Reason == b.Reason &&
+		a.Started.Equal(b.Started) && a.Since.Equal(b.Since)
 }
 
 // sameElsewhere compares the files without the fields that Apply writes.
