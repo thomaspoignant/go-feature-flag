@@ -1,0 +1,124 @@
+// Package sim runs guarded releases against a simulated service, in simulated time. Requests are drawn one by one from
+// a population of users, because what makes a canary hard to judge is that a few users send most of the requests.
+package sim
+
+import (
+	"time"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
+)
+
+// Service is the application the release is made on.
+type Service struct {
+	RPS         float64 `json:"rps"`         // average requests per second
+	Users       int     `json:"users"`       // users active at the same time
+	HeavyTail   float64 `json:"heavyTail"`   // sigma of the log-normal request rate of the users, 0 is uniform
+	Churn       float64 `json:"churn"`       // share of the users replaced every second
+	ErrorRate   float64 `json:"errorRate"`   // share of failed requests
+	BrokenUsers float64 `json:"brokenUsers"` // share of the users whose requests fail 100 times more often
+	LatencyMS   float64 `json:"latencyMs"`   // median duration
+	Spread      float64 `json:"spread"`      // sigma of the log-normal duration
+	Conversion  float64 `json:"conversion"`  // share of the requests that convert
+}
+
+// Effect is something that happens during the release.
+type Effect struct {
+	// At is counted from the first exposed user, Duration 0 lasts forever.
+	At       Duration `json:"at"`
+	Duration Duration `json:"duration"`
+	// Ramp is the time the effect takes to reach its full size.
+	Ramp Duration `json:"ramp"`
+	// Both hits the two variations (an incident that the release does not cause).
+	Both bool `json:"both"`
+	// FromLoad only triggers once this percentage of the audience has the new variation. If Shared, both variations suffer.
+	FromLoad float64 `json:"fromLoad"`
+	Shared   bool    `json:"shared"`
+	// Share of the users that are affected, 0 is everybody.
+	Share float64 `json:"share"`
+
+	Errors     float64 `json:"errors"`     // additional probability to fail
+	Slower     float64 `json:"slower"`     // multiplies the duration, 0 does nothing
+	Conversion float64 `json:"conversion"` // relative drop, 1 loses all of them
+	Silent     float64 `json:"silent"`     // probability that a request never reports
+	Traffic    float64 `json:"traffic"`    // multiplies the traffic (only with Both), 0 does nothing
+}
+
+// Scenario is a release and what goes wrong with it.
+type Scenario struct {
+	Name    string  `json:"name"`
+	Service Service `json:"service"`
+	// Swing is the amplitude of the traffic over SwingPeriod, 0.5 goes from half to one and a half of the average.
+	Swing       float64  `json:"swing"`
+	SwingPeriod Duration `json:"swingPeriod"`
+	Effects     []Effect `json:"effects"`
+	// Harmful is true when at least one effect is a reason to undo the release.
+	Harmful bool `json:"harmful"`
+	// Blackouts are when the metrics store does not answer, counted from the first exposed user.
+	Blackouts []Window `json:"blackouts"`
+}
+
+// Window is a period of the release.
+type Window struct {
+	At       Duration `json:"at"`
+	Duration Duration `json:"duration"`
+}
+
+// Setup is how the release is run.
+type Setup struct {
+	Steps        []float64     `json:"steps"`
+	StepDuration time.Duration `json:"stepDuration"`
+	// Tick is the time between two reads of the telemetry, Lag the time a request needs to be readable.
+	Tick time.Duration `json:"tick"`
+	Lag  time.Duration `json:"lag"`
+	// Propagation is the time between a decision and the last evaluation of the previous percentage.
+	Propagation time.Duration `json:"propagation"`
+	// PerUser is true when the telemetry comes from traces that carry the user, false for plain counters.
+	PerUser bool `json:"perUser"`
+	// FalseRollback is passed to the plan.
+	FalseRollback float64 `json:"falseRollback"`
+}
+
+// WithDefaults returns a setup with a value for every field.
+func (s Setup) WithDefaults() Setup {
+	if len(s.Steps) == 0 {
+		s.Steps = []float64{1, 5, 25, 50, 100}
+	}
+	if s.StepDuration == 0 {
+		s.StepDuration = 2 * time.Minute
+	}
+	if s.Tick == 0 {
+		s.Tick = time.Second
+	}
+	if s.Lag == 0 {
+		s.Lag = 2 * time.Second
+	}
+	if s.Propagation == 0 {
+		s.Propagation = 2 * time.Second
+	}
+	return s
+}
+
+// Plan is the plan of the guarded release of a setup.
+func (s Setup) Plan() engine.Plan {
+	return engine.Plan{
+		Steps: s.Steps, StepDuration: s.StepDuration, FalseRollback: s.FalseRollback, PerUser: s.PerUser,
+		Metrics: []engine.MetricPlan{
+			{Name: "errors", Kind: engine.KindErrors},
+			{Name: "latency", Kind: engine.KindLatency},
+			{Name: "conversion", Kind: engine.KindConversion},
+		},
+	}.WithDefaults()
+}
+
+// Duration is a time.Duration written as a string in JSON.
+type Duration time.Duration
+
+// MarshalText implements encoding.TextMarshaler.
+func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	*d = Duration(v)
+	return err
+}
