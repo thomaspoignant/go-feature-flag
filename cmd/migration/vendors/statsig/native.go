@@ -1,8 +1,10 @@
 package statsig
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -248,11 +250,23 @@ func toExtra(v any) map[string]any {
 	return m
 }
 
-// fromExtra is the reverse of toExtra. An edited field with a wrong type is an error.
+// ownExtra are the extra fields that are not sent to the SDKs as they are.
+//
+//nolint:gochecknoglobals
+var ownExtra = []string{extraOriginal, extraFields, extraSeal, extraDisabled, extraHidden, extraNotAList}
+
+// fromExtra is the reverse of toExtra. A name that does not exist, or a wrong type, is an error.
 func fromExtra(extra map[string]any, v any) error {
-	data, err := json.Marshal(extra)
+	sent := map[string]any{}
+	maps.Copy(sent, extra)
+	for _, name := range ownExtra {
+		delete(sent, name)
+	}
+	data, err := json.Marshal(sent)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, v)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(v)
 }

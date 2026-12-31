@@ -35,9 +35,9 @@ func (im *importer) coreCondition(key, kind, op string, c *nativeCondition) {
 	case kind == kindEnvironment && name != field:
 		im.differf(key, "the shared core and the legacy Python SDK do not find the environment field %q written in lower "+
 			"case by the user", c.Field)
-	case kind == kindUserField && slices.Contains([]string{"user_id", "app_version", "user_agent"}, field):
+	case kind == kindUserField && slices.Contains([]string{snakeUserID, snakeAppVersion, snakeUserAgent}, field):
 		im.differf(key, "for the field %q, other SDKs can read a custom attribute before the field of the user", c.Field)
-	case kind == kindUserField && (field == "ipaddress" || field == "ip_address"):
+	case kind == kindUserField && (field == lowerIPAddress || field == snakeIPAddress):
 		im.differf(key, "the shared core does not know that the field %q is the IP address", c.Field)
 	}
 	im.coreOperator(key, kind, op, c)
@@ -79,7 +79,7 @@ func (im *importer) coreOperator(key, kind, op string, c *nativeCondition) {
 				"shared core", op)
 		}
 		if s, ok := c.TargetValue.(string); ok {
-			if _, err := strconv.ParseFloat(s, 64); err == nil || s == "true" || s == "false" {
+			if _, err := strconv.ParseFloat(s, 64); err == nil || s == "true" || s == jsonFalse {
 				im.differf(key, "%q compared to an attribute that is not a text is only equal for the shared core", s)
 			}
 		} else if _, isNumber := c.TargetValue.(float64); !isNumber {

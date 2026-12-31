@@ -22,6 +22,8 @@ const (
 	fieldOverrides    = "override_rules"
 )
 
+// renderV2 writes the document for a file that was resolved, the one of an engine.
+//
 //nolint:gocognit // the parts of the document share one table of conditions, filled in order
 func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 	d, err := render(file)
@@ -30,7 +32,7 @@ func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 	}
 	d["time"] = []byte(strconv.FormatInt(now, 10))
 	table := map[string]json.RawMessage{}
-	for prefix, field := range specFields {
+	for _, field := range specFields {
 		var list []fields
 		if json.Unmarshal(d[field], &list) != nil || list == nil {
 			continue // Statsig did not write a list of flags
@@ -43,9 +45,6 @@ func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 			}
 			name := ""
 			_ = json.Unmarshal(spec["name"], &name)
-			if f := file.Flags[prefix+name]; f != nil && switchedOff(f) {
-				spec["rules"] = json.RawMessage("[]") // the core reads the rules of a disabled flag
-			}
 			spec["rules"] = shareConditions(spec["rules"], table)
 			if len(spec["rules"]) == 0 {
 				delete(spec, "rules")
@@ -187,7 +186,7 @@ func withoutOverrides(d fields, file *flagfile.File) {
 		return
 	}
 	for key, f := range file.Flags {
-		if _, name := splitKey(key); offByHand(f) {
+		if _, name := splitKey(key); switchedOff(f) {
 			delete(overrides, name)
 		}
 	}

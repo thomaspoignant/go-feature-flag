@@ -259,15 +259,15 @@ func completeUser(user map[string]any, stableID string, r *http.Request) map[str
 		user = map[string]any{}
 	}
 	delete(user, appKey)
-	if text(user, "ip") == "" {
+	if text(user, fieldIP) == "" {
 		ip, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
 		if ip = strings.TrimSpace(ip); ip == "" {
 			ip, _, _ = net.SplitHostPort(r.RemoteAddr)
 		}
-		user["ip"] = ip
+		user[fieldIP] = ip
 	}
-	if ua := r.UserAgent(); text(user, "userAgent") == "" && ua != "" {
-		user["userAgent"] = ua
+	if ua := r.UserAgent(); text(user, fieldUserAgent) == "" && ua != "" {
+		user[fieldUserAgent] = ua
 	}
 	if stableID != "" {
 		ids, _ := user[fieldCustomIDs].(map[string]any)

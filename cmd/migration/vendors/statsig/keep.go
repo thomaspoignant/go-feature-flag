@@ -29,6 +29,8 @@ func (im *importer) keepDocument(d *nativeSpecs) error {
 		im.exactName(fieldsOf(d.text), fieldAutotunes)
 	}
 	keep(&im.file.Extra, original.text(), written)
+	sealDocument(&im.file.Extra, written)
+	doc := newDocument(im.file)
 	for prefix, specs := range map[string][]nativeSpec{
 		prefixGate: d.FeatureGates, prefixConfig: d.DynamicConfigs, prefixLayer: d.LayerConfigs,
 	} {
@@ -38,10 +40,10 @@ func (im *importer) keepDocument(d *nativeSpecs) error {
 		}
 		for name, i := range last {
 			key := prefix + name
-			if err := keepSpec(key, im.file.Flags[key], &specs[i]); err != nil {
+			if err := doc.keepSpec(key, im.file.Flags[key], &specs[i]); err != nil {
 				return fmt.Errorf("flag %q: %w", key, err)
 			}
-			im.verify(key, specs[i].text)
+			im.verify(doc, key, specs[i].text)
 		}
 	}
 	for name, c := range d.CMABConfigs {
@@ -55,7 +57,9 @@ func (im *importer) keepDocument(d *nativeSpecs) error {
 			return fmt.Errorf("flag %q: %w", key, err)
 		}
 		keep(&f.Extra, c.text, written)
-		im.verify(key, c.text)
+		word, problem := doc.autotuneProblem(key, f)
+		protect(&f.Extra, written, key, word, problem)
+		im.verify(doc, key, c.text)
 	}
 	return nil
 }
@@ -69,65 +73,71 @@ func (im *importer) exactName(document fields, name string) {
 }
 
 // verify warns when a flag is not written back exactly as it was.
-func (im *importer) verify(key string, original json.RawMessage) {
-	written, err := flagText(key, im.file.Flags[key])
+func (im *importer) verify(doc *document, key string, original json.RawMessage) {
+	written, err := doc.flag(key, im.file.Flags[key])
 	if err != nil || !same(sorted(original), sorted(written)) {
 		im.warnf(key, "Statsig wrote it in a way that is not kept exactly: SDKs that see the difference can change")
 	}
 }
 
-func keepSpec(key string, f *flagfile.Flag, s *nativeSpec) error {
-	written, err := specText(key, f)
-	if err != nil {
-		return err
-	}
-	original := s.text
-	if len(f.Targeting) > 0 {
-		original = without(original, "rules")
-	}
-	keep(&f.Extra, original, written)
+func (d *document) keepSpec(key string, f *flagfile.Flag, s *nativeSpec) error {
+	wrongType := !isGate(key) && typeIsWrong(fieldsOf(s.text))
 	for i := range f.Targeting {
-		if err := keepRule(key, f, &f.Targeting[i], &s.Rules[i]); err != nil {
+		if err := d.keepRule(key, wrongType, f, &f.Targeting[i], &s.Rules[i]); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
 	}
-	return nil
-}
-
-func keepRule(key string, f *flagfile.Flag, r *flagfile.Rule, n *nativeRule) error {
-	written, err := ruleText(key, f, r)
+	ours, err := d.specText(key, f, wrongType)
 	if err != nil {
 		return err
 	}
-	keep(&r.Extra, without(n.text, fieldConditions), written)
-	if fieldsOf(n.text) == nil {
-		return nil // the whole rule is kept
+	if len(f.Targeting) > 0 {
+		keep(&f.Extra, without(s.text, "rules"), without(ours, "rules"))
+	} else {
+		keep(&f.Extra, s.text, ours)
 	}
-	shape, err := keepConditions(r, fieldsOf(n.text)[fieldConditions], n.Conditions)
-	if err != nil || shape == nil {
+	protect(&f.Extra, ours, key, "", specProblem(f))
+	return nil
+}
+
+func (d *document) keepRule(key string, wrongType bool, f *flagfile.Flag, r *flagfile.Rule, n *nativeRule) error {
+	shape, err := d.keepConditions(key, r, fieldsOf(n.text)[fieldConditions], n.Conditions)
+	if err != nil {
 		return err
 	}
-	if r.Extra == nil {
-		r.Extra = map[string]any{}
+	conditions, err := d.conditions(key, r.If)
+	if err != nil {
+		return err
 	}
-	original, _ := r.Extra[extraOriginal].(map[string]any)
-	if original == nil {
-		original = map[string]any{}
-		r.Extra[extraOriginal] = original
+	ours, err := ruleText(key, f, r, conditions)
+	if err != nil {
+		return err
 	}
-	original[fieldConditions] = shape
+	keep(&r.Extra, without(n.text, fieldConditions), without(ours, fieldConditions))
+	if fieldsOf(n.text) != nil && shape != nil {
+		original, _ := r.Extra[extraOriginal].(map[string]any)
+		if original == nil {
+			original = map[string]any{}
+			set(&r.Extra, extraOriginal, original)
+		}
+		original[fieldConditions] = shape
+	}
+	word, problem := d.ruleProblem(key, r)
+	protect(&r.Extra, ours, whereRule(key, wrongType), word, problem)
 	return nil
 }
 
 // keepConditions returns what merge needs to write the list of the conditions, nil when it needs nothing.
-func keepConditions(r *flagfile.Rule, text json.RawMessage, list []nativeCondition) (any, error) {
+func (d *document) keepConditions(key string, r *flagfile.Rule, text json.RawMessage, list []nativeCondition,
+) (any, error) {
 	if len(list) == 0 {
 		return textToKeep(text), nil
 	}
-	left := conditionsOf(r.If)
-	if len(left) == 0 && len(list) == 1 && same(list[0].text, publicCondition()) {
+	all := conditionsOf(r.If)
+	if len(all) == 0 && len(list) == 1 && same(list[0].text, publicCondition()) {
 		return nil, nil //nolint:nilnil // documented
 	}
+	left := all
 	shape, always := make([]any, 0, len(list)), false
 	for i := range list {
 		if (&importer{}).condition(&list[i]) == nil {
@@ -135,11 +145,13 @@ func keepConditions(r *flagfile.Rule, text json.RawMessage, list []nativeConditi
 			continue
 		}
 		shape = append(shape, "")
-		written, err := conditionText(left[0])
+		ours, err := conditionText(left[0])
 		if err != nil {
 			return nil, err
 		}
-		keep(&left[0].Extra, list[i].text, written)
+		keep(&left[0].Extra, list[i].text, ours)
+		word, problem := d.conditionProblem(key, left[0], all)
+		protect(&left[0].Extra, ours, key, word, problem)
 		left = left[1:]
 	}
 	if !always {

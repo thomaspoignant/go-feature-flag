@@ -54,8 +54,9 @@ const (
 
 // Texts of the values of a document.
 const (
-	jsonNull = "null"
-	jsonTrue = "true"
+	jsonNull  = "null"
+	jsonTrue  = "true"
+	jsonFalse = "false"
 )
 
 // Operators that are not the ones of a Statsig condition.
@@ -97,8 +98,9 @@ const (
 	typeGate   = "feature_gate"
 	// extraNotAList marks a condition whose document has one value where the operator needs a list.
 	extraNotAList = "notAList"
+	extraVersion  = "version"
 	// extraDisabled marks a flag that is disabled in Statsig. The SDKs built on the shared core still evaluate the
-	// rules of such a flag, so they keep receiving them. They do not receive the rules of a flag disabled in the file.
+	// rules of such a flag, so they keep receiving them. "disable: true" is another thing: off in every SDK.
 	extraDisabled = "disabledInStatsig"
 	// extraHidden has the autotunes that have the name of a config.
 	extraHidden = "hiddenAutotunes"
@@ -193,9 +195,17 @@ func (im *importer) lists(d *nativeSpecs) {
 		}
 	}
 	for name, ids := range d.IDListContents {
-		values := make([]any, len(ids))
-		for i, id := range ids {
-			values[i] = id
+		values, wrong := make([]any, 0, len(ids)), 0
+		for _, id := range ids {
+			if isHashedID(id) {
+				values = append(values, id)
+			} else {
+				wrong++
+			}
+		}
+		if wrong > 0 {
+			im.warnings = append(im.warnings, vendors.Warning{Segment: name, Message: fmt.Sprintf(
+				"%d ids of this list are not hashed ids: they are left out, no user could match them", wrong)})
 		}
 		im.file.Segments[name] = &flagfile.Segment{
 			Rules: []flagfile.SegmentRule{{If: &flagfile.Condition{Op: opHashedID, Values: values}}},
@@ -246,7 +256,7 @@ func (im *importer) hide(name string, c *nativeCMAB) {
 
 func (im *importer) spec(key string, s *nativeSpec) *flagfile.Flag {
 	f := &flagfile.Flag{
-		Variations: map[string]any{}, Disable: !s.Enabled, Extra: toExtra(s.nativeSpecSettings),
+		Variations: map[string]any{}, Extra: toExtra(s.nativeSpecSettings),
 	}
 	vs := variations{f}
 	off := ""
@@ -259,10 +269,7 @@ func (im *importer) spec(key string, s *nativeSpec) *flagfile.Flag {
 	f.OffVariation = &off
 	f.DefaultRule = &flagfile.Rule{Variation: &off}
 	if !s.Enabled {
-		if f.Extra == nil {
-			f.Extra = map[string]any{}
-		}
-		f.Extra[extraDisabled] = true
+		set(&f.Extra, extraDisabled, true)
 	}
 	keepUnknown(&f.Extra, fieldsOf(s.text), knownSpec)
 	for i := range s.Rules {
@@ -377,7 +384,10 @@ func (im *importer) condition(c *nativeCondition) *flagfile.Condition {
 
 func (im *importer) autotune(key string, c *nativeCMAB) *flagfile.Flag {
 	f := &flagfile.Flag{
-		Variations: map[string]any{}, Disable: !c.Enabled || len(c.Groups) == 0, Extra: toExtra(c.nativeSpecSettings),
+		Variations: map[string]any{}, Extra: toExtra(c.nativeSpecSettings),
+	}
+	if !c.Enabled || len(c.Groups) == 0 {
+		set(&f.Extra, extraDisabled, true)
 	}
 	vs := variations{f}
 	f.OffVariation = flagfile.Ptr(vs.add(variationDefault, object(c.DefaultValue)))

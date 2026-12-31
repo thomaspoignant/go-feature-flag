@@ -121,8 +121,9 @@ type oddValues struct {
 
 func oddValuesOf(file *flagfile.File) oddValues {
 	out := oddValues{map[string]bool{}, map[string]map[string]any{}, map[string]bool{}}
+	d := newDocument(file)
 	for key, f := range file.Flags {
-		raw, err := flagText(key, f)
+		raw, err := d.flag(key, f)
 		if err != nil || isGate(key) {
 			continue // Render already refuses the file
 		}
@@ -319,6 +320,9 @@ func (ev *evaluation) layer(flag, name string) layerAnswer {
 	d, experiment := ev.eval(prefixConfig+r.delegate), ev.file.Flags[prefixConfig+r.delegate]
 	out.AllocatedExperimentName = ev.hash(r.delegate)
 	out.IsUserInExperiment = flagfile.Ptr(d.experiment != nil && *d.experiment)
+	if experiment == nil {
+		return out
+	}
 	out.IsExperimentActive = flagOf(experiment, "isActive")
 	out.GroupName = d.group
 	if p := parameters(experiment); len(p) > 0 {
@@ -437,6 +441,9 @@ func (ev *evaluation) unsupported(c *flagfile.Condition) bool {
 		return true
 	}
 	if c.Op == opInSegment || c.Op == opNotInSegment {
+		if first(c.Values) == nil {
+			return true
+		}
 		u, err := parseUser(ev.user)
 		return err != nil || get(&engine.Eval{Prepared: u}) == nil // the only failure that depends on the user
 	}

@@ -106,6 +106,11 @@ func TestImportConditions(t *testing.T) {
 			file, warnings, err := statsig.Vendor{}.Import([]byte(gate(tt.condition)))
 			require.NoError(t, err)
 			rule := file.Flags["gate:g"].Targeting[0]
+			if rule.If != nil && rule.If.Extra != nil {
+				if delete(rule.If.Extra, "asImported"); len(rule.If.Extra) == 0 {
+					rule.If.Extra = nil
+				}
+			}
 			assert.Equal(t, tt.want, rule.If)
 			if tt.warning == "" {
 				assert.Empty(t, warnings)
@@ -136,7 +141,7 @@ func TestImportWarnings(t *testing.T) {
 		{"override rule", `{"has_updates":true,"override_rules":{"r":{}}}`, `the override rule r has no "idType"`},
 		{"wrong type", `{"has_updates":true,"feature_gates":[{"name":5}]}`, "refuses the whole document"},
 		{"not a rule", config(`"rules":[5]`), "a rule is not an object"},
-		{"disabled", strings.Replace(gate(""), `"enabled":true`, `"enabled":false`, 1), "disabled and has rules"},
+		{"disabled", strings.Replace(gate(""), `"enabled":true`, `"enabled":false`, 1), "disabled in Statsig and has rules"},
 		{"default of a gate", strings.Replace(gate(""), `"defaultValue":false`, `"defaultValue":true`, 1), "default value"},
 		{"rule giving false", strings.Replace(gate(""), `"returnValue":true`, `"returnValue":false`, 1), "gives false"},
 		{"no type of id", strings.Replace(gate(""), `"idType":"userID"`, `"new":1`, 1), `has no "idType"`},

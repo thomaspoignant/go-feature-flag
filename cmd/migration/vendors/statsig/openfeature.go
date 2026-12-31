@@ -7,8 +7,9 @@ import "strconv"
 // the flag file, for example "gate:new_checkout".
 func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
 	fields := map[string]string{
-		"targetingKey": fieldUserID, "UserID": fieldUserID, "Email": "email", "IpAddress": "ip", "UserAgent": "userAgent",
-		"Country": "country", "Locale": "locale", "AppVersion": "appVersion",
+		"targetingKey": fieldUserID, "UserID": fieldUserID, "Email": fieldEmail, "IpAddress": fieldIP,
+		"UserAgent": fieldUserAgent,
+		"Country":   fieldCountry, "Locale": fieldLocale, "AppVersion": fieldAppVersion,
 		"PrivateAttributes": "privateAttributes", "StatsigEnvironment": "statsigEnvironment", "CustomIDs": fieldCustomIDs,
 	}
 	custom := map[string]any{}

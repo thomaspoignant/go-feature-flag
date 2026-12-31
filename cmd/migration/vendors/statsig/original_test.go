@@ -155,7 +155,8 @@ func part(t *testing.T, raw []byte, group, where string) map[string]any {
 
 const absent = "(absent)"
 
-// TestEditOriginal edits flags whose original text is kept: the edit wins, and the rest stays as it was.
+// TestEditOriginal edits flags whose original text is kept. What is around the edit is then written in the usual way,
+// the one that all the SDKs read alike, and the other parts stay as they were.
 func TestEditOriginal(t *testing.T) {
 	const email = `{"type":"user_field","field":"email","operator":"any","targetValue":["a"],"new":1.0}`
 	document := func(enabled, more string) string {
@@ -177,20 +178,20 @@ func TestEditOriginal(t *testing.T) {
 		},
 		{
 			"condition", "true", `"defaultValue":true`, func(f *flagfile.Flag) { f.Targeting[0].If.Values = []any{"b"} },
-			map[string]any{"defaultValue": true}, map[string]any{"returnValue": false},
-			map[string]any{"targetValue": []any{"b"}, "idType": absent},
+			map[string]any{"defaultValue": false}, map[string]any{"returnValue": true, "idType": "userID", "salt": "r"},
+			map[string]any{"targetValue": []any{"b"}, "idType": "userID"},
 		},
 		{
 			"unknown field", "true", `"defaultValue":false`, func(f *flagfile.Flag) {
 				f.Targeting[0].If.Extra["fields"] = map[string]any{"new": "edited"}
 			},
-			map[string]any{"defaultValue": false}, map[string]any{"idType": nil}, map[string]any{"new": "edited"},
+			map[string]any{"defaultValue": false}, map[string]any{"idType": "userID"}, map[string]any{"new": "edited"},
 		},
 		{
 			"percentage", "true", `"defaultValue":false`,
 			func(f *flagfile.Flag) { f.Targeting[0].Split.Buckets[0].Weight = 5 },
 			map[string]any{"defaultValue": false},
-			map[string]any{"passPercentage": json.Number("5"), "idType": nil, "salt": absent},
+			map[string]any{"passPercentage": json.Number("5"), "idType": "userID", "salt": "r"},
 			map[string]any{"idType": absent},
 		},
 	}
@@ -265,30 +266,41 @@ func TestEditOriginal(t *testing.T) {
 			enabled string
 			edit    func(*flagfile.Flag)
 			off     bool
+			on      bool // in the document
 		}{
-			{"in Statsig", "false", func(*flagfile.Flag) {}, false},
-			{"in the file", "true", func(f *flagfile.Flag) { f.Disable = true }, true},
+			{"in Statsig", "false", func(*flagfile.Flag) {}, false, false},
+			{"in the file", "true", func(f *flagfile.Flag) { f.Disable = true }, true, false},
 			{"on for everybody", "true", func(f *flagfile.Flag) {
 				f.Disable, f.OffVariation = true, flagfile.Ptr("on")
-			}, true},
-			{"in both", "false", func(f *flagfile.Flag) { delete(f.Extra, "disabledInStatsig") }, true},
+			}, true, true},
+			{"in both", "false", func(f *flagfile.Flag) { f.Disable = true }, true, false},
+			{"in both and edited", "false", func(f *flagfile.Flag) {
+				f.Disable = true
+				f.Targeting[0].If.All = nil
+			}, true, false},
+			{"no more in Statsig", "false", func(f *flagfile.Flag) { delete(f.Extra, "disabledInStatsig") }, false, true},
 		} {
 			file, _, err := statsig.Vendor{}.Import([]byte(document(tt.enabled, `"defaultValue":true`)))
 			require.NoError(t, err)
+			assert.False(t, file.Flags["gate:g"].Disable)
 			tt.edit(file.Flags["gate:g"])
 			url := serveFile(t, file)
 			d := decode(t, get(t, url+"/v2/download_config_specs"))
 			spec := d["feature_gates"].(map[string]any)["g"].(map[string]any)
-			if on := tt.name == "on for everybody"; !on {
-				assert.Equal(t, false, spec["enabled"], tt.name)
-				assert.Equal(t, tt.off, len(spec["rules"].([]any)) == 0, tt.name)
-				assert.Equal(t, !tt.off, spec["defaultValue"], tt.name)
-			}
+			assert.Equal(t, tt.on, spec["enabled"], tt.name)
+			assert.Equal(t, tt.off && !tt.on, len(spec["rules"].([]any)) == 0, tt.name)
+			assert.Equal(t, tt.name == "in Statsig", spec["defaultValue"], tt.name)
 			overrides := d["overrides"].(map[string]any)
 			_, overridden := overrides["g"]
 			assert.Equal(t, !tt.off, overridden, tt.name)
 			assert.Contains(t, overrides, "other", tt.name)
 		}
+
+		file, _, err := statsig.Vendor{}.Import([]byte(document("false", `"defaultValue":true`)))
+		require.NoError(t, err)
+		file.Flags["gate:g"].Targeting[0].Split.Buckets[0].Weight = 5
+		_, err = statsig.Vendor{}.Render(file)
+		require.ErrorContains(t, err, "remove the extra field")
 	})
 }
 

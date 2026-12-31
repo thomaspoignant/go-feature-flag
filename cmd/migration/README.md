@@ -201,10 +201,15 @@ OpenFeature providers do not know these fields.
   application uses its default value; the import prints a warning with the reason for each of them. The hashed values
   are common in ConfigCat: write them in clear in the flag file (`isOneOf` instead of `isOneOfHashed`) to serve them.
 - Statsig: the answers of imported projects were checked independently in the Go, Node.js, Python and browser SDKs, not in
-  the others (Java, .NET, Ruby, PHP, phones). Do not edit a Statsig flag file by hand yet: some edits are accepted and give
-  other answers in some SDKs, and `disable: true` does not switch off a flag that was already disabled in Statsig until you
-  remove `disabledInStatsig` from its extra fields. The SDKs of Statsig do not always agree with each other: the import
-  warns, and each SDK keeps its own answers.
+  the others (Java, .NET, Ruby, PHP, phones). The SDKs of Statsig do not always agree with each other: the import warns,
+  and each SDK keeps its own answers. An edit after the import gives the same answers in the Go, Node.js and Python SDKs
+  (old and new), or is refused with the reason; what the import kept as Statsig wrote it (`asImported` and `original`)
+  is dropped from the part that you edit. Import again the files made before `asImported` existed.
+- Statsig, users that the SDKs do not read alike, whatever the flag file says: without a `userID`, the Go SDK and the
+  shared core give different answers; an attribute that is not of the type of its condition (a text compared with a
+  number, a number with a version) can match in some SDKs only, or fail the whole flag in the older Python SDK; the older
+  Node.js SDK also finds an id or an environment written with other capital letters; two times in the same second are
+  equal for the Go SDK; each SDK has its own table of browsers and countries.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

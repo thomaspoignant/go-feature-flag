@@ -2,7 +2,10 @@ package statsig
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -13,12 +16,15 @@ import (
 // The fields of a flag file say what the Go SDK understands. The other SDKs give a meaning to more details: a missing
 // field is not an empty one, and they accept other types. When a part of the document (a flag, a rule, a condition...)
 // is not exactly what we would write from the fields, the text of its different fields is kept in extraOriginal, next
-// to them. Render uses these texts as long as they still say the same thing as the fields: an edited part always wins.
+// to them. Render only uses these texts for a part that was not edited, which extraSeal tells. An edited part is
+// written in the usual way, the one that all the SDKs read alike, and it must follow the rules of check.go.
 const (
 	// extraOriginal has a JSON text for each field ("" when it was missing), or for the whole part if it is no object.
 	extraOriginal = "original"
 	// extraFields has the fields that the Go SDK does not know. They are sent to the SDKs, and can be edited.
 	extraFields = "fields"
+	// extraSeal proves that a part is exactly as it was imported.
+	extraSeal = "asImported"
 )
 
 // fields are the ones of a JSON object, not decoded.
@@ -113,26 +119,69 @@ func textToKeep(raw json.RawMessage) string {
 
 // keep puts in extra what our text of a part loses of the original one.
 func keep(extra *map[string]any, original, ours json.RawMessage) {
-	var kept any
 	from, to := fieldsOf(original), fieldsOf(ours)
 	if from == nil {
-		kept = textToKeep(original)
-	} else {
-		different := map[string]any{}
-		for name := range maps.Keys(union(from, to)) {
-			if !same(from[name], to[name]) || withoutMinusZero(from[name]) != string(from[name]) {
-				different[name] = textToKeep(from[name])
-			}
-		}
-		if len(different) == 0 {
-			return
-		}
-		kept = different
+		set(extra, extraOriginal, textToKeep(original))
+		return
 	}
+	different := map[string]any{}
+	for name := range maps.Keys(union(from, to)) {
+		if !same(from[name], to[name]) || withoutMinusZero(from[name]) != string(from[name]) {
+			different[name] = textToKeep(from[name])
+		}
+	}
+	if len(different) > 0 {
+		set(extra, extraOriginal, different)
+	}
+}
+
+func set(extra *map[string]any, name string, value any) {
 	if *extra == nil {
 		*extra = map[string]any{}
 	}
-	(*extra)[extraOriginal] = kept
+	(*extra)[name] = value
+}
+
+// sealOf identifies a part as it was imported: what we write from its fields, its original texts and where it is. word
+// says what was wrong around it ("missing", for a gate that does not exist).
+func sealOf(extra map[string]any, ours json.RawMessage, where, word string) string {
+	original, err := json.Marshal(extra[extraOriginal])
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{withoutMinusZero(ours), string(original), where, word}, "\x00")))
+	return strings.TrimSpace(hex.EncodeToString(sum[:6]) + " " + word)
+}
+
+// protect seals a part that is not written like the others, or that would be refused if it was new.
+func protect(extra *map[string]any, ours json.RawMessage, where, word string, problem error) {
+	if (*extra)[extraOriginal] != nil || word != "" || problem != nil {
+		set(extra, extraSeal, sealOf(*extra, ours, where, word))
+	}
+}
+
+// restore gives a part as Statsig wrote it. It gives false when the part was edited, or when it was never sealed.
+func restore(ours json.RawMessage, extra map[string]any, where, word string) (json.RawMessage, bool) {
+	if s, _ := extra[extraSeal].(string); s == "" || s != sealOf(extra, ours, where, word) {
+		return ours, false
+	}
+	switch original := extra[extraOriginal].(type) {
+	case string:
+		return json.RawMessage(original), true
+	case map[string]any:
+		out := fieldsOf(ours)
+		for name, kept := range original {
+			switch text, ok := kept.(string); {
+			case !ok:
+			case text == "":
+				delete(out, name)
+			default:
+				out[name] = json.RawMessage(text)
+			}
+		}
+		return out.text(), true
+	}
+	return ours, true
 }
 
 func union(a, b fields) fields {
@@ -157,58 +206,13 @@ func withoutMinusZero(text json.RawMessage) string {
 			c = text[i]
 		case c == '"':
 			quoted = !quoted
-		case !quoted && c == '-' && i+2 < len(text) && text[i+1] == '0' &&
-			!strings.ContainsRune(".123456789eE", rune(text[i+2])):
+		case !quoted && c == '-' && i+1 < len(text) && text[i+1] == '0' &&
+			(i+2 == len(text) || !strings.ContainsRune(".123456789eE", rune(text[i+2]))):
 			continue
 		}
 		out = append(out, c)
 	}
 	return string(out)
-}
-
-// restore puts the original texts of extra back in our text of a part. again reads a text and writes it as we do.
-func restore(ours json.RawMessage, extra map[string]any, again func(json.RawMessage) (json.RawMessage, error),
-) json.RawMessage {
-	unchanged := func(text json.RawMessage) bool {
-		got, err := again(text)
-		return err == nil && withoutMinusZero(got) == withoutMinusZero(ours)
-	}
-	var original map[string]any
-	switch kept := extra[extraOriginal].(type) {
-	case string:
-		if text := json.RawMessage(kept); json.Valid(text) && unchanged(text) {
-			return text
-		}
-		return ours
-	case map[string]any:
-		original = kept
-	default:
-		return ours
-	}
-	current := fieldsOf(ours)
-	with := func(names ...string) fields {
-		out := maps.Clone(current)
-		for _, name := range names {
-			switch text, ok := original[name].(string); {
-			case !ok:
-			case text == "":
-				delete(out, name)
-			case json.Valid([]byte(text)):
-				out[name] = json.RawMessage(text)
-			}
-		}
-		return out
-	}
-	names := slices.Sorted(maps.Keys(original))
-	if all := with(names...).text(); unchanged(all) {
-		return all
-	}
-	for _, name := range names { // a field was edited: keep the others
-		if one := with(name); unchanged(one.text()) {
-			current = one
-		}
-	}
-	return current.text()
 }
 
 // keepUnknown puts in extra the fields that the Go SDK does not know. known has their names in lower case, because the
@@ -226,24 +230,24 @@ func keepUnknown(extra *map[string]any, original fields, known string) {
 	if len(unknown) == 0 {
 		return
 	}
-	if *extra == nil {
-		*extra = map[string]any{}
-	}
-	(*extra)[extraFields] = unknown
+	set(extra, extraFields, unknown)
 }
 
-// write gives the text of a part from its native fields and its unknown ones.
-func write(native any, extra map[string]any) (json.RawMessage, error) {
+// write gives the text of a part from its native fields and its unknown ones. known has the names of the first ones.
+func write(native any, extra map[string]any, known string) (json.RawMessage, error) {
 	data, err := json.Marshal(native)
 	if err != nil {
 		return nil, err
 	}
-	unknown, _ := extra[extraFields].(map[string]any)
-	if len(unknown) == 0 {
-		return fieldsOf(data).text(), nil
-	}
 	out := fieldsOf(data)
+	unknown, ok := extra[extraFields].(map[string]any)
+	if !ok && extra[extraFields] != nil {
+		return nil, fmt.Errorf("the extra field %q must be an object", extraFields)
+	}
 	for name, v := range unknown {
+		if strings.Contains(known, " "+strings.ToLower(name)+" ") {
+			return nil, fmt.Errorf("%q cannot be in the extra field %q", name, extraFields)
+		}
 		if out[name], err = json.Marshal(v); err != nil {
 			return nil, err
 		}

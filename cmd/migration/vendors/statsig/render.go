@@ -1,6 +1,7 @@
 package statsig
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,10 @@ import (
 // Render implements vendors.Vendor. The result also has the content of the id lists, removed from what the SDKs
 // receive because they download the lists separately.
 func (Vendor) Render(file *flagfile.File) ([]byte, error) {
+	file, err := dialect{}.Resolve(file)
+	if err != nil {
+		return nil, err
+	}
 	d, err := render(file)
 	if err != nil {
 		return nil, err
@@ -31,19 +36,17 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	return d.text(), nil
 }
 
-// render writes the document of /v1/download_config_specs, without its time.
+// render writes the document of /v1/download_config_specs, without its time. The file was resolved.
 func render(file *flagfile.File) (fields, error) {
-	file, err := dialect{}.Resolve(file)
-	if err != nil {
-		return nil, err
-	}
 	written, err := documentText(file)
 	if err != nil {
 		return nil, err
 	}
-	d := fieldsOf(restore(written, file.Extra, func(text json.RawMessage) (json.RawMessage, error) {
-		return againDocument(file, text)
-	}))
+	if err := checkOtherSDKs(file.Extra); err != nil {
+		return nil, err
+	}
+	restored, _ := restore(written, sealOfDocument(file.Extra), "", "")
+	d := fieldsOf(restored)
 	for name, s := range file.Segments {
 		if _, err := segmentIDs(s); err != nil {
 			return nil, fmt.Errorf("segment %q: %w", name, err)
@@ -52,7 +55,7 @@ func render(file *flagfile.File) (fields, error) {
 	lists, autotunes := map[string][]json.RawMessage{}, map[string]json.RawMessage{}
 	if hidden, _ := file.Extra[extraHidden].(map[string]any); hidden != nil {
 		for name, v := range hidden {
-			if f := file.Flags[prefixConfig+name]; f == nil || offByHand(f) {
+			if f := file.Flags[prefixConfig+name]; f == nil || switchedOff(f) {
 				continue // the core would serve the autotune
 			}
 			if autotunes[name], err = json.Marshal(v); err != nil {
@@ -60,9 +63,10 @@ func render(file *flagfile.File) (fields, error) {
 			}
 		}
 	}
+	doc := newDocument(file)
 	for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
 		prefix, name := splitKey(key)
-		text, err := flagText(key, file.Flags[key])
+		text, err := doc.flag(key, file.Flags[key])
 		if err != nil {
 			return nil, fmt.Errorf("flag %q: %w", key, err)
 		}
@@ -108,7 +112,12 @@ func documentText(file *flagfile.File) (json.RawMessage, error) {
 	for name := range file.Segments {
 		d.IDLists[name] = true
 	}
-	text, err := write(d, file.Extra)
+	for name, configs := range d.Layers {
+		if configs == nil {
+			d.Layers[name] = []string{} // the legacy Node SDK fails on null
+		}
+	}
+	text, err := write(d, file.Extra, knownTop)
 	if err != nil {
 		return nil, err
 	}
@@ -130,65 +139,51 @@ func hasFlag(file *flagfile.File, prefix string) bool {
 	return false
 }
 
-func againDocument(file *flagfile.File, text json.RawMessage) (json.RawMessage, error) {
-	var d nativeSpecs
-	lenient(text, &d)
-	if !d.HasUpdates || len(d.FeatureGates)+len(d.DynamicConfigs)+len(d.LayerConfigs) > 0 {
-		return nil, errEdited
-	}
-	for name := range d.IDLists {
-		if file.Segments[name] == nil {
-			return nil, errEdited
-		}
-	}
-	extra := toExtra(d.nativeSettings)
-	keepUnknown(&extra, fieldsOf(text), knownTop)
-	return documentText(&flagfile.File{Extra: extra, Segments: file.Segments, Flags: file.Flags})
+// document writes the parts of a file. It knows the other flags and segments, that the conditions can refer to.
+type document struct {
+	file *flagfile.File
+	// loop has a number for each flag, the same for the flags that depend on each other.
+	loop map[string]int
 }
 
-var errEdited = errors.New("the part was edited")
-
-// flagText writes a gate, a config, a layer or an autotune.
-func flagText(key string, f *flagfile.Flag) (json.RawMessage, error) {
-	prefix, name := splitKey(key)
-	switch prefix {
+// flag writes a gate, a config, a layer or an autotune.
+func (d *document) flag(key string, f *flagfile.Flag) (json.RawMessage, error) {
+	if f == nil {
+		return nil, errors.New("it is empty")
+	}
+	if v, ok := f.Extra[extraDisabled].(bool); f.Extra[extraDisabled] != nil && !ok {
+		return nil, fmt.Errorf("the extra field %q must be true or false, not %v", extraDisabled, v)
+	}
+	var ours json.RawMessage
+	var word string
+	var problem, err error
+	switch prefix, name := splitKey(key); prefix {
 	case prefixAutotune:
-		text, err := autotuneText(name, f)
-		if err != nil {
+		if ours, err = autotuneText(name, f); err == nil {
+			word, problem = d.autotuneProblem(key, f)
+		}
+	case prefixGate, prefixConfig, prefixLayer:
+		wrongType := originalTypeIsWrong(key, f)
+		ours, err = d.specText(key, f, wrongType)
+		if err != nil && !wrongType {
 			return nil, err
 		}
-		return restore(text, f.Extra, func(text json.RawMessage) (json.RawMessage, error) {
-			var n nativeCMAB
-			_ = n.UnmarshalJSON(text)
-			return autotuneText(name, (&importer{}).autotune(key, &n))
-		}), nil
-	case prefixGate, prefixConfig, prefixLayer:
+		if _, ok := restore(ours, f.Extra, key, ""); err != nil || !ok {
+			ours, err = d.specText(key, f, false)
+		}
+		problem = specProblem(f)
 	default:
 		return nil, fmt.Errorf("the key must start with %q, %q, %q or %q", prefixGate, prefixConfig, prefixLayer,
 			prefixAutotune)
 	}
-	text, err := specText(key, f)
 	if err != nil {
 		return nil, err
 	}
-	text = restore(text, specExtra(key, f), func(text json.RawMessage) (json.RawMessage, error) {
-		return againSpec(key, f, text)
-	})
-	if len(f.Targeting) == 0 {
-		return text, nil
+	text, sealed := restore(ours, f.Extra, key, word)
+	if !sealed && problem != nil {
+		return nil, problem
 	}
-	spec := fieldsOf(text)
-	kind := typeOf(text)
-	rules := make([]json.RawMessage, len(f.Targeting))
-	for i := range f.Targeting {
-		if rules[i], err = fullRule(key, kind, f, &f.Targeting[i]); err != nil {
-			return nil, fmt.Errorf("rule %d: %w", i+1, err)
-		}
-	}
-	if spec["rules"], err = json.Marshal(rules); err != nil {
-		return nil, err
-	}
-	return spec.text(), nil
+	return text, nil
 }
 
 // typeOf reads the type of a flag like the Go SDK. A wrong one has the same effect as a missing one.
@@ -200,51 +195,70 @@ func typeOf(spec json.RawMessage) string {
 	return s.Type
 }
 
+// originalTypeIsWrong finds the configs and layers that Statsig wrote with a type that makes the Go SDK give an empty
+// value. This changes how their rules are kept.
+func originalTypeIsWrong(key string, f *flagfile.Flag) bool {
+	if isGate(key) {
+		return false
+	}
+	switch original := f.Extra[extraOriginal].(type) {
+	case string:
+		return true // the flag is not an object
+	case map[string]any:
+		if original["type"] == nil {
+			return false // it is not different
+		}
+		texts := fields{}
+		for name, kept := range original {
+			if text, _ := kept.(string); text != "" {
+				texts[name] = json.RawMessage(text)
+			}
+		}
+		return typeIsWrong(texts)
+	}
+	return false
+}
+
+// typeIsWrong tells if a config does not have the type of the configs. The name of the field can have capital letters.
+func typeIsWrong(f fields) bool {
+	for _, name := range append([]string{"type"}, slices.Sorted(maps.Keys(f))...) {
+		if text, ok := f[name]; ok && strings.EqualFold(name, "type") {
+			return !strings.EqualFold(typeOf(fields{"type": text}.text()), typeConfig)
+		}
+	}
+	return true
+}
+
 func autotuneText(name string, f *flagfile.Flag) (json.RawMessage, error) {
 	n, err := renderAutotune(name, f)
 	if err != nil {
 		return nil, err
 	}
-	return write(n, f.Extra)
+	return write(n, f.Extra, knownAutotune)
 }
 
-// switchedOff tells if a flag was disabled in the file, and not in Statsig.
-func switchedOff(f *flagfile.Flag) bool {
-	return f.Disable && (f.Extra[extraDisabled] != true || f.OffVariation == nil ||
-		*f.OffVariation != variationOff && *f.OffVariation != variationDefault)
-}
-
-// offByHand also finds the gates that are off and true: they have one rule for everybody, see alwaysOn.
-func offByHand(f *flagfile.Flag) bool {
-	return switchedOff(f) || len(f.Targeting) == 1 && f.Targeting[0].Name == ruleOff &&
-		text(f.Targeting[0].Extra, "id") == ruleOff && f.Targeting[0].If == nil
-}
-
-// specExtra forgets the default value of a gate that is switched off: some SDKs serve it.
-func specExtra(key string, f *flagfile.Flag) map[string]any {
-	original, _ := f.Extra[extraOriginal].(map[string]any)
-	if !isGate(key) || !switchedOff(f) || original == nil {
-		return f.Extra
-	}
-	extra := maps.Clone(f.Extra)
-	original = maps.Clone(original)
-	delete(original, fieldDefaultValue)
-	extra[extraOriginal] = original
-	return extra
-}
-
-// specText writes a flag without its rules, unless it has none.
-func specText(key string, f *flagfile.Flag) (json.RawMessage, error) {
+// specText writes a flag with its rules. The conditions and the rules that were not edited are the original ones.
+func (d *document) specText(key string, f *flagfile.Flag, wrongType bool) (json.RawMessage, error) {
 	_, name := splitKey(key)
-	n, err := renderSpec(name, f, isGate(key))
+	n, err := renderSpec(name, f, prefixOf(key))
 	if err != nil {
 		return nil, err
 	}
-	text, err := write(n, f.Extra)
+	text, err := write(n, f.Extra, knownSpec)
 	if err != nil || len(f.Targeting) == 0 {
 		return text, err
 	}
-	return without(text, "rules"), nil
+	rules := make([]json.RawMessage, len(f.Targeting))
+	for i := range f.Targeting {
+		if rules[i], err = d.rule(key, wrongType, f, &f.Targeting[i]); err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
+		}
+	}
+	spec := fieldsOf(text)
+	if spec["rules"], err = json.Marshal(rules); err != nil {
+		return nil, err
+	}
+	return spec.text(), nil
 }
 
 func without(text json.RawMessage, name string) json.RawMessage {
@@ -256,82 +270,58 @@ func without(text json.RawMessage, name string) json.RawMessage {
 	return out.text()
 }
 
-func againSpec(key string, f *flagfile.Flag, text json.RawMessage) (json.RawMessage, error) {
-	var n nativeSpec
-	_ = n.UnmarshalJSON(text)
-	if len(n.Rules) > 0 {
-		return nil, errEdited
-	}
-	if !isGate(key) && !strings.EqualFold(n.Type, typeConfig) {
-		// The Go SDK gives an empty value for this type.
-		for _, v := range f.Variations {
-			if m, ok := v.(map[string]any); !ok || len(m) > 0 {
-				return nil, errEdited
-			}
-		}
-	}
-	again := (&importer{}).spec(key, &n)
-	if len(f.Targeting) > 0 {
-		again.Targeting = nil
-		written, err := specText(prefixOf(key)+n.Name, again)
-		return without(written, "rules"), err
-	}
-	return specText(prefixOf(key)+n.Name, again)
-}
-
 func prefixOf(key string) string {
 	prefix, _ := splitKey(key)
 	return prefix
 }
 
-// ruleText writes a rule without its conditions.
-func ruleText(key string, f *flagfile.Flag, r *flagfile.Rule) (json.RawMessage, error) {
+const fieldConditions = "conditions"
+
+func ruleText(key string, f *flagfile.Flag, r *flagfile.Rule, conditions []json.RawMessage) (json.RawMessage, error) {
 	n, err := renderRule(f, r, isGate(key))
 	if err != nil {
 		return nil, err
 	}
-	text, err := write(n, r.Extra)
-	return without(text, fieldConditions), err
+	text, err := write(n, r.Extra, knownRule)
+	if err != nil {
+		return nil, err
+	}
+	out := fieldsOf(text)
+	if out[fieldConditions], err = json.Marshal(conditions); err != nil {
+		return nil, err
+	}
+	return out.text(), nil
 }
 
-const fieldConditions = "conditions"
+// whereRule is where a rule is, for its seal.
+func whereRule(key string, wrongType bool) string {
+	if wrongType {
+		return key + " without value"
+	}
+	return key
+}
 
-func fullRule(key, kind string, f *flagfile.Flag, r *flagfile.Rule) (json.RawMessage, error) {
-	text, err := ruleText(key, f, r)
+func (d *document) rule(key string, wrongType bool, f *flagfile.Flag, r *flagfile.Rule) (json.RawMessage, error) {
+	conditions, err := d.conditions(key, r.If)
 	if err != nil {
 		return nil, err
 	}
-	conditions, err := renderConditions(r.If)
+	ours, err := ruleText(key, f, r, conditions)
 	if err != nil {
 		return nil, err
 	}
-	ours := text
-	text = restore(ours, r.Extra, func(text json.RawMessage) (json.RawMessage, error) {
-		var n nativeRule
-		_ = n.UnmarshalJSON(text)
-		n.Conditions = nil
-		again := flagfile.Flag{Variations: map[string]any{variationOn: true}}
-		rule := (&importer{}).rule(key, kind, &again, &n)
-		return ruleText(key, &again, &rule)
-	})
+	word, problem := d.ruleProblem(key, r)
+	text, sealed := restore(ours, r.Extra, whereRule(key, wrongType), word)
+	if !sealed {
+		return ours, problem
+	}
+	original, _ := r.Extra[extraOriginal].(map[string]any)
+	kept, ok := original[fieldConditions].([]any)
+	if !ok {
+		return text, nil
+	}
 	out := fieldsOf(text)
-	switch original := r.Extra[extraOriginal].(type) {
-	case string:
-		if r.If == nil && string(text) == original {
-			return text, nil // it is not an object
-		}
-		out = fieldsOf(ours)
-	case map[string]any:
-		switch kept := original[fieldConditions].(type) {
-		case string:
-			if r.If == nil {
-				return text, nil
-			}
-		case []any:
-			conditions = merge(kept, conditions, r.If == nil)
-		}
-	}
-	if out[fieldConditions], err = json.Marshal(conditions); err != nil {
+	if out[fieldConditions], err = json.Marshal(merge(kept, conditions, r.If == nil)); err != nil {
 		return nil, err
 	}
 	return out.text(), nil
@@ -347,7 +337,7 @@ func merge(kept []any, conditions []json.RawMessage, none bool) []json.RawMessag
 	out := make([]json.RawMessage, 0, len(kept))
 	for _, k := range kept {
 		text, _ := k.(string)
-		if text != "" && json.Valid([]byte(text)) {
+		if text != "" {
 			out = append(out, json.RawMessage(text))
 			continue
 		}
@@ -356,22 +346,34 @@ func merge(kept []any, conditions []json.RawMessage, none bool) []json.RawMessag
 		}
 		out, next = append(out, next[0]), next[1:]
 	}
-	if len(next) > 0 {
-		return conditions
-	}
 	return out
+}
+
+// isHashedID tells if an id is written like in the lists of Statsig, see hashID.
+func isHashedID(id string) bool {
+	data, err := base64.StdEncoding.DecodeString(id)
+	return err == nil && len(id) == 8 && len(data) == 6
 }
 
 func segmentIDs(s *flagfile.Segment) ([]string, error) {
 	ids := []string{}
+	if s == nil {
+		return nil, errors.New("it is empty")
+	}
+	if len(s.Extra) > 0 {
+		return nil, errors.New("a Statsig id list has no extra field")
+	}
 	for _, r := range s.Rules {
-		if r.Exclude || r.If == nil || r.If.Op != opHashedID {
-			return nil, fmt.Errorf("a Statsig id list only has %q conditions", opHashedID)
+		c := r.If
+		if r.Exclude || r.Kind != "" || len(r.Extra) > 0 || c == nil || c.Op != opHashedID || c.Attribute != "" ||
+			c.Kind != "" || c.Negate || c.Split != nil || len(c.Extra) > 0 || c.All != nil || c.Any != nil || c.Not != nil {
+			return nil, fmt.Errorf("a Statsig id list only has %q conditions, with values", opHashedID)
 		}
-		for _, v := range r.If.Values {
+		for _, v := range c.Values {
 			id, ok := v.(string)
-			if !ok || id == "" {
-				return nil, fmt.Errorf("the id %v is not a text, add quotes", v)
+			if !ok || !isHashedID(id) {
+				return nil, fmt.Errorf("%v is not a hashed id: write the first 8 characters of the SHA-256 of the id in "+
+					"base64, between quotes", v)
 			}
 			ids = append(ids, id)
 		}
@@ -417,13 +419,18 @@ func defaultValue(f *flagfile.Flag, gate bool) (json.RawMessage, error) {
 	return variation(f, f.OffVariation, gate)
 }
 
-func renderSpec(name string, f *flagfile.Flag, gate bool) (nativeSpec, error) {
-	s := nativeSpec{Name: name, Type: typeConfig, Enabled: !f.Disable, Rules: []nativeRule{}}
+func enabled(f *flagfile.Flag) bool { return !f.Disable && f.Extra[extraDisabled] != true }
+
+func renderSpec(name string, f *flagfile.Flag, prefix string) (nativeSpec, error) {
+	s, gate := nativeSpec{Name: name, Type: typeConfig, Enabled: enabled(f), Rules: []nativeRule{}}, prefix == prefixGate
 	if gate {
 		s.Type = typeGate
 	}
 	if err := fromExtra(f.Extra, &s.nativeSpecSettings); err != nil {
 		return s, fmt.Errorf("extra: %w", err)
+	}
+	if s.Entity == "" { // the shared core does not list the flags without it
+		s.Entity = map[string]string{prefixGate: typeGate, prefixConfig: typeConfig, prefixLayer: "layer"}[prefix]
 	}
 	var err error
 	if s.DefaultValue, err = defaultValue(f, gate); err != nil {
@@ -432,6 +439,9 @@ func renderSpec(name string, f *flagfile.Flag, gate bool) (nativeSpec, error) {
 	d := f.DefaultRule
 	if d == nil || d.Split != nil || d.Flag != "" || d.Variation == nil || *d.Variation != *f.OffVariation {
 		return s, errors.New("defaultRule must give the same variation as offVariation, add a last rule instead")
+	}
+	if d.If != nil || d.Kind != "" || d.OnMiss != "" || len(d.Extra) > 0 {
+		return s, errors.New("defaultRule only has a variation")
 	}
 	return s, nil
 }
@@ -447,8 +457,11 @@ func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, erro
 			methodPercentage, flagfile.OnMissOff)
 	}
 	b := r.Split.Buckets[0]
+	if r.Kind != "" || r.Split.Kind != "" || r.Split.Seed != nil || len(r.Split.Extra)+len(b.Extra) > 0 {
+		return n, errors.New("a Statsig rule has no kind, and its split no contextKind, seed or extra field")
+	}
 	salt := r.Split.Salt
-	n.Salt, n.IDType, n.PassPercentage = &salt, r.Split.Attribute, b.Weight
+	n.Salt, n.IDType, n.PassPercentage = &salt, orUserID(r.Split.Attribute), b.Weight
 	if salt == "" && n.ID != "" {
 		return n, errors.New("the split needs a salt; Statsig uses the id of the rule when it has none")
 	}
@@ -469,51 +482,74 @@ func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, erro
 	return n, err
 }
 
+// orUserID writes the id used when none is given: some SDKs would read nothing.
+func orUserID(idType string) string {
+	if idType == "" {
+		return fieldUserID
+	}
+	return idType
+}
+
 func publicCondition() json.RawMessage {
-	text, _ := write(nativeCondition{Type: kindPublic, AdditionalValues: map[string]any{}, IDType: fieldUserID}, nil)
+	text, _ := write(nativeCondition{Type: kindPublic, AdditionalValues: map[string]any{}, IDType: fieldUserID}, nil, "")
 	return text
 }
 
-func renderConditions(c *flagfile.Condition) ([]json.RawMessage, error) {
-	if c != nil && (len(c.Any) > 0 || c.Not != nil) {
-		return nil, errors.New(`only a list of conditions in "all" exists in Statsig`)
+func (d *document) conditions(key string, c *flagfile.Condition) ([]json.RawMessage, error) {
+	list, err := leaves(c)
+	if err != nil {
+		return nil, err
 	}
-	list := conditionsOf(c)
 	if len(list) == 0 {
 		return []json.RawMessage{publicCondition()}, nil
 	}
-	out := make([]json.RawMessage, 0, len(list))
-	for _, one := range list {
-		text, err := conditionText(one)
+	out := make([]json.RawMessage, len(list))
+	for i, one := range list {
+		ours, err := conditionText(one)
 		if err != nil {
-			return nil, fmt.Errorf("condition %d: %w", len(out)+1, err)
+			return nil, fmt.Errorf("condition %d: %w", i+1, err)
 		}
-		out = append(out, restore(text, one.Extra, func(text json.RawMessage) (json.RawMessage, error) {
-			var n nativeCondition
-			_ = n.UnmarshalJSON(text)
-			again := (&importer{}).condition(&n)
-			if again == nil {
-				return nil, errEdited
-			}
-			return conditionText(again)
-		}))
+		word, problem := d.conditionProblem(key, one, list)
+		native, sealed := restore(ours, one.Extra, key, word)
+		if !sealed && problem != nil {
+			return nil, fmt.Errorf("condition %d: %w", i+1, problem)
+		}
+		out[i] = native
 	}
 	return out, nil
 }
 
+// leaves lists the conditions of a rule: Statsig has one, or several that must all be true.
+func leaves(c *flagfile.Condition) ([]*flagfile.Condition, error) {
+	if c == nil {
+		return nil, nil
+	}
+	list := []*flagfile.Condition{c}
+	if c.All != nil {
+		if len(c.All) == 0 || c.Op != "" || c.Kind != "" || c.Attribute != "" || c.Values != nil || c.Negate ||
+			c.Split != nil || len(c.Extra) > 0 {
+			return nil, errors.New(`a list "all" cannot be empty, or be with another field like "op"`)
+		}
+		list = make([]*flagfile.Condition, len(c.All))
+		for i := range c.All {
+			list[i] = &c.All[i]
+		}
+	}
+	for i, one := range append([]*flagfile.Condition{c}, list...) {
+		switch {
+		case one.Any != nil || one.Not != nil || i > 0 && one != c && one.All != nil:
+			return nil, errors.New(`only a list of conditions in "all" exists in Statsig`)
+		case i > 0 && one.Op == "":
+			return nil, errors.New(`a condition needs an "op"; remove "if" for a rule that matches everybody`)
+		}
+	}
+	return list, nil
+}
+
 // conditionsOf lists the conditions of a rule.
 func conditionsOf(c *flagfile.Condition) []*flagfile.Condition {
-	if c == nil {
-		return nil
-	}
-	if c.Op != "" {
-		return []*flagfile.Condition{c}
-	}
-	out := make([]*flagfile.Condition, len(c.All))
-	for i := range c.All {
-		out[i] = &c.All[i]
-	}
-	return out
+	list, _ := leaves(c)
+	return list
 }
 
 func conditionText(c *flagfile.Condition) (json.RawMessage, error) {
@@ -521,16 +557,30 @@ func conditionText(c *flagfile.Condition) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return write(n, c.Extra)
+	return write(n, c.Extra, knownCondition)
 }
 
 func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
 	n := nativeCondition{Type: c.Kind, Operator: orNull(c.Op), AdditionalValues: map[string]any{}, IDType: fieldUserID}
-	switch {
-	case c.Op == "" || c.Op == opHashedID || c.Op == opGateOff:
+	gate := c.Op == opPassGate || c.Op == opFailGate
+	var none struct{}
+	switch err := fromExtra(c.Extra, &none); {
+	case err != nil:
+		return n, fmt.Errorf("extra: %w", err)
+	case c.Op == opHashedID || c.Op == opGateOff:
 		return n, fmt.Errorf("the operator %q cannot be used here", c.Op)
 	case c.Negate:
 		return n, errors.New("negate does not exist in Statsig, use the opposite operator")
+	case gate && (c.Kind != "" || c.Attribute != ""):
+		return n, fmt.Errorf("%q only has values, the name of the gate", c.Op)
+	case (c.Kind == kindTime || c.Kind == kindTargetApp) && c.Attribute != "":
+		return n, fmt.Errorf("a condition %q has no attribute", c.Kind)
+	case c.Split != nil:
+		if s := c.Split; c.Kind != kindUserBucket || c.Attribute != "" || s.Method != methodUserBucket || s.Kind != "" ||
+			s.Seed != nil || len(s.Buckets)+len(s.Extra) > 0 {
+			return n, fmt.Errorf("a split in a condition is for %q, it has the method %q, an attribute and a salt",
+				kindUserBucket, methodUserBucket)
+		}
 	}
 	isList := slices.Contains(listOperators, c.Op) && c.Extra[extraNotAList] == nil
 	switch {
@@ -543,8 +593,7 @@ func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
 	case len(c.Values) == 1:
 		n.TargetValue = c.Values[0]
 	}
-	switch c.Op {
-	case opPassGate, opFailGate:
+	if gate {
 		n.Type, n.Operator = c.Op, ""
 		return n, nil
 	}
@@ -556,7 +605,7 @@ func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
 	case kindUserBucket:
 		n.IDType = c.Attribute
 		if c.Split != nil {
-			n.IDType, n.AdditionalValues["salt"] = c.Split.Attribute, c.Split.Salt
+			n.IDType, n.AdditionalValues["salt"] = orUserID(c.Split.Attribute), c.Split.Salt
 		}
 	default:
 		n.Field = orNull(c.Attribute)
@@ -565,7 +614,7 @@ func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
 }
 
 func renderAutotune(name string, f *flagfile.Flag) (nativeCMAB, error) {
-	n := nativeCMAB{Name: name, Enabled: !f.Disable, Groups: []nativeGroup{}}
+	n := nativeCMAB{Name: name, Enabled: enabled(f), Groups: []nativeGroup{}}
 	if err := fromExtra(f.Extra, &n.nativeSpecSettings); err != nil {
 		return n, fmt.Errorf("extra: %w", err)
 	}
@@ -585,19 +634,18 @@ func renderAutotune(name string, f *flagfile.Flag) (nativeCMAB, error) {
 		}
 		n.TargetingGateName = &gate
 	}
-	if f.DefaultRule == nil {
-		n.Enabled = false
+	if !n.Enabled && (f.DefaultRule == nil || f.DefaultRule.Split == nil) {
 		return n, nil
 	}
-	split := f.DefaultRule.Split
-	if split == nil || split.Method != methodAutotune {
+	if f.DefaultRule == nil || f.DefaultRule.Split == nil || f.DefaultRule.Split.Method != methodAutotune {
 		return n, fmt.Errorf("the default rule of an autotune needs a split %q", methodAutotune)
 	}
+	split := f.DefaultRule.Split
 	var settings autotuneSettings
 	if err := fromExtra(split.Extra, &settings); err != nil {
 		return n, err
 	}
-	n.Salt, n.IDType = split.Salt, split.Attribute
+	n.Salt, n.IDType = split.Salt, orUserID(split.Attribute)
 	n.SampleRate, n.HigherIsBetter = settings.SampleRate, settings.HigherIsBetter
 	if settings.Trained {
 		n.Config = map[string]nativeGroupStat{}

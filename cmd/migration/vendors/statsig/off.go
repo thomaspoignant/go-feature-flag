@@ -1,36 +1,56 @@
 package statsig
 
 import (
+	"maps"
+
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
 var _ engine.Resolver = dialect{}
 
-// Resolve implements engine.Resolver. A disabled flag only serves offVariation, so its default rule follows.
+// Resolve implements engine.Resolver. There are two ways to be off:
+//   - "disable: true" is off in every SDK. The flag only serves offVariation: its rules, and everything that Statsig
+//     wrote in another way, are left out of the documents.
+//   - extraDisabled is a flag that Statsig disabled: off for this service and for the SDKs that say so. In the result,
+//     these flags are disabled too, and they are the only ones that still have extraDisabled.
 func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
-	return file.ResolveOff(func(f *flagfile.Flag) error {
-		if err := f.SetOff(); err != nil {
-			return err
+	resolved, err := file.ResolveOff(switchOff)
+	if err != nil {
+		return nil, err
+	}
+	out := *resolved
+	out.Flags = maps.Clone(resolved.Flags)
+	for key, f := range resolved.Flags {
+		if f != nil && !f.Disable && f.Extra[extraDisabled] == true {
+			disabled := *f
+			disabled.Disable = true
+			out.Flags[key] = &disabled
 		}
-		off := f.OffVariation
-		if f.Variations[*off] == true {
-			return alwaysOn(f)
-		}
-		if f.DefaultRule != nil && f.DefaultRule.Split != nil { // an autotune
-			if len(f.Targeting) > 0 && !isVariation(f.Targeting[0].Variation, *off) {
-				f.Targeting = nil
-			}
-			return nil
-		}
-		if f.DefaultRule != nil && !isVariation(f.DefaultRule.Variation, *off) {
-			f.DefaultRule = &flagfile.Rule{Variation: off}
-		}
-		return nil
-	})
+	}
+	return &out, nil
 }
 
-func isVariation(name *string, want string) bool { return name != nil && *name == want }
+func switchOff(f *flagfile.Flag) error {
+	if err := f.SetOff(); err != nil {
+		return err
+	}
+	f.Extra, f.Targeting = maps.Clone(f.Extra), nil
+	for _, name := range []string{extraDisabled, extraOriginal, extraSeal, extraNewLayers} {
+		delete(f.Extra, name)
+	}
+	if versionProblem(f) != nil {
+		delete(f.Extra, extraVersion)
+	}
+	off := f.OffVariation
+	if f.Variations[*off] == true {
+		return alwaysOn(f)
+	}
+	if d := f.DefaultRule; d == nil || d.Split == nil || d.Split.Method != methodAutotune || recordsProblem(f) != nil {
+		f.DefaultRule = &flagfile.Rule{Variation: off}
+	}
+	return nil
+}
 
 // alwaysOn makes a gate whose offVariation is true. Statsig always answers false for a disabled gate, so the document
 // has an enabled one, with a rule for everybody.
@@ -53,3 +73,12 @@ func alwaysOn(f *flagfile.Flag) error {
 
 // ruleOff is what Statsig calls the rule of a disabled flag.
 const ruleOff = "disabled"
+
+// switchedOff tells if a flag of a resolved file was disabled in the file, and not in Statsig.
+func switchedOff(f *flagfile.Flag) bool {
+	if f.Disable {
+		return f.Extra[extraDisabled] != true
+	}
+	return len(f.Targeting) == 1 && f.Targeting[0].Name == ruleOff && text(f.Targeting[0].Extra, "id") == ruleOff &&
+		f.Targeting[0].If == nil // see alwaysOn
+}

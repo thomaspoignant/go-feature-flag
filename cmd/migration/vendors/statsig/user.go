@@ -18,8 +18,23 @@ const appKey = "$statsigTargetAppID"
 
 // Fields of a StatsigUser. fieldUserID is also the usual type of id of a rule.
 const (
-	fieldUserID    = "userID"
-	fieldCustomIDs = "customIDs"
+	fieldUserID     = "userID"
+	fieldCustomIDs  = "customIDs"
+	fieldCountry    = "country"
+	fieldEmail      = "email"
+	fieldLocale     = "locale"
+	fieldIP         = "ip"
+	fieldUserAgent  = "userAgent"
+	fieldAppVersion = "appVersion"
+)
+
+// Other names that the SDKs accept for some fields.
+const (
+	snakeUserID     = "user_id"
+	snakeAppVersion = "app_version"
+	snakeUserAgent  = "user_agent"
+	snakeIPAddress  = "ip_address"
+	lowerIPAddress  = "ipaddress"
 )
 
 // user is the StatsigUser of the SDKs, read from its JSON format.
@@ -36,8 +51,8 @@ type user struct {
 
 func parseUser(m map[string]any) (*user, error) {
 	u := &user{
-		userID: text(m, fieldUserID), email: text(m, "email"), ip: text(m, "ip"), userAgent: text(m, "userAgent"),
-		country: text(m, "country"), locale: text(m, "locale"), appVersion: text(m, "appVersion"),
+		userID: text(m, fieldUserID), email: text(m, fieldEmail), ip: text(m, fieldIP), userAgent: text(m, fieldUserAgent),
+		country: text(m, fieldCountry), locale: text(m, fieldLocale), appVersion: text(m, fieldAppVersion),
 		environment: texts(m, "statsigEnvironment"), ids: texts(m, fieldCustomIDs),
 	}
 	u.custom, _ = m["custom"].(map[string]any)
@@ -86,21 +101,21 @@ func (u *user) field(name string) any {
 	lower := strings.ToLower(name)
 	var v any
 	switch lower {
-	case "userid", "user_id":
+	case "userid", snakeUserID:
 		v = u.userID
-	case "email":
+	case fieldEmail:
 		v = u.email
-	case "ip", "ipaddress", "ip_address":
+	case fieldIP, lowerIPAddress, snakeIPAddress:
 		v = u.ip
-	case "useragent", "user_agent":
+	case "useragent", snakeUserAgent:
 		if u.userAgent != "" {
 			v = u.userAgent
 		}
-	case "country":
+	case fieldCountry:
 		v = u.country
-	case "locale":
+	case fieldLocale:
 		v = u.locale
-	case "appversion", "app_version":
+	case "appversion", snakeAppVersion:
 		v = u.appVersion
 	}
 	if v != nil && v != "" {
@@ -135,10 +150,10 @@ var (
 
 // countryOfIP only answers for the field "country", like the SDK.
 func (u *user) countryOfIP(name string) string {
-	if !strings.EqualFold(name, "country") {
+	if !strings.EqualFold(name, fieldCountry) {
 		return ""
 	}
-	ip, ok := u.field("ip").(string)
+	ip, ok := u.field(fieldIP).(string)
 	if !ok {
 		return ""
 	}

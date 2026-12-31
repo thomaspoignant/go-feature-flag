@@ -157,8 +157,8 @@ func (im *importer) specWarnings(key string, s *nativeSpec) {
 		im.differf(key, `it has "useNewLayerEval": the shared core mixes the values of several rules, the Go SDK does not`)
 	}
 	if !s.Enabled && len(s.Rules) > 0 {
-		im.differf(key, "it is disabled and has rules: the shared core evaluates them, others do not. Remove %q from "+
-			"its extra fields to switch it off for all SDKs", extraDisabled)
+		im.differf(key, "it is disabled in Statsig and has rules: the shared core still serves them, others do not, and "+
+			"the extra field %q keeps that. Write \"disable: true\" to switch it off in every SDK", extraDisabled)
 	}
 	if gate {
 		if string(s.DefaultValue) == jsonTrue {
@@ -194,7 +194,7 @@ func (im *importer) ruleWarnings(key string, r *nativeRule) {
 	if !isGate(key) {
 		return
 	}
-	if string(r.ReturnValue) == "false" {
+	if string(r.ReturnValue) == jsonFalse {
 		im.differf(key, "a rule of the gate gives false: the shared core serves it, the Go SDK gives true")
 	}
 	if r.ConfigDelegate != "" {
@@ -274,7 +274,8 @@ func (im *importer) legacyCondition(key, kind, op string, c *nativeCondition) {
 		}
 	case opGT, opGTE, opLT, opLTE:
 		if kind == kindUserField {
-			im.differf("", "a boolean and an empty text are numbers for the legacy Node and Python SDKs, not for the Go SDK")
+			im.differf("", "a boolean and an empty text are numbers for the legacy Node and Python SDKs, not for the Go SDK, "+
+				"and the legacy Python SDK fails on the whole flag when the attribute is another text")
 		}
 	}
 	if strings.HasPrefix(op, "version_") && !isText {
