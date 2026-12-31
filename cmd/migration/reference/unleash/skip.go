@@ -2,10 +2,13 @@
 package unleash
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +38,7 @@ const (
 	randomDraw = "the answer is drawn at random at each evaluation"
 	emptyEntry = "an empty entry of a list matches the users without value in the Go SDK only"
 	mappedIP   = "an IPv4 address written as an IPv6 one is in the IPv4 ranges in the Go SDK only"
+	unusual    = "a number or a date written in an unusual way is not read by the Go SDK as by the others"
 	noAppName  = "the flag uses appName, which this user does not have, but the SDK cannot start without one"
 )
 
@@ -235,6 +239,9 @@ func (d *document) checkProblem(s *strategy, u fields) problem {
 			return problem{emptyEntry, true}
 		}
 	case "remoteAddress":
+		if a := u["remoteAddress"]; strings.TrimSpace(a) != a {
+			return problem{"only the Go SDK removes the spaces around the address of the user", true}
+		}
 		if isMapped(u["remoteAddress"], list("IPs")) {
 			return problem{mappedIP, true}
 		}
@@ -266,6 +273,12 @@ func (d *document) checkProblem(s *strategy, u fields) problem {
 	return problem{}
 }
 
+var (
+	// looseDate is a date that the others can read, and strictDate the ones that they do not refuse.
+	looseDate  = regexp.MustCompile(`^\s*[+-]?\d+\s*-.*:.*:`)
+	strictDate = regexp.MustCompile(`:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+)
+
 // address reads the address of a user, or the one of a range.
 func address(v string) (ip netip.Addr, isRange bool) {
 	v, _, isRange = strings.Cut(strings.TrimSpace(v), "/")
@@ -291,9 +304,21 @@ func (c *constraint) mayDisagree() bool {
 	case "REGEX", "IN_CIDR", "SEMVER_GTE", "SEMVER_LTE":
 		return true
 	case "IN", "NOT_IN", "STR_CONTAINS", "STR_STARTS_WITH", "STR_ENDS_WITH":
-		return c.ContextName == "appName" || slices.Contains(c.Values, "")
+		return c.ContextName == "appName" || c.CaseInsensitive || slices.Contains(c.Values, "")
 	}
-	return c.ContextName == "appName" || c.Inverted
+	return true
+}
+
+// sameAsFloat64 tells if the precision of the Go SDK and the one of the others give the same comparison.
+func (c *constraint) sameAsFloat64(got *big.Float, value string) bool {
+	want, _, err := big.ParseFloat(c.Value, 10, 0, big.ToNearestEven)
+	if err != nil {
+		return true // the constraint is false in the Go SDK, for every user
+	}
+	g, _ := strconv.ParseFloat(value, 64) // it is an infinity when the number is too big
+	w, _ := strconv.ParseFloat(c.Value, 64)
+	isBinary := strings.ContainsAny(value+c.Value, "pP") // 1p5 is 1 * 2^5, only for Go
+	return !isBinary && !math.IsInf(w, 0) && cmp.Compare(g, w) == got.Cmp(want)
 }
 
 func (c *constraint) disagreement(u fields) string {
@@ -307,15 +332,28 @@ func (c *constraint) disagreement(u fields) string {
 		if !has && slices.Contains(c.Values, "") {
 			return emptyEntry
 		}
+		if kind == "STR" && c.CaseInsensitive && strings.ContainsAny(value+strings.Join(c.Values, ""), "İΣ") {
+			return "the Go SDK does not write İ and Σ in lower case as the others"
+		}
 	case kind == "NUM":
-		_, _, err := big.ParseFloat(value, 10, 0, big.ToNearestEven)
+		got, _, err := big.ParseFloat(value, 10, 0, big.ToNearestEven)
 		valid = err == nil
+		if value == "Infinity" || value == "+Infinity" || value == "-Infinity" || valid && !c.sameAsFloat64(got, value) {
+			return unusual
+		}
 	case kind == "SEMVER":
 		_, err := semver.StrictNewVersion(value)
 		valid = err == nil
-	case kind == "DATE" && value != "":
+	case kind == "DATE" && value == "":
+		if c.ContextName != "currentTime" {
+			return "a date constraint on a missing field uses the current time in the Go SDK only"
+		}
+	case kind == "DATE":
 		_, err := time.Parse(time.RFC3339, value)
 		valid = err == nil
+		if !valid && looseDate.MatchString(value) || valid && strictDate.FindString(value) == "" {
+			return unusual
+		}
 	}
 	if c.Inverted && !valid {
 		return "an inverted " + kind + " constraint is false for a user without a valid value in the Go SDK only"

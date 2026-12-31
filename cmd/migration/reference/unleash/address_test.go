@@ -91,8 +91,12 @@ func TestAddresses(t *testing.T) {
 				}
 				known++
 				// The strategy of Node.js only reads IPv4 addresses, and accepts any text equal to the one of the user.
-				assert.True(t, name == "node" && strings.HasPrefix(flag, "strategy") &&
-					(strings.Contains(v, ":") || v == "bad" && addresses[u] == v), "%s: %s, %q in %q", name, flag, addresses[u], v)
+				// For Yggdrasil only, ::/0 has the IPv4 addresses written as IPv6 ones.
+				allowed := strings.Contains(v, ":") || v == "bad" && addresses[u] == v
+				if name != "node" {
+					allowed = strings.HasPrefix(strings.ToLower(addresses[u]), "::ffff:") && (v == "::/0" || v == "::ffff:10.0.0.1/8")
+				}
+				assert.True(t, allowed && strings.HasPrefix(flag, "strategy"), "%s: %s, %q in %q", name, flag, addresses[u], v)
 			}
 		}
 		t.Logf("%s: %d identical, %d known differences", name, same, known)

@@ -3,7 +3,6 @@ package unleash
 import (
 	"errors"
 	"fmt"
-	"math/big"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -12,9 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
@@ -189,7 +186,7 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 	case condUsers:
 		ck = inList(fieldUserID, values)
 	case condAddresses:
-		ck = compileAddresses(fieldRemoteAddress, values)
+		ck = compileAddresses(fieldRemoteAddress, values, true)
 	case condHosts:
 		ck = compileHosts(values)
 	default:
@@ -222,11 +219,11 @@ func compileConstraint(c *flagfile.Condition, values []string) (check, error) {
 	}
 	switch c.Op {
 	case opNumEq, opNumLt, opNumLte, opNumGt, opNumGte:
-		return compileNumber(c.Op, field, value), nil
+		return compileNumber(c.Op, field, value, c.Negate), nil
 	case opDateBefore, opDateAfter:
-		return compileDate(c.Op, field, value), nil
+		return compileDate(c.Op, field, value, c.Negate), nil
 	case opSemverEq, opSemverLt, opSemverGt, opSemverLte, opSemverGte:
-		return compileSemver(c.Op, field, value), nil
+		return compileSemver(c.Op, field, value, c.Negate), nil
 	case opRegex:
 		if caseInsensitive(c) {
 			value = "(?i)" + value
@@ -258,7 +255,7 @@ func compileList(c *flagfile.Condition, field string, values []string) check {
 		in := inList(field, values)
 		return func(e *engine.Eval, u user) bool { return !in(e, u) }
 	case opInCIDR:
-		return compileAddresses(field, values)
+		return compileAddresses(field, values, false)
 	case opStrContains:
 		compare = strings.Contains
 	case opStrStarts:
@@ -269,7 +266,7 @@ func compileList(c *flagfile.Condition, field string, values []string) check {
 	fold := caseInsensitive(c)
 	if fold {
 		for i := range values {
-			values[i] = strings.ToLower(values[i])
+			values[i] = lower(values[i])
 		}
 	}
 	return func(_ *engine.Eval, u user) bool {
@@ -278,7 +275,7 @@ func compileList(c *flagfile.Condition, field string, values []string) check {
 			return false
 		}
 		if fold {
-			v = strings.ToLower(v)
+			v = lower(v)
 		}
 		return slices.ContainsFunc(values, func(s string) bool { return compare(v, s) })
 	}
@@ -312,50 +309,11 @@ func ordered(op string, cmp int) bool {
 	return cmp >= 0
 }
 
-func parseNumber(s string) (*big.Float, error) {
-	f, _, err := big.ParseFloat(s, 10, 0, big.ToNearestEven)
-	return f, err
-}
-
-func compileNumber(op, field, value string) check {
-	want, err := parseNumber(value)
-	if err != nil {
-		return nil
-	}
-	return func(_ *engine.Eval, u user) bool {
-		got, err := parseNumber(u.value(field))
-		return err == nil && ordered(op, got.Cmp(want))
-	}
-}
-
-func compileDate(op, field, value string) check {
-	want, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		return nil
-	}
-	return func(e *engine.Eval, u user) bool {
-		s := u.value(field)
-		if s == "" {
-			return ordered(op, e.Now.Compare(want))
-		}
-		got, err := time.Parse(time.RFC3339, s)
-		return err == nil && ordered(op, got.Compare(want))
-	}
-}
-
-func compileSemver(op, field, value string) check {
-	want, err := semver.StrictNewVersion(value)
-	if err != nil {
-		return nil
-	}
-	return func(_ *engine.Eval, u user) bool {
-		got, err := semver.StrictNewVersion(u.value(field))
-		return err == nil && ordered(op, got.Compare(want))
-	}
-}
-
-// compileAddresses keeps IPv4 and IPv6 apart, as Node.js and Yggdrasil do: ::ffff:10.0.0.1 is not in 10.0.0.0/8.
-func compileAddresses(field string, values []string) check {
+// compileAddresses keeps IPv4 and IPv6 apart, as Node.js and Yggdrasil do: ::ffff:10.0.0.1 is not in 10.0.0.0/8. Nor do
+// they remove the spaces around the address of the user, which is then not valid.
+//
+// In a strategy, only Yggdrasil has ::ffff:10.0.0.1 in ::/0: the Go SDK sees an IPv4 address, Node.js no IPv6 at all.
+func compileAddresses(field string, values []string, strategy bool) check {
 	networks := make([]netip.Prefix, 0, len(values))
 	for _, v := range values {
 		if n, ok := parseNetwork(strings.TrimSpace(v)); ok {
@@ -363,11 +321,13 @@ func compileAddresses(field string, values []string) check {
 		}
 	}
 	return func(_ *engine.Eval, u user) bool {
-		ip, err := netip.ParseAddr(strings.TrimSpace(u.value(field)))
+		ip, err := netip.ParseAddr(u.value(field))
 		if err != nil || ip.Zone() != "" {
 			return false
 		}
-		return slices.ContainsFunc(networks, func(n netip.Prefix) bool { return n.Contains(ip) })
+		return slices.ContainsFunc(networks, func(n netip.Prefix) bool {
+			return n.Contains(ip) && (!strategy || !ip.Is4In6() || n.Masked().Addr().Is4In6())
+		})
 	}
 }
 

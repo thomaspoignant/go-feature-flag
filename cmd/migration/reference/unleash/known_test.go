@@ -47,12 +47,6 @@ type editConstraint struct {
 	Inverted    bool     `json:"inverted"`
 }
 
-var (
-	plainNumber = regexp.MustCompile(`^-?\d{1,15}(\.\d+)?$`)
-	plainDate   = regexp.MustCompile(`^\d{4}-\d\d-\d\dT`)
-	plainSemver = regexp.MustCompile(`^\d+\.\d+\.\d+`)
-)
-
 func isASCII(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
 }
@@ -103,9 +97,6 @@ func (d *editDocument) knownDifference(sdk, flag string, user object) string {
 	}
 	if sdk == "node" && (!isASCII(value("userId")) || !isASCII(flag)) {
 		return "hash"
-	}
-	if a := value("remoteAddress"); a != strings.TrimSpace(a) {
-		return "spaces around an address"
 	}
 	if sdk == "node" && len(f.Variants) > 0 && !isASCII(value(f.Variants[0].Stickiness)) {
 		return "hash"
@@ -185,23 +176,56 @@ func isPercentage(s string) bool {
 	return s == "" || len(s) < 3 && !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' }) || s == "100"
 }
 
-// differs tells if a constraint has a value that this SDK reads in its own way.
-func (c *editConstraint) differs(sdk, value string) bool {
-	if sdk == "yggdrasil" && strings.HasPrefix(c.Operator, "SEMVER_") && strings.HasSuffix(c.Operator, "TE") {
-		return true // unknown in the version of the core published for Python
+var (
+	// nodeNumber and rustNumber are the texts that only one SDK reads as a number, or not as one.
+	nodeNumber = regexp.MustCompile(`^$|^\s|\s$|\x{FEFF}|\x{A0}|^0[xXoObB]|^[+-]?((?i:inf)|INFINITY|infinity)$`)
+	rustNumber = regexp.MustCompile(`^[+-]?(?i:inf(inity)?)$`)
+	// nodeDate has no zone, no seconds, or the hour 24, or is not a date for the others.
+	nodeDate = regexp.MustCompile(`(?i):\d+utc|[ t]24:|[+-]24:?00$|-02-(29|3\d)|(04|06|09|11)-31`)
+	fullDate = regexp.MustCompile(`\d-\d\d-\d\d[Tt ]+\d\d:\d\d:\d\d(\.\d+)?\s*([zZ]|UTC|[+-]\d\d:?\d\d)$`)
+	// rustDate has a space or UTC after a time that follows a T, a second 60, or a space around the date.
+	rustDate = regexp.MustCompile(`[Tt]\d.*(\s|(?i:utc))|:60|^\s|\s$`)
+	// The values of a constraint that Yggdrasil reads.
+	grammar = map[string]*regexp.Regexp{
+		"NUM":    regexp.MustCompile(`^[+-]?\d+(\.\d*)?([eE][+-]?\d+)?$`),
+		"DATE":   regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3})?(Z|[+-]\d\d:\d\d)$`),
+		"SEMVER": regexp.MustCompile(`^\d+\.\d+\.\d+(-[\da-zA-Z.-]+)?(\+[\da-zA-Z.-]+)?$`),
 	}
-	if sdk == "yggdrasil" && strings.ContainsAny(c.ContextName+strings.Join(c.Values, ""), "\"\\") {
+	unicodeClass = regexp.MustCompile(`\\[wWdDsSbB]`)
+)
+
+// differs tells if this SDK is alone to read the value of the constraint, or the one of the user, in its own way.
+func (c *editConstraint) differs(sdk, value string) bool {
+	if sdk == "yggdrasil" && strings.ContainsAny(c.ContextName+c.Value+strings.Join(c.Values, ""), "\"\\") {
 		return true
 	}
 	kind, _, _ := strings.Cut(c.Operator, "_")
-	usual := map[string]*regexp.Regexp{"NUM": plainNumber, "DATE": plainDate, "SEMVER": plainSemver}[kind]
-	switch {
-	case c.Operator == "REGEX", c.Operator == "IN_CIDR", c.Operator == "UNKNOWN_OPERATOR", c.Operator == "UNKNOWN":
+	node := sdk == "node"
+	if want := grammar[kind]; want != nil && !want.MatchString(c.Value) {
 		return true
-	case usual == nil:
-		return slices.Contains(c.Values, "")
-	case kind == "DATE" && c.ContextName == "currentTime" && value == "":
-		return !usual.MatchString(c.Value)
 	}
-	return !usual.MatchString(c.Value) || !usual.MatchString(value)
+	// When one SDK reads a value that the two others do not, it is alone. But an inverted constraint is false in the Go
+	// SDK for the users whose value it does not read: if one of the others is false too, the third one is alone.
+	alone := func(node, rust bool) bool {
+		return sdk == "node" && node || sdk != "node" && rust || c.Inverted && (node || rust)
+	}
+	switch {
+	case kind == "NUM":
+		return alone(nodeNumber.MatchString(value), rustNumber.MatchString(value))
+	case kind == "DATE":
+		isOther := c.ContextName != "currentTime"
+		return alone(isOther || value != "" && (!fullDate.MatchString(value) || nodeDate.MatchString(value)),
+			isOther && value == "" || rustDate.MatchString(value))
+	case kind == "SEMVER":
+		return alone(strings.TrimSpace(value) != value, false)
+	case c.Operator == "REGEX":
+		return !node && !isASCII(value) && unicodeClass.MatchString(c.Value)
+	case c.Operator == "IN_CIDR":
+		return node && strings.ContainsAny(value, "/%")
+	case kind == "UNKNOWN":
+		return !node // the whole flag is off
+	}
+	return !node && len(c.Values) == 0 || node && slices.ContainsFunc(c.Values, func(v string) bool {
+		return strings.TrimSpace(v) != v || v == ""
+	})
 }

@@ -18,6 +18,11 @@
 //
 //   - an inverted NUM_*, DATE_* or SEMVER_* constraint when the user has no valid value: the Go SDK answers false,
 //     the others true. We answer true;
+//   - numbers are compared with 64 bits floats, and Infinity is one; the Go SDK does not read Infinity, and is more
+//     precise;
+//   - a currentTime with a space or a lower case t or z, or +0200, is valid; in Go it is not, but "00:00:00,5Z" is;
+//   - spaces around the address of a user are not removed: it is in no range; the Go SDK removes them;
+//   - İ and Σ, when the case is ignored, become the same lower case letters as in JavaScript and Rust;
 //   - an empty entry in a list ("a,,b", or a trailing comma) does not match a user without value; it does in Go;
 //   - REGEX, SEMVER_GTE, SEMVER_LTE and IN_CIDR are unknown to the Go SDK 5.1.0, which skips the strategy;
 //   - a dependency on some variants of a parent also checks the variants set on the flag itself; Go only checks the
@@ -38,9 +43,8 @@
 //   - a constraint having no value (STR_*, IN_CIDR), or a value or a salt with a quote or a backslash, can turn the
 //     flag off in Yggdrasil;
 //   - an unknown operator or an invalid constraint value skips the strategy; in Yggdrasil the flag is always off;
-//   - a date constraint on another field than currentTime uses the current time when the user has no value; Node.js
-//     always uses the current time;
-//   - numbers are compared with 64 bits of precision, float64 elsewhere: it matters above 2^53;
+//   - a date constraint on another field than currentTime: Node.js always uses the current time, Go when the user has
+//     no value, Yggdrasil never. The answer here is the one of two of them;
 //   - without userId and sessionId, variants stick to remoteAddress as in Go and Node.js; Yggdrasil draws at random;
 //   - the variants of a strategy use their own stickiness; Yggdrasil uses the one of the strategy, which is the same in
 //     every document made by Unleash;
@@ -51,12 +55,18 @@
 //   - a flexibleRollout strategy without groupId uses an empty one, as in Go and Node.js; Yggdrasil uses the name of
 //     the flag;
 //   - Node.js reads some values in its own way: spaces around the values of a constraint are removed, but not the ones
-//     of a list of users or addresses; IN [""] matches nobody; an empty text is the number 0; "0x0c", a date without a
-//     time and a version with a "v" are valid; an inverted constraint whose own value is invalid is true. So
-//     NOT (NUM_LT 12) is false for a user whose value is an empty text in Node.js and Go, and true here and in
-//     Yggdrasil;
+//     of a list of users or addresses; IN [""] matches nobody; an empty text is the number 0; "0x0c", " 12", a date
+//     without a time and the version " 1.2.3" are valid; an inverted constraint whose own value is invalid is true.
+//     The answer here is again the one of two SDKs: NOT (NUM_LT 12) is false for a user whose value is an empty text,
+//     as in Node.js and Go, and true in Yggdrasil. The only values of users that are not read as in Node.js are the
+//     dates in the words of a language or in an order of their own ("May 6, 2031", "05/06/2031", "1"): here they are
+//     not valid;
+//   - Yggdrasil also reads "infinity" and "INF" as numbers, "2031-05-06T00:00:00 Z" and a second 60 as dates;
+//   - IN_CIDR: Node.js accepts a user whose address is a range, or has a zone (10.1.2.3/8, fe80::1%eth0); Yggdrasil
+//     ignores a range with spaces around it. \w, \d, \s and \b in REGEX also know the letters outside of ASCII there;
 //   - ranges of IPv6 addresses in the remoteAddress strategy are ignored by Node.js. It also accepts a text that is
-//     not an address, when the user has the same one;
+//     not an address, when the user has the same one. For Yggdrasil only, the range ::/0 of this strategy has
+//     ::ffff:10.0.0.1;
 //   - an empty text is a missing value here, in Go and in Node.js; for Yggdrasil it is a value like another one, for
 //     example to draw a share of the users or a variant;
 //   - variants that all have a weight of 0 give the flag without a variant; Yggdrasil fails, and the flag is off;

@@ -58,7 +58,8 @@ func (c *constraint) around() []string {
 	}
 	switch kind, _, _ := strings.Cut(c.Operator, "_"); kind {
 	case "NUM":
-		out = append(out, c.Value, "", "abc", " "+c.Value, c.Value+".0", "0x10", "1e3", "Inf", "-1")
+		out = append(out, c.Value, "", "abc", " "+c.Value, c.Value+".0", "0x10", "1e3", "Inf", "-1",
+			"Infinity", "-Infinity", "infinity", "12.00000000000000000001")
 		if f, err := strconv.ParseFloat(c.Value, 64); err == nil {
 			for _, d := range []float64{-100, -1, -0.5, 0.25, 1, 100, 0.0000001} {
 				out = append(out, strconv.FormatFloat(f+d, 'f', -1, 64))
@@ -71,9 +72,17 @@ func (c *constraint) around() []string {
 				out = append(out, t.Add(d).Format(time.RFC3339Nano))
 			}
 			out = append(out, t.In(time.FixedZone("", 5*3600)).Format(time.RFC3339))
+			after := t.Add(time.Hour).UTC()
+			for _, layout := range []string{
+				"2006-01-02 15:04:05Z", "2006-01-02t15:04:05z", "2006-01-02T15:04:05+0000", "2006-01-02 15:04:05",
+				"2006-01-02T15:04Z", "2006-01-02T15:04:05Z ", "2006-01-02T15:04:05,5Z", "2006-01-02 15:04:05 UTC",
+			} {
+				out = append(out, after.Format(layout))
+			}
 		}
 	case "SEMVER":
-		out = append(out, c.Value, "", "1.2", "v"+c.Value, "01.2.3", c.Value+"+build.5", c.Value+"-rc.1", "banana")
+		out = append(out, c.Value, "", "1.2", "v"+c.Value, "01.2.3", c.Value+" ", "="+c.Value,
+			c.Value+"+build.5", c.Value+"-rc.1", "banana")
 		if v, err := semver.StrictNewVersion(c.Value); err == nil {
 			out = append(out, v.IncPatch().String(), v.IncMinor().String(), v.IncMajor().String(), "0.0.1", "99.0.0",
 				fmt.Sprintf("%d.%d.%d-alpha.10", v.Major(), v.Minor(), v.Patch()),
@@ -99,7 +108,7 @@ func aroundIP(v string) []string {
 	if ones, bits := network.Mask.Size(); ones > 0 {
 		before[(ones-1)/8] ^= 1 << ((bits - ones) % 8)
 	}
-	return []string{ip.String(), first.String(), last.String(), last.String(), before.String()}
+	return []string{ip.String(), ip.String() + " ", first.String(), last.String(), last.String(), before.String()}
 }
 
 // source is where values for users come from: the ones of a strategy, by field.
