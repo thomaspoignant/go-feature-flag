@@ -16,6 +16,8 @@ func TestAudienceConflict(t *testing.T) {
 			"end: {variation: new, percentage: 5, date: 2020-01-02T00:00:00Z}}"
 		constant = "progressiveRollout: {initial: {variation: old, percentage: 5, date: 2020-01-01T00:00:00Z}, " +
 			"end: {variation: new, percentage: 5, date: 2020-01-01T00:00:01Z}}"
+		other = "progressiveRollout: {initial: {variation: old, percentage: 5, date: 2020-01-01T00:00:00Z}, " +
+			"end: {variation: third, percentage: 5, date: 2020-01-01T00:00:01Z}}"
 		ramp    = ", state: {status: ramping, step: 0, percentage: 5, since: 2020-01-01T00:00:00Z}"
 		stopped = ", state: {status: rolledBack, step: 0, percentage: 0, since: 2020-01-01T00:00:00Z}"
 	)
@@ -32,6 +34,7 @@ func TestAudienceConflict(t *testing.T) {
 		"progressive to new":       {progressive, "", "remove it first", "remove it first", "remove it first"},
 		"progressive no step":      {"progressiveRollout: {}", "", "remove it first", "remove it first", "remove it first"},
 		"state removed":            {constant, "", "", "", ""},
+		"other release":            {other, "", "", "", ""},
 		"variation is third":       {"variation: third", "", `serves "third"`, `serves "third"`, `serves "third"`},
 		"variation is to":          {"variation: new", "", `serves "new"`, `serves "new"`, `serves "new"`},
 		"own progressive":          {"variation: old\n    " + progressive, ramp, "", "", ""},

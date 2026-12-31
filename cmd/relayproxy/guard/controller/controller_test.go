@@ -416,6 +416,23 @@ func TestController_StateRemovedDuringTheRelease(t *testing.T) {
 	}
 }
 
+// The users who still get the variation of the previous release must get the old one back.
+func TestController_AnotherVariationDuringTheRelease(t *testing.T) {
+	store := &memory{content: []byte(strings.Replace(flags, "    new: true\n", "    new: true\n    third: true\n", 1))}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 12, ctl)
+	require.Equal(t, engine.StatusRamping, store.state(t).Status)
+	store.content = []byte(strings.Replace(string(withoutState(t, store.content)), "to: new", "to: third", 1))
+	ctl.load(t.Context())
+	advance(c, 2, ctl)
+	assert.Equal(t, engine.StatusWatching, store.state(t).Status)
+	assert.NotContains(t, string(store.content), "variation: new")
+	advance(c, 200, ctl)
+	assert.Equal(t, engine.StatusCompleted, store.state(t).Status)
+	assert.NotContains(t, string(store.content), "variation: new")
+}
+
 func TestController_SourceThatCannotBeOpenedDuringTheRelease(t *testing.T) {
 	store := &memory{content: []byte(flags)}
 	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
