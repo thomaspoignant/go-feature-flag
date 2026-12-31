@@ -114,7 +114,7 @@ func TestGates(t *testing.T) {
 	file, warnings, err := Vendor{}.Import([]byte(doc))
 	require.NoError(t, err)
 	assert.Empty(t, warnings)
-	kinds := []string{}
+	kinds := []string{} //nolint:prealloc // a test
 	for _, r := range file.Flags["c"].Targeting {
 		kinds = append(kinds, r.Name+" "+r.Kind)
 	}

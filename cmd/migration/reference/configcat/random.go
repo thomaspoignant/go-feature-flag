@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // generated documents: names read best in place, and null is not an empty list
 package configcat
 
 import (
@@ -18,8 +19,8 @@ var ( //nolint:gochecknoglobals
 	emails    = []any{"ann@corp.com", "bob@corp.com", "zoé@example.fr", "", "admin", "x_y@corp.com"}
 	countries = []any{"FR", "US", "Côte d'Ivoire", "fr", ""}
 	plans     = []any{"free", "pro", "free, pro", "42", "42.5", "[\"dev\"]", " pro ", ""}
-	versions  = slices.Concat([]any{"1.2.3", " 1.2.3 ", "1.2.3+build.5", "2.0.0-rc.9", "2.0.0-rc.10", "2.0.0-alpha.beta", "2.0.0",
-		"2.0.0-rc.9.1", "2.0.0-9"}, invalidVersions)
+	versions  = slices.Concat([]any{"1.2.3", " 1.2.3 ", "1.2.3+build.5", "2.0.0-rc.9", "2.0.0-rc.10", "2.0.0-alpha.beta",
+		"2.0.0", "2.0.0-rc.9.1", "2.0.0-9"}, invalidVersions)
 	invalidVersions = []any{"1.2", "v1.2.3", "01.2.3", "1.2.3-", "", "2.0.0-01", "18446744073709551616.0.0"}
 	numbers         = []any{-1.0, 0.0, 17.99, 18.0, 42.0, 42.5, 1e21, 0.1 + 0.2, 123456789012345680.0}
 	numberTexts     = []any{"18", " 42 ", "42,5", "1e3", "abc", "NaN", "Infinity", "-Infinity", "0x10", "1e999", ""}
@@ -205,6 +206,7 @@ func hashed(value, salt, scope string) string {
 	return hex.EncodeToString(h[:])
 }
 
+//nolint:funlen // one case per family of comparators; the order of the draws must not change
 func (g *generator) userCondition(scope string) obj {
 	type family struct {
 		comparators []int

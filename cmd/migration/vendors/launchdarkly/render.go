@@ -134,7 +134,7 @@ func index(f *flagfile.Flag, name string) (float64, error) {
 
 func renderFlag(file *flagfile.File, key string, f *flagfile.Flag) (*nativeFlag, error) {
 	n := &nativeFlag{
-		Key: definedKey(key, f.Extra), On: !f.Disable, Salt: text(f.Extra, "salt"), Version: number(f.Extra, "version", 1),
+		Key: definedKey(key, f.Extra), On: !f.Disable, Salt: text(f.Extra, "salt"), Version: number(f.Extra, extraVersion, 1),
 		ClientSide: flagged(f.Extra, "clientSide"), TrackEvents: flagged(f.Extra, "trackEvents"),
 		TrackEventsFallthrough: flagged(f.Extra, "trackEventsFallthrough"),
 		ExcludeFromSummaries:   flagged(f.Extra, "excludeFromSummaries"),
@@ -331,7 +331,7 @@ func renderClauses(c *flagfile.Condition, extra map[string]any) ([]nativeClause,
 
 func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {
 	n := &nativeSegment{
-		Key: definedKey(key, s.Extra), Salt: text(s.Extra, "salt"), Version: number(s.Extra, "version", 1),
+		Key: definedKey(key, s.Extra), Salt: text(s.Extra, "salt"), Version: number(s.Extra, extraVersion, 1),
 		Included: []string{}, Excluded: []string{}, Rules: []nativeSegmentRule{},
 	}
 	for i := range s.Rules {
@@ -495,6 +495,7 @@ func definedKey(key string, extra map[string]any) string {
 	return key
 }
 
+//nolint:unparam // like flagged, optional and number
 func text(m map[string]any, key string) string {
 	s, _ := m[key].(string)
 	return s

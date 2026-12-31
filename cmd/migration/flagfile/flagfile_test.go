@@ -88,6 +88,7 @@ func TestAnyText(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	parts := []string{"\n", "\r", "\t", " ", "x", "\u0085", "\u2028", "\ufeff", "\x00", "\x1b", "\x7f", "\u00a0", "😀", "é", "#", ":", "-",
 		"'", "\"", "\\", "<<", "|", ">", "%", "@", "&a", "*a", "!!int", "null", "~", "1_000", "0o7", "1:30", "=", "{", "]", ",", "?", "---", "..."}
+	//nolint:prealloc // a test
 	texts := []string{"", "<<", "\n  x", "\t\nx", "x\n", "x\n\n", " \n", "yes", "NaN", ".inf", "2026-01-01"}
 	for range 20000 {
 		var s strings.Builder

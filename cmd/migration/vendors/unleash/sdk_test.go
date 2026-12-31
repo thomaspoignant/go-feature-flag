@@ -64,7 +64,7 @@ environments:
 `+source), 0o600))
 	cfg, err := server.LoadConfig(config)
 	require.NoError(t, err)
-	s, err := server.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := server.New(cfg, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait, err := s.Start(ctx)
@@ -148,7 +148,9 @@ func TestOfficialSDK(t *testing.T) {
 	skipper, ok := evaluator.(prove.Skipper)
 	require.True(t, ok)
 	var doc struct {
-		Features []struct{ Name string } `json:"features"`
+		Features []struct {
+			Name string `json:"name"`
+		} `json:"features"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &doc))
 
@@ -288,10 +290,12 @@ func TestCacheInFrontOfUnleash(t *testing.T) {
 			for _, body := range up.bodies["/api/client/metrics/bulk"] {
 				var bulk struct {
 					Metrics []struct {
-						FeatureName, AppName, Environment string
-						Yes                               int64
-						Variants                          map[string]int64
-					}
+						FeatureName string           `json:"featureName"`
+						AppName     string           `json:"appName"`
+						Environment string           `json:"environment"`
+						Yes         int64            `json:"yes"`
+						Variants    map[string]int64 `json:"variants"`
+					} `json:"metrics"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(body), &bulk))
 				for _, m := range bulk.Metrics {

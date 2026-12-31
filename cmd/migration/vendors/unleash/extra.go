@@ -17,19 +17,19 @@ import (
 // A field without a check belongs to the format, and is written from the rest of the flag file.
 var (
 	flagFields = map[string]func(any) bool{ //nolint:gochecknoglobals
-		"name": nil, "enabled": nil, "enabledRule": nil, "strategies": nil, "variants": nil, "dependencies": nil,
-		"type": isText, "description": isText, "project": isText, "strategy": isText, "stale": isBool,
+		keyName: nil, keyEnabled: nil, "enabledRule": nil, "strategies": nil, "variants": nil, "dependencies": nil,
+		keyType: isText, "description": isText, "project": isText, "strategy": isText, "stale": isBool,
 		extraImpression: isBool, "createdAt": isDate, "lastSeenAt": isDate, "parameters": isObject,
 	}
 	strategyFields = map[string]func(any) bool{ //nolint:gochecknoglobals
-		"name": nil, "title": nil, "constraints": nil, "segments": nil, "variants": nil,
+		keyName: nil, "title": nil, "constraints": nil, "segments": nil, "variants": nil,
 		"id": isInteger, "sortOrder": isInteger, extraParameters: isObject,
 	}
 	// readParameters are the parameters that change the answer of a strategy.
 	readParameters = map[string][]string{ //nolint:gochecknoglobals
-		strategyUsers: {"userIds"}, strategyRemote: {"IPs"}, strategyHost: {"hostNames"}, strategyRandom: {"percentage"},
-		strategyGrUser: {"percentage", "groupId"}, strategyGrSess: {"percentage", "groupId"},
-		strategyFlex: {"rollout", "stickiness", "groupId"},
+		strategyUsers: {"userIds"}, strategyRemote: {"IPs"}, strategyHost: {"hostNames"}, strategyRandom: {paramPercentage},
+		strategyGrUser: {paramPercentage, paramGroupID}, strategyGrSess: {paramPercentage, paramGroupID},
+		strategyFlex: {"rollout", "stickiness", paramGroupID},
 	}
 )
 
@@ -107,7 +107,7 @@ func addOtherParameters(strategy string, params map[string]any, others any) erro
 func checkVariant(v any, extra map[string]any) error {
 	value, _ := v.(map[string]any)
 	variant, _ := value["variant"].(map[string]any)
-	if value["enabled"] != true || len(value) != 2 || !isText(variant["name"]) {
+	if value[keyEnabled] != true || len(value) != 2 || !isText(variant[keyName]) {
 		return errors.New(`it must be written as {enabled: true, variant: {name: "..."}}`)
 	}
 	p, exists := variant["payload"]
@@ -118,10 +118,10 @@ func checkVariant(v any, extra map[string]any) error {
 	if len(variant) != 2 || len(payload) != 2 || !isText(payload["value"]) {
 		return errors.New(`the payload of a variant must be written as {type: "...", value: "..."}, with a text as value`)
 	}
-	if !isText(payload["type"]) {
+	if !isText(payload[keyType]) {
 		return errors.New("the type of a payload must be a text")
 	}
-	if err := checkPayloadType(payload["type"]); err != nil && extra[extraNotSupported] != err.Error() {
+	if err := checkPayloadType(payload[keyType]); err != nil && extra[extraNotSupported] != err.Error() {
 		return err
 	}
 	return nil

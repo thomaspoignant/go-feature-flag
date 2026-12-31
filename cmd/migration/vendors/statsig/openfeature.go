@@ -7,9 +7,9 @@ import "strconv"
 // the flag file, for example "gate:new_checkout".
 func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
 	fields := map[string]string{
-		"targetingKey": "userID", "UserID": "userID", "Email": "email", "IpAddress": "ip", "UserAgent": "userAgent",
+		"targetingKey": fieldUserID, "UserID": fieldUserID, "Email": "email", "IpAddress": "ip", "UserAgent": "userAgent",
 		"Country": "country", "Locale": "locale", "AppVersion": "appVersion",
-		"PrivateAttributes": "privateAttributes", "StatsigEnvironment": "statsigEnvironment", "CustomIDs": "customIDs",
+		"PrivateAttributes": "privateAttributes", "StatsigEnvironment": "statsigEnvironment", "CustomIDs": fieldCustomIDs,
 	}
 	custom := map[string]any{}
 	out := map[string]any{"custom": custom}
@@ -19,7 +19,7 @@ func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
 		case k == "Custom" || k == "featureConfig":
 		case !isField:
 			custom[k] = v
-		case field == "privateAttributes" || field == "statsigEnvironment" || field == "customIDs":
+		case field == "privateAttributes" || field == "statsigEnvironment" || field == fieldCustomIDs:
 			out[field] = v
 		default:
 			out[field] = asText(v)
@@ -31,7 +31,7 @@ func (Vendor) FromOpenFeature(ctx map[string]any) map[string]any {
 		}
 	}
 	if key, ok := ctx["targetingKey"]; ok { // wins over "UserID"
-		out["userID"] = asText(key)
+		out[fieldUserID] = asText(key)
 	}
 	return out
 }

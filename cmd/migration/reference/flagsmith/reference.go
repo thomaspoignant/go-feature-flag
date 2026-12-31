@@ -1,5 +1,7 @@
 // Package flagsmith runs the open source evaluators of Flagsmith, to compare their answers with ours: the one of the
 // Go SDK, or the Python core used by the server of Flagsmith when an interpreter is available (see PythonEnv).
+//
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package flagsmith
 
 import (
@@ -33,7 +35,13 @@ const PythonEnv = "MIGRATION_FLAGSMITH_PYTHON"
 // Reference implements prove.Reference.
 type Reference struct{}
 
-var _ prove.Reference = Reference{}
+var (
+	_ prove.Reference  = Reference{}
+	_ prove.ReasonText = Reference{}
+)
+
+// ReasonIsText implements prove.ReasonText: the reason has the name of the segment, as people read it.
+func (Reference) ReasonIsText() {}
 
 func python() string { return os.Getenv(PythonEnv) }
 
@@ -63,7 +71,7 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 	return &evaluator{evaluate: func(user map[string]any) (map[string]prove.Outcome, error) {
 		ec := without
 		if id, ok := user["identifier"].(string); ok {
-			var traits []*trait.Trait
+			var traits []*trait.Trait //nolint:prealloc // nil without traits, like an application does
 			list, _ := user["traits"].(map[string]any)
 			for k, v := range list {
 				traits = append(traits, &trait.Trait{TraitKey: k, TraitValue: v})
@@ -169,6 +177,7 @@ var script string
 
 func newPythonEvaluator(interpreter string, raw []byte) (prove.Evaluator, error) {
 	// #nosec G204 -- the interpreter is given by the operator
+	//nolint:noctx // it lives as long as the evaluator, Close stops it
 	cmd := exec.Command(interpreter, "-I", "-W", "ignore", "-c", script)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()

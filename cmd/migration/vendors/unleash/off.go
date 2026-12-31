@@ -12,7 +12,7 @@ var _ engine.Resolver = dialect{}
 func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
 	return file.ResolveOff(func(f *flagfile.Flag) error {
 		if _, ok := f.Variations[variationDisabled]; !ok {
-			f.AddVariation(variationDisabled, map[string]any{"enabled": false})
+			f.AddVariation(variationDisabled, map[string]any{keyEnabled: false})
 		}
 		if f.OffVariation == nil {
 			f.OffVariation = flagfile.Ptr(variationDisabled)

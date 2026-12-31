@@ -1,3 +1,4 @@
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package growthbook
 
 import (
@@ -16,8 +17,8 @@ var ( //nolint:gochecknoglobals
 	plans     = []any{"free", "pro", "enterprise", "Pro", 1.0, true, nil}
 	numbers   = []any{0.0, 1.0, 18.0, 18.5, 21.0, 65.0, -3.0, 1e21, 0.1}
 	versions  = []any{
-		"1.2.3", "1.2.3-beta", "1.2.3-beta.2", "1.10.0", "v1.2.3", "1.2.3+build.5", "2", "1.2", "", "10.0.0", "123456.1", "1.a.3",
-		2.0, 1.25,
+		"1.2.3", "1.2.3-beta", "1.2.3-beta.2", "1.10.0", "v1.2.3", "1.2.3+build.5", "2", "1.2", "", "10.0.0", "123456.1",
+		"1.a.3", 2.0, 1.25,
 	}
 	emails  = []any{"ann@example.com", "bob@test.org", "CARL@EXAMPLE.COM", "é@example.com", "line\nbreak"}
 	regexes = []any{
@@ -27,8 +28,8 @@ var ( //nolint:gochecknoglobals
 		[]any{object{"k": "v", "a": 1.0}}}
 	ids    = []any{"id", "id", "id", "", "deviceId", "deviceId", "company", "company"}
 	kinds  = []any{"string", "number", "boolean", "array", "object", "null", "undefined", "other"}
-	fields = []string{"country", "plan", "age", "version", "email", "tags", "nested.age", "nested.list.0", "tags.length", "items",
-		"beta", "country", "plan", "age", "tags"}
+	fields = []string{"country", "plan", "age", "version", "email", "tags", "nested.age", "nested.list.0", "tags.length",
+		"items", "beta", "country", "plan", "age", "tags"}
 	nastyIDs = []any{0.5, 1e21, 12345678901.0, 1e-7, -4.0, 0.0, "", true, nil, "🙂", "é"}
 )
 
@@ -262,7 +263,9 @@ func (g *generator) unusual(rule object) {
 	case 6, 7:
 		rule["condition"] = pick(g.r, malformed)
 	case 8:
-		rule["parentConditions"] = []any{object{"id": key(0), "condition": object{"$not": object{"value": object{"$all": 4}}}}}
+		rule["parentConditions"] = []any{
+			object{"id": key(0), "condition": object{"$not": object{"value": object{"$all": 4}}}},
+		}
 	case 9:
 		rule["tracks"], rule["later"] = []any{}, object{"b": 1, "a": 2}
 	case 10:
@@ -401,7 +404,7 @@ func (g *generator) weights(count int) []any {
 		out[0] = pick(g.r, []float64{0.3, -0.2, 2, 0.5, 0.005})
 	}
 	if chance(g.r, 5) {
-		out = append(out, 0.0)
+		out = append(out, 0.0) //nolint:makezero // one weight too many, on purpose
 	}
 	return out
 }
@@ -473,7 +476,8 @@ func (g *generator) group(i int) any {
 		return pick(g.r, []any{object{"type": "future", "x": 1}, object{}, 5, nil, "text", object{"type": 4}})
 	case 2:
 		return pick(g.r, []any{
-			object{"type": "list", "values": 4, "attributeKey": "id"}, object{"type": "list", "values": some(g.r, countries, 1, 5)},
+			object{"type": "list", "values": 4, "attributeKey": "id"},
+			object{"type": "list", "values": some(g.r, countries, 1, 5)},
 			object{"type": "condition", "condition": 4}, object{"type": "condition"},
 			object{"type": "list", "attributeKey": "", "values": some(g.r, countries, 1, 5)},
 		})

@@ -16,6 +16,12 @@ var errUser = errors.New("USER_NOT_SPECIFIED: userID or customIDs is required")
 // set by /v1/initialize only.
 const appKey = "$statsigTargetAppID"
 
+// Fields of a StatsigUser. fieldUserID is also the usual type of id of a rule.
+const (
+	fieldUserID    = "userID"
+	fieldCustomIDs = "customIDs"
+)
+
 // user is the StatsigUser of the SDKs, read from its JSON format.
 type user struct {
 	userID, email, ip, userAgent, country, locale, appVersion string
@@ -30,9 +36,9 @@ type user struct {
 
 func parseUser(m map[string]any) (*user, error) {
 	u := &user{
-		userID: text(m, "userID"), email: text(m, "email"), ip: text(m, "ip"), userAgent: text(m, "userAgent"),
+		userID: text(m, fieldUserID), email: text(m, "email"), ip: text(m, "ip"), userAgent: text(m, "userAgent"),
 		country: text(m, "country"), locale: text(m, "locale"), appVersion: text(m, "appVersion"),
-		environment: texts(m, "statsigEnvironment"), ids: texts(m, "customIDs"),
+		environment: texts(m, "statsigEnvironment"), ids: texts(m, fieldCustomIDs),
 	}
 	u.custom, _ = m["custom"].(map[string]any)
 	u.private, _ = m["privateAttributes"].(map[string]any)

@@ -254,10 +254,10 @@ func status(t *testing.T, url, name string) (code int, ready, refused bool) {
 	code, body := call(t, http.MethodGet, url+"/migration/health", "")
 	var h struct {
 		Environments []struct {
-			Name              string
-			Ready             bool
-			LastChangeRefused bool
-		}
+			Name              string `json:"name"`
+			Ready             bool   `json:"ready"`
+			LastChangeRefused bool   `json:"lastChangeRefused"`
+		} `json:"environments"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &h))
 	for _, e := range h.Environments {

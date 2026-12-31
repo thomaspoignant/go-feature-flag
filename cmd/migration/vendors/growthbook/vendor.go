@@ -7,8 +7,8 @@
 //   - a regex uses the syntax of the language. Look-around, back references and more than 1000 repeats only work in JS;
 //     "(?i)", "\pL" or "\p{L}", "\z" and "[]a]" only in Go. "\u0061" is an "a" in JS and an error in Go, "\s" matches
 //     more spaces in JS, and "." matches neither "\r" nor the whole of an emoji;
-//   - the version operators read a number with an exponent (1e21) in another way, and compare the versions with an emoji
-//     in the order of UTF-16;
+//   - the version operators read a number with an exponent (1e21) in another way, and compare the versions with an
+//     emoji in the order of UTF-16;
 //   - "$ini", "$nini" and "$alli" compare with toLowerCase, the Go SDK uses the Unicode case folding ("ſ" is "s");
 //   - an object is compared with its keys in the same order, the Go SDK ignores the order;
 //   - numbers of more than 21 digits, or very small, are hashed with an exponent, the Go SDK writes every digit;
@@ -99,7 +99,7 @@ func (Vendor) Fetch(ctx context.Context, o vendors.FetchOptions) ([]vendors.Envi
 		o.Client = &http.Client{Timeout: time.Minute}
 	}
 	host := strings.TrimSuffix(o.URL, "/")
-	var list []connection
+	list := make([]connection, 0, len(o.Keys))
 	for i, k := range o.Keys {
 		name, key, ok := strings.Cut(k, "=")
 		// A decryption key ends with "=".
@@ -234,7 +234,7 @@ func decryptPayload(raw []byte, key string) ([]byte, error) {
 			list[i].Text, list[j].Text = json.RawMessage(`""`), plain
 			continue
 		}
-		list[i].Text = json.RawMessage("null")
+		list[i].Text = json.RawMessage(jsonNull)
 		list = append(list, vendors.Field{Name: name, Text: plain})
 	}
 	return vendors.WriteFields(list)

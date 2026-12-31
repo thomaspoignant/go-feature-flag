@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // generated documents: names read best in place, and null is not an empty list
 package statsig
 
 import (
@@ -229,6 +230,8 @@ func (g *generator) some(values ...any) []any {
 }
 
 // condition generates a condition of a type, or of a random one.
+//
+//nolint:funlen,gocognit,gocyclo // one case per type; the order of the draws must not change
 func (g *generator) condition(kind string) obj {
 	if kind == "" {
 		kind = pick(g, "pass_gate", "pass_gate", "fail_gate", "user_field", "user_field", "user_field", "user_field",

@@ -28,6 +28,9 @@ const (
 	groupUnknownStart = "unknown:"
 )
 
+// fieldType is the field of a saved group in the document, whose values are groupList, groupCondition and groupRemote.
+const fieldType = "type"
+
 // group is a compiled saved group.
 type group struct {
 	kind string
@@ -112,7 +115,7 @@ func (d *dialect) compileInGroup(c *flagfile.Condition, scope engine.Scope) (tes
 	if err != nil {
 		return nil, err
 	}
-	want := c.Op == "inGroup"
+	want := c.Op == opInGroup
 	return func(_ *state, v any) result {
 		switch {
 		case g == nil:

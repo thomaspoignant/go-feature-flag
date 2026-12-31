@@ -65,7 +65,7 @@ func TestEveryPair(t *testing.T) {
 		"2024-01-01T00:00:00Z ", " 2024-01-01T00:00:00Z", "2024-01-01T00:00:00 Z", "a/b", "a\tb", "😀", "\uFFFD", "xfrx",
 		"2024-01-01T00:00:00+23:59", "2024-01-01T00:00:00+00:60", "2024-01-01T00:00Z", "２０24-01-01T00:00:00Z", "\u00a0",
 	})
-	users := []map[string]any{{"entityId": "u", "context": map[string]string{}, "engine": "client"}}
+	users := []map[string]any{{"entityId": "u", "context": map[string]string{}, "engine": "client"}} //nolint:prealloc // a test
 	for _, v := range attributes {
 		users = append(users, map[string]any{"entityId": v, "context": map[string]string{"x": v}, "engine": "client"})
 	}

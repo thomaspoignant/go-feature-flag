@@ -28,8 +28,8 @@ func (im *importer) sdks(d *nativeSpecs) {
 		}
 	}
 	for name, c := range d.CMABConfigs {
-		im.refused("the autotune "+name, c.text, "defaultValue", "enabled", "salt", "idType", "sampleRate", "higherIsBetter",
-			"groups")
+		im.refused("the autotune "+name, c.text, fieldDefaultValue, "enabled", "salt", "idType", "sampleRate",
+			"higherIsBetter", "groups")
 		im.fields(prefixAutotune+name, "the autotune", c.part, knownAutotune)
 		values := []json.RawMessage{c.DefaultValue}
 		for _, g := range c.Groups {
@@ -52,7 +52,7 @@ func (im *importer) document(d *nativeSpecs) {
 		{"param_stores", "%q has parameter stores, which do not exist in the Go SDK and in this service"},
 		{"overrides", "%q makes some SDKs evaluate another flag for some users, and the Go SDK ignores it"},
 	} {
-		if v := string(all[one.field]); v != "" && v != "null" && v != `""` && v != "{}" {
+		if v := string(all[one.field]); v != "" && v != jsonNull && v != `""` && v != "{}" {
 			im.differf("", one.format, one.field)
 		}
 	}
@@ -63,7 +63,7 @@ func (im *importer) document(d *nativeSpecs) {
 
 // fields warns about the fields of an object that not all SDKs can read.
 func (im *importer) fields(key, where string, p part, known string) {
-	if string(bytes.TrimSpace(p.text)) == "null" {
+	if string(bytes.TrimSpace(p.text)) == jsonNull {
 		im.differf("", "a null value, %s%s: the Go SDK reads an empty one, and others can refuse the whole document", where,
 			of(key))
 	}
@@ -91,13 +91,17 @@ func of(key string) string {
 	return " of " + key
 }
 
+// fieldDefaultValue is the value of a flag when no rule matches.
+const fieldDefaultValue = "defaultValue"
+
 // statsigFields are the fields that have capital letters.
 //
 //nolint:gochecknoglobals
 var statsigFields = []string{
-	"defaultValue", "idType", "explicitParameters", "isActive", "hasSharedParams", "targetAppIDs", "forwardAllExposures",
-	"useNewLayerEval", "sampleRate", "higherIsBetter", "targetingGateName", "groupName", "passPercentage", "returnValue",
-	"configDelegate", "isExperimentGroup", "samplingRate", "isControlGroup", "targetValue", "additionalValues",
+	fieldDefaultValue, "idType", "explicitParameters", "isActive", "hasSharedParams", "targetAppIDs",
+	"forwardAllExposures", "useNewLayerEval", "sampleRate", "higherIsBetter", "targetingGateName",
+	"groupName", "passPercentage", "returnValue", "configDelegate", "isExperimentGroup", "samplingRate",
+	"isControlGroup", "targetValue", "additionalValues",
 }
 
 // rounded tells if a value has a whole number that a float64 cannot hold.
@@ -124,7 +128,7 @@ func (im *importer) needed(key, where string, text json.RawMessage, names ...str
 		return
 	}
 	for _, name := range names {
-		if v := string(all[name]); v == "" || v == "null" && name != "defaultValue" && name != "returnValue" {
+		if v := string(all[name]); v == "" || v == jsonNull && name != fieldDefaultValue && name != "returnValue" {
 			im.differf(key, "%s has no %q: the Go SDK uses a default value, the shared core skips the whole flag and others "+
 				"have another default value", where, name)
 		}
@@ -138,7 +142,7 @@ func (im *importer) refused(where string, text json.RawMessage, names ...string)
 		return
 	}
 	for _, name := range names {
-		if v := string(all[name]); v == "" || v == "null" && name != "defaultValue" {
+		if v := string(all[name]); v == "" || v == jsonNull && name != fieldDefaultValue {
 			im.differf("", "%s has no %q: the Go SDK uses a default value, and others refuse the whole document", where, name)
 		}
 	}
@@ -148,7 +152,7 @@ func (im *importer) specWarnings(key string, s *nativeSpec) {
 	gate := isGate(key)
 	im.fields(key, "the flag", s.part, knownSpec)
 	im.refused("the flag"+of(key), s.text, "rules")
-	im.needed(key, "the flag", s.text, "type", "salt", "defaultValue", "enabled", "idType", "entity")
+	im.needed(key, "the flag", s.text, "type", "salt", fieldDefaultValue, "enabled", "idType", "entity")
 	if s.UseNewLayerEval != nil && *s.UseNewLayerEval {
 		im.differf(key, `it has "useNewLayerEval": the shared core mixes the values of several rules, the Go SDK does not`)
 	}
@@ -157,7 +161,7 @@ func (im *importer) specWarnings(key string, s *nativeSpec) {
 			"its extra fields to switch it off for all SDKs", extraDisabled)
 	}
 	if gate {
-		if string(s.DefaultValue) == "true" {
+		if string(s.DefaultValue) == jsonTrue {
 			im.differf(key, "the default value of the gate is true: the shared core serves it, the Go SDK always gives false")
 		}
 		return
@@ -230,7 +234,7 @@ func (im *importer) conditionWarnings(key string, c *nativeCondition) {
 	case !slices.Contains(knownOperators, op):
 		im.differf(key, "the operator %q is not supported by the Go SDK, which answers false, or an empty value", c.Operator)
 		return
-	case op == "str_matches":
+	case op == opStrMatches:
 		im.warnf(key, "regular expressions follow the syntax of Go; SDKs in other languages have their own, before and "+
 			"after the migration")
 	}
@@ -259,16 +263,16 @@ func (im *importer) legacyCondition(key, kind, op string, c *nativeCondition) {
 			"the letters of a text", op)
 	}
 	switch op {
-	case "before", "after", "on":
+	case opBefore, opAfter, opOn:
 		if _, err := strconv.ParseFloat(text, 64); isText && err != nil {
 			im.differf(key, "the legacy Python SDK fails on the date %q, because it is a text", text)
 		}
-	case "eq", "neq":
+	case opEQ, opNEQ:
 		if _, isNumber := c.TargetValue.(float64); isNumber && kind == kindUserField {
 			im.differf("", "an attribute that is a text, like \"42\", is never equal to a number in the Go SDK, it can be "+
 				"in the legacy Node SDK and in the shared core")
 		}
-	case "gt", "gte", "lt", "lte":
+	case opGT, opGTE, opLT, opLTE:
 		if kind == kindUserField {
 			im.differf("", "a boolean and an empty text are numbers for the legacy Node and Python SDKs, not for the Go SDK")
 		}

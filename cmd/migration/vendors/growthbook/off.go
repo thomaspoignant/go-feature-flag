@@ -5,11 +5,11 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
-var _ engine.Resolver = dialect{}
+var _ engine.Resolver = &dialect{}
 
 // Resolve implements engine.Resolver. GrowthBook removes a disabled feature from its document, and the application
 // then uses its own default value: here the feature is sent, and serves the same value to everybody.
-func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
+func (*dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
 	if err := check(file); err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package statsig
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,6 +36,26 @@ const (
 	variationOn      = "on"
 	variationOff     = "off"
 	variationDefault = "default"
+)
+
+// Operators of a Statsig condition that are needed in several places.
+const (
+	opGT         = "gt"
+	opGTE        = "gte"
+	opLT         = "lt"
+	opLTE        = "lte"
+	opEQ         = "eq"
+	opNEQ        = "neq"
+	opStrMatches = "str_matches"
+	opBefore     = "before"
+	opAfter      = "after"
+	opOn         = "on" // the same day
+)
+
+// Texts of the values of a document.
+const (
+	jsonNull = "null"
+	jsonTrue = "true"
 )
 
 // Operators that are not the ones of a Statsig condition.
@@ -89,8 +110,8 @@ const (
 
 //nolint:gochecknoglobals
 var knownOperators = append([]string{
-	"gt", "gte", "lt", "lte", "version_gt", "version_gte", "version_lt", "version_lte", "version_eq", "version_neq",
-	"str_matches", "eq", "neq", "before", "after", "on", opInSegment, opNotInSegment,
+	opGT, opGTE, opLT, opLTE, "version_gt", "version_gte", "version_lt", "version_lte", "version_eq", "version_neq",
+	opStrMatches, opEQ, opNEQ, opBefore, opAfter, opOn, opInSegment, opNotInSegment,
 }, listOperators...)
 
 type importer struct {
@@ -396,6 +417,8 @@ func (im *importer) autotune(key string, c *nativeCMAB) *flagfile.Flag {
 }
 
 // depth warns about chains of gates longer than what the Go SDK accepts, and about the ones that never end.
+//
+//nolint:gocognit // one recursive walk
 func (im *importer) depth() {
 	depths := map[string]int{}
 	var walk func(key string) int
@@ -438,7 +461,7 @@ func (im *importer) depth() {
 		}
 		return longest
 	}
-	for key := range im.file.Flags {
+	for _, key := range slices.Sorted(maps.Keys(im.file.Flags)) { // the same warnings at each import
 		walk(key)
 	}
 }

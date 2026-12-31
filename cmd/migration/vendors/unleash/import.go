@@ -33,7 +33,7 @@ const (
 )
 
 // metadataFields are the fields that describe a flag without changing its answers.
-var metadataFields = []string{"description", "type", "project", "stale"} //nolint:gochecknoglobals
+var metadataFields = []string{"description", keyType, "project", "stale"} //nolint:gochecknoglobals
 
 type importer struct {
 	file     *flagfile.File
@@ -79,7 +79,7 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 	names := make([]string, 0, len(doc.Features))
 	for i, r := range doc.Features {
 		f := &nativeFeature{}
-		extra, err := unmarshalObject(r, f, "name", "enabled", "strategies", "variants", "dependencies")
+		extra, err := unmarshalObject(r, f, keyName, keyEnabled, "strategies", "variants", "dependencies")
 		if err != nil {
 			return nil, nil, fmt.Errorf("feature %d (%q): %w", i, f.Name, err)
 		}
@@ -108,7 +108,7 @@ func (Vendor) Import(raw []byte) (*flagfile.File, []vendors.Warning, error) {
 
 func (im *importer) addSegment(raw json.RawMessage) error {
 	var s nativeSegment
-	extra, err := unmarshalObject(raw, &s, "id", "name", "constraints")
+	extra, err := unmarshalObject(raw, &s, "id", keyName, "constraints")
 	if err != nil {
 		return err
 	}
@@ -155,8 +155,8 @@ func allOf(conditions []flagfile.Condition) *flagfile.Condition {
 func (im *importer) convertFlag(f *nativeFeature, extra map[string]any) (*flagfile.Flag, error) {
 	flag := &flagfile.Flag{
 		Variations: map[string]any{
-			variationDisabled: map[string]any{"enabled": false},
-			variationEnabled:  map[string]any{"enabled": true},
+			variationDisabled: map[string]any{keyEnabled: false},
+			variationEnabled:  map[string]any{keyEnabled: true},
 		},
 		Disable:      !f.Enabled,
 		OffVariation: flagfile.Ptr(variationDisabled),
@@ -258,17 +258,17 @@ func payloadValue(p *nativePayload) map[string]any {
 	if p == nil || *p == (nativePayload{}) {
 		return nil
 	}
-	return map[string]any{"type": p.Type, "value": p.Value}
+	return map[string]any{keyType: p.Type, "value": p.Value}
 }
 
 // addVariation registers a variant and returns the name of its variation. Strategies can have variants with the same
 // name and other payloads.
 func addVariation(flag *flagfile.Flag, v *nativeVariant) string {
-	variant := map[string]any{"name": v.Name}
+	variant := map[string]any{keyName: v.Name}
 	if p := payloadValue(v.Payload); p != nil {
 		variant["payload"] = p
 	}
-	value := map[string]any{"enabled": true, "variant": variant}
+	value := map[string]any{keyEnabled: true, "variant": variant}
 	for i := 1; ; i++ {
 		name := v.Name
 		if i > 1 {
@@ -310,7 +310,7 @@ func (im *importer) convertVariants(
 			b.Extra[extraStickiness] = v.Stickiness
 		}
 		if p := payloadValue(v.Payload); p != nil {
-			if err := checkPayloadType(p["type"]); err != nil {
+			if err := checkPayloadType(p[keyType]); err != nil {
 				im.warnf("variant %q: %v. The SDKs based on Yggdrasil refuse the whole document", v.Name, err)
 				b.Extra[extraNotSupported] = err.Error()
 			}
@@ -357,7 +357,7 @@ func (p *parameters) get(name string) (string, bool) {
 		p.im.warnf("the parameter %q is not a text, it is ignored", name)
 		return "", false
 	}
-	if _, isText := v.(string); !isText && (name == "groupId" || name == "stickiness") {
+	if _, isText := v.(string); !isText && (name == paramGroupID || name == "stickiness") {
 		p.im.warnf("the parameter %q is not a text, SDKs disagree on what to do: it is used as a text", name)
 	}
 	return s, true
@@ -383,7 +383,7 @@ func (im *importer) convertStrategy(
 ) (*flagfile.Rule, *flagfile.Split, error) {
 	var st nativeStrategy
 	extra, err := unmarshalObject(
-		raw, &st, "id", "name", "title", "constraints", "parameters", "segments", "variants")
+		raw, &st, "id", keyName, "title", "constraints", "parameters", "segments", "variants")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -444,7 +444,7 @@ func (im *importer) strategyVariants(
 	flag *flagfile.Flag, st *nativeStrategy, params *parameters,
 ) *flagfile.Split {
 	extra := map[string]any{}
-	groupID, ok := params.get("groupId")
+	groupID, ok := params.get(paramGroupID)
 	if !ok {
 		im.warnf("a strategy has variants but no groupId: the flag is off in the Go SDK, the other SDKs and this " +
 			"service use the name of the flag")
@@ -507,16 +507,16 @@ func (im *importer) convertCheck(strategy string, params *parameters) *flagfile.
 	case strategyRandom:
 		im.warnf("the strategy \"gradualRolloutRandom\" draws at each evaluation: it cannot be compared")
 		s := &flagfile.Split{Method: methodRandom}
-		im.setPercentage(s, params, "percentage")
+		im.setPercentage(s, params, paramPercentage)
 		return &flagfile.Condition{Op: condRollout, Split: s}
 	case strategyGrUser, strategyGrSess:
 		s := &flagfile.Split{Method: methodRollout, Attribute: fieldUserID}
 		if strategy == strategyGrSess {
 			s.Attribute = fieldSessionID
 		}
-		im.setPercentage(s, params, "percentage")
+		im.setPercentage(s, params, paramPercentage)
 		var ok bool
-		if s.Salt, ok = params.get("groupId"); !ok {
+		if s.Salt, ok = params.get(paramGroupID); !ok {
 			im.warnf("the strategy %q has no groupId: it matches nobody", strategy)
 			if s.Extra == nil {
 				s.Extra = map[string]any{}
@@ -548,7 +548,7 @@ func (im *importer) convertFlexible(params *parameters) *flagfile.Condition {
 		im.warnf("a rollout draws at each evaluation (stickiness \"random\"): it cannot be compared")
 	}
 	var ok bool
-	if s.Salt, ok = params.get("groupId"); !ok {
+	if s.Salt, ok = params.get(paramGroupID); !ok {
 		im.warnf("a flexibleRollout strategy has no groupId: an empty one is used, as in the Go and Node.js SDKs; " +
 			"Yggdrasil uses the name of the flag")
 		s.Extra = map[string]any{extraFlagSalt: true}

@@ -228,7 +228,7 @@ func specExtra(key string, f *flagfile.Flag) map[string]any {
 	}
 	extra := maps.Clone(f.Extra)
 	original = maps.Clone(original)
-	delete(original, "defaultValue")
+	delete(original, fieldDefaultValue)
 	extra[extraOriginal] = original
 	return extra
 }
@@ -456,7 +456,7 @@ func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, erro
 	if n.ReturnValue, err = variation(f, &b.Variation, gate); err != nil {
 		return n, err
 	}
-	if gate && string(n.ReturnValue) != "true" {
+	if gate && string(n.ReturnValue) != jsonTrue {
 		return n, errors.New("a rule of a gate must give true, use a weight of 0 to give false")
 	}
 	if r.Flag != "" {
@@ -470,7 +470,7 @@ func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, erro
 }
 
 func publicCondition() json.RawMessage {
-	text, _ := write(nativeCondition{Type: kindPublic, AdditionalValues: map[string]any{}, IDType: "userID"}, nil)
+	text, _ := write(nativeCondition{Type: kindPublic, AdditionalValues: map[string]any{}, IDType: fieldUserID}, nil)
 	return text
 }
 
@@ -525,7 +525,7 @@ func conditionText(c *flagfile.Condition) (json.RawMessage, error) {
 }
 
 func renderCondition(c *flagfile.Condition) (nativeCondition, error) {
-	n := nativeCondition{Type: c.Kind, Operator: orNull(c.Op), AdditionalValues: map[string]any{}, IDType: "userID"}
+	n := nativeCondition{Type: c.Kind, Operator: orNull(c.Op), AdditionalValues: map[string]any{}, IDType: fieldUserID}
 	switch {
 	case c.Op == "" || c.Op == opHashedID || c.Op == opGateOff:
 		return n, fmt.Errorf("the operator %q cannot be used here", c.Op)

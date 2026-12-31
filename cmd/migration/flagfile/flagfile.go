@@ -177,7 +177,8 @@ func Parse(data []byte) (*File, error) {
 	return &f, nil
 }
 
-// decodeStrict refuses the names that do not exist: with "disabled" instead of "disable", a flag would silently stay on.
+// decodeStrict refuses the names that do not exist: with "disabled" instead of "disable", a flag would silently stay
+// on.
 func decodeStrict(data []byte, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()

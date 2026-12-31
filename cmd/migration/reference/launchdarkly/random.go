@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // generated documents: names read best in place, and null is not an empty list
 package launchdarkly
 
 import (

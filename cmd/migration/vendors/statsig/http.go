@@ -270,14 +270,14 @@ func completeUser(user map[string]any, stableID string, r *http.Request) map[str
 		user["userAgent"] = ua
 	}
 	if stableID != "" {
-		ids, _ := user["customIDs"].(map[string]any)
+		ids, _ := user[fieldCustomIDs].(map[string]any)
 		if ids == nil {
 			ids = map[string]any{}
 		}
 		if ids["stableID"] == nil && ids["stableid"] == nil {
 			ids["stableID"] = stableID
 		}
-		user["customIDs"] = ids
+		user[fieldCustomIDs] = ids
 	}
 	return user
 }

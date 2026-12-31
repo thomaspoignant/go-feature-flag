@@ -72,7 +72,7 @@ func (Vendor) Fetch(ctx context.Context, o vendors.FetchOptions) ([]vendors.Envi
 	if o.Client == nil {
 		o.Client = &http.Client{Timeout: time.Minute}
 	}
-	var targets []target
+	targets := make([]target, 0, len(o.Keys))
 	cdn, custom := strings.TrimSuffix(o.URL, "/"), o.URL != ""
 	for i, k := range o.Keys {
 		// The key itself contains no "=".

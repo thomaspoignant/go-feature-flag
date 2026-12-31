@@ -96,10 +96,11 @@ func pathDocument(t *testing.T, list []string) []byte {
 	}
 	byUUID := state(3, "with.dot", 12.5)
 	byUUID["django_id"] = nil
+	//nolint:prealloc // a test
 	states := []any{
 		state(1, "plain", "text"), split, byUUID, state(4, "", "empty"), state(5, "decimals", json.Number("5.0")),
 	}
-	segments := []any{}
+	segments := []any{} //nolint:prealloc // a test
 	for i, property := range list {
 		for j, c := range [][2]string{
 			{"IS_SET", ""}, {"IS_NOT_SET", ""}, {"PERCENTAGE_SPLIT", "50"}, {"PERCENTAGE_SPLIT", "20"}, {"REGEX", "^[a-e0-4]"},
@@ -195,7 +196,7 @@ func TestPaths(t *testing.T) {
 // TestPathsInSDK gives the original document and ours to the official SDKs.
 func TestPathsInSDK(t *testing.T) {
 	sdks := startSDKs(t)
-	users := []any{}
+	users := []any{} //nolint:prealloc // a test
 	for _, u := range pathUsers() {
 		users = append(users, u)
 	}

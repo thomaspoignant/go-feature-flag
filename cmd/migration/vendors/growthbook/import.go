@@ -114,7 +114,7 @@ func (im *importer) savedGroup(id string, raw json.RawMessage) {
 		warn("the saved group is invalid: no condition using it matches")
 		return
 	}
-	kind, _ := decode(entry["type"]).(string)
+	kind, _ := decode(entry[fieldType]).(string)
 	switch kind {
 	case groupList:
 		if !isList(entry["values"]) {
@@ -319,7 +319,7 @@ func (f *featureReader) variation(raw json.RawMessage, used []string) string {
 	return name
 }
 
-//nolint:funlen // the parts of a rule, in the order of the evaluation
+//nolint:funlen,gocognit,gocyclo // the parts of a rule, in the order of the evaluation
 func (f *featureReader) rule(index int, n *nativeRule) {
 	warn := func(message string) {
 		f.warn(vendors.Warning{Flag: f.key, Message: fmt.Sprintf("rule %d: %s", index+1, message)})
@@ -503,6 +503,7 @@ func (f *featureReader) split(n *nativeRule, seed string) *flagfile.Split {
 	return out
 }
 
+//nolint:funlen,gocognit // the parts of an experiment, in the order of the evaluation
 func (f *featureReader) experiment(out *flagfile.Rule, n *nativeRule, variations []json.RawMessage, warn func(string)) {
 	out.Kind = kindExperiment
 	for name, v := range map[string]string{extraKey: n.Key, extraName: n.Name, extraPhase: n.Phase} {

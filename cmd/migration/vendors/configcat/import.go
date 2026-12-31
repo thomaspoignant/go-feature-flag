@@ -110,6 +110,9 @@ type flagImporter struct {
 	names map[served]string
 }
 
+// served is a key of a map: every field is compared.
+//
+//nolint:unused // see above
 type served struct {
 	typed
 	id, original string

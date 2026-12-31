@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // generated documents: names read best in place, and null is not an empty list
 package unleash
 
 import (
@@ -156,6 +157,8 @@ var regexSamples = []string{ //nolint:gochecknoglobals
 }
 
 // Contexts implements prove.Reference.
+//
+//nolint:gocognit // one step per part of a user; the order of the draws must not change
 func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error) {
 	d, err := readDocument(raw)
 	if err != nil {
@@ -336,6 +339,7 @@ func (g *generator) percentage() any {
 	return strconv.Itoa(1 + g.r.IntN(99))
 }
 
+//nolint:funlen // one case per strategy; the order of the draws must not change
 func (g *generator) strategy(flag string) object {
 	groupID := flag
 	if chance(g.r, 20) {

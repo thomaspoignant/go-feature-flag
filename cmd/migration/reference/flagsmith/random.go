@@ -1,3 +1,4 @@
+//nolint:goconst,prealloc // generated documents: names read best in place, and null is not an empty list
 package flagsmith
 
 import (
@@ -58,6 +59,8 @@ func (g *generator) inPath(name string) string {
 }
 
 // RandomEnvironment implements prove.Reference.
+//
+//nolint:gocognit // the parts of a document in order; the order of the draws must not change
 func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 	g := &generator{r: r, goSDK: python() == ""}
 	features, first := make([]obj, count), g.r.IntN(len(rareNames))

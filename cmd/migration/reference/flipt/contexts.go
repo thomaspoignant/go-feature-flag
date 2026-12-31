@@ -1,3 +1,4 @@
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package flipt
 
 import (

@@ -87,13 +87,20 @@ func checkEnvelope(file *flagfile.File) error {
 	return nil
 }
 
+// Types of the fields of "extra", as they are named in the errors.
+const (
+	wantText    = "text"
+	wantWhole   = "whole number"
+	wantBoolean = "boolean"
+)
+
 // extraTypes gives the type of the fields of "extra", except those checked where they are used.
 var extraTypes = map[string]string{ //nolint:gochecknoglobals
-	extraType: "text", extraAttribute: "text", extraValuesFrom: "text", extraVersion: "whole number",
-	extraLeaf: "whole number", extraWeights: "list of numbers", extraEmptyAttribute: "boolean", extraNoSeed: "boolean",
-	extraKey: "text", extraName: "text", extraPhase: "text", extraFallback: "text", extraNoSticky: "boolean",
-	extraBucketVersion: "whole number", extraMinVersion: "whole number", extraBandit: "text", extraContextual: "boolean",
-	extraDefaultHash: "boolean", extraPassthrough: "boolean",
+	extraType: wantText, extraAttribute: wantText, extraValuesFrom: wantText, extraVersion: wantWhole,
+	extraLeaf: wantWhole, extraWeights: "list of numbers", extraEmptyAttribute: wantBoolean, extraNoSeed: wantBoolean,
+	extraKey: wantText, extraName: wantText, extraPhase: wantText, extraFallback: wantText, extraNoSticky: wantBoolean,
+	extraBucketVersion: wantWhole, extraMinVersion: wantWhole, extraBandit: wantText, extraContextual: wantBoolean,
+	extraDefaultHash: wantBoolean, extraPassthrough: wantBoolean,
 }
 
 // checkExtra refuses a field that would be ignored.
@@ -103,11 +110,11 @@ func checkExtra(extra map[string]any) error {
 		ok := want == ""
 		switch v := plain(v).(type) {
 		case string:
-			ok = ok || want == "text"
+			ok = ok || want == wantText
 		case bool:
-			ok = ok || want == "boolean"
+			ok = ok || want == wantBoolean
 		case float64:
-			ok = ok || want == "whole number" && v == math.Trunc(v) && math.Abs(v) <= math.MaxInt32
+			ok = ok || want == wantWhole && v == math.Trunc(v) && math.Abs(v) <= math.MaxInt32
 		case []any:
 			ok = ok || want == "list of numbers" && !slices.ContainsFunc(v, func(n any) bool {
 				_, isNumber := n.(float64)
@@ -121,6 +128,7 @@ func checkExtra(extra map[string]any) error {
 	return nil
 }
 
+//nolint:gocognit // a flat list of checks; the first error is the one reported
 func checkRule(r *flagfile.Rule) error {
 	if err := checkExtra(r.Extra); err != nil {
 		return err
@@ -194,7 +202,7 @@ func isGate(r *flagfile.Rule) bool {
 
 // growthBookOperators are the operators of GrowthBook that a flag file writes in another way.
 var growthBookOperators = []string{ //nolint:gochecknoglobals
-	"$not", "$and", "$or", "$nor", "$alli", "$savedGroup", "$savedGroups",
+	operatorNot, operatorAnd, operatorOr, operatorNor, operatorAlli, operatorSavedGroup, operatorSavedGroups,
 }
 
 func checkCondition(c *flagfile.Condition) error {
@@ -227,7 +235,7 @@ func checkCondition(c *flagfile.Condition) error {
 	case c.Split != nil && c.Op != opInRange:
 		return fmt.Errorf(`operator %q: "split" is only for %q`, c.Op, opInRange)
 	}
-	if c.Op == "type" {
+	if c.Op == opType {
 		if _, err := oneText(c); err != nil {
 			return fmt.Errorf("operator %q: %w", c.Op, err)
 		}
@@ -256,7 +264,7 @@ func checkCondition(c *flagfile.Condition) error {
 // isOperator tells if GrowthBook has the operator, with "$" before its name.
 func isOperator(name string) bool {
 	return slices.Contains([]string{
-		"eq", "ne", "lt", "lte", "gt", "gte", "veq", "vne", "vgt", "vgte", "vlt", "vlte", "in", "nin", "ini", "nini",
-		"exists", "type", "inGroup", "notInGroup", opRegex, opRegexIgnore, opSize, opElemMatch, opAll,
+		"eq", "ne", "lt", "lte", "gt", "gte", "veq", "vne", "vgt", "vgte", "vlt", "vlte", opIn, opNin, opIni, opNini,
+		"exists", opType, opInGroup, opNotInGroup, opRegex, opRegexIgnore, opSize, opElemMatch, opAll,
 	}, name)
 }

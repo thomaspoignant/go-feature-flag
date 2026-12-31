@@ -148,7 +148,7 @@ func oddValuesOf(file *flagfile.File) oddValues {
 			}
 		}
 		for i, v := range values {
-			if empty || string(v) == "null" {
+			if empty || string(v) == jsonNull {
 				out.Nulls[valueKey(key, i)] = true
 			}
 		}
@@ -188,8 +188,8 @@ func djb2(name string) string {
 
 func initializeResponse(s *vendors.Snapshot, user map[string]any, key, algorithm string) *allAnswers {
 	file := s.Engine.File
-	if ids, _ := user["customIDs"].(map[string]any); text(user, "userID") == "" && len(ids) == 0 {
-		return &allAnswers{User: map[string]any{"userID": "", "customIDs": nil}} // what the Go SDK answers
+	if ids, _ := user[fieldCustomIDs].(map[string]any); text(user, fieldUserID) == "" && len(ids) == 0 {
+		return &allAnswers{User: map[string]any{fieldUserID: "", fieldCustomIDs: nil}} // what the Go SDK answers
 	}
 	algorithm, hash := hasher(algorithm)
 	var settings nativeSettings
@@ -213,7 +213,7 @@ func initializeResponse(s *vendors.Snapshot, user map[string]any, key, algorithm
 		FeatureGates: map[string]gateAnswer{}, DynamicConfigs: map[string]dynamicConfigAnswer{},
 		LayerConfigs: map[string]layerAnswer{}, SDKParams: map[string]string{}, HasUpdates: true,
 		Generator: "go-feature-flag", Time: s.Revision, User: shown, HashUsed: algorithm,
-		EvaluatedKeys: map[string]any{"userID": text(user, "userID"), "customIDs": user["customIDs"]},
+		EvaluatedKeys: map[string]any{fieldUserID: text(user, fieldUserID), fieldCustomIDs: user[fieldCustomIDs]},
 	}
 	for flag, def := range file.Flags {
 		apps, _ := def.Extra["targetAppIDs"].([]any)

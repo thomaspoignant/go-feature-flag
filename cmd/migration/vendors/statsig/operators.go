@@ -17,7 +17,7 @@ type operator func(v any, now time.Time) bool
 //
 //nolint:gochecknoglobals
 var listOperators = []string{
-	"any", "none", "any_case_sensitive", "none_case_sensitive", "str_starts_with_any", "str_ends_with_any",
+	opAny, opNone, "any_case_sensitive", "none_case_sensitive", "str_starts_with_any", "str_ends_with_any",
 	"str_contains_any", "str_contains_none", "array_contains_any", "array_contains_none", "array_contains_all",
 	"not_array_contains_all",
 }
@@ -33,13 +33,13 @@ func compileOperator(op string, values []any, isList bool) operator {
 		target = values[0]
 	}
 	switch op {
-	case "gt":
+	case opGT:
 		return numberOperator(target, func(a, b float64) bool { return a > b })
-	case "gte":
+	case opGTE:
 		return numberOperator(target, func(a, b float64) bool { return a >= b })
-	case "lt":
+	case opLT:
 		return numberOperator(target, func(a, b float64) bool { return a < b })
-	case "lte":
+	case opLTE:
 		return numberOperator(target, func(a, b float64) bool { return a <= b })
 	case "version_gt":
 		return versionOperator(target, func(c int) bool { return c > 0 })
@@ -53,17 +53,17 @@ func compileOperator(op string, values []any, isList bool) operator {
 		return versionOperator(target, func(c int) bool { return c == 0 })
 	case "version_neq":
 		return versionOperator(target, func(c int) bool { return c != 0 })
-	case "str_matches":
+	case opStrMatches:
 		return regexOperator(target)
-	case "eq":
+	case opEQ:
 		return func(v any, _ time.Time) bool { return equal(v, target) }
-	case "neq":
+	case opNEQ:
 		return func(v any, _ time.Time) bool { return !equal(v, target) }
-	case "before":
+	case opBefore:
 		return func(v any, now time.Time) bool { return asTime(v, now).Before(asTime(target, now)) }
-	case "after":
+	case opAfter:
 		return func(v any, now time.Time) bool { return asTime(v, now).After(asTime(target, now)) }
-	case "on":
+	case opOn:
 		return func(v any, now time.Time) bool { return sameDay(asTime(v, now), asTime(target, now)) }
 	}
 	return nil
@@ -75,9 +75,9 @@ func listOperator(op string, values []any, isList bool) operator {
 		values = nil
 	}
 	switch op {
-	case "any":
+	case opAny:
 		return anyString(values, false, true, strings.EqualFold)
-	case "none":
+	case opNone:
 		return anyString(values, false, false, strings.EqualFold)
 	case "any_case_sensitive":
 		return anyString(values, false, true, same)

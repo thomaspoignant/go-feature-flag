@@ -127,7 +127,7 @@ func orderedText(v any) string {
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return "null"
+		return jsonNull
 	}
 	return string(raw)
 }

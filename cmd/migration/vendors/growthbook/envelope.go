@@ -26,6 +26,9 @@ const (
 	extraDate     = "dateUpdated" // file: the date given by GrowthBook
 	extraOthers   = "otherFields" // file: the fields that are not flags nor what the flags use
 
+	// jsonNull is the text of a null in a document.
+	jsonNull = "null"
+
 	fieldStatus   = "status"
 	fieldFeatures = "features"
 	fieldGroups   = "savedGroups"
@@ -59,7 +62,7 @@ func (im *importer) envelope(raw []byte) error {
 			keep = !isObject(s.Text) // nothing was imported from it
 		case extraExperiments, extraInterleaving:
 			im.keepSection(im.file.Extra, s)
-			if v := string(s.Text); v != "null" && v != "[]" && v != "{}" {
+			if v := string(s.Text); v != jsonNull && v != "[]" && v != "{}" {
 				im.warn(vendors.Warning{Message: fmt.Sprintf("%q are not feature flags: they are sent to the SDKs unchanged, "+
 					"and are not evaluated by this service", s.Name)})
 			}
@@ -236,7 +239,7 @@ func encryptedDocument(payload []byte, key string) ([]byte, error) {
 	}
 	hidden := map[string]json.RawMessage{}
 	for name, plain := range encryptedSections {
-		if text := vendors.FieldText(list, plain); text != nil && string(text) != "null" {
+		if text := vendors.FieldText(list, plain); text != nil && string(text) != jsonNull {
 			if hidden[name], err = encrypt(text, key); err != nil {
 				return nil, err
 			}
@@ -252,7 +255,7 @@ func encryptedDocument(payload []byte, key string) ([]byte, error) {
 		case isHidden && !isEmptySection(e.Text): // Resolve refuses it
 			return nil, fmt.Errorf("%q has a content, but %q has none", e.Name, plain)
 		case hidden[name] == nil:
-		case string(vendors.FieldText(list, name)) == "null":
+		case string(vendors.FieldText(list, name)) == jsonNull:
 			continue
 		default:
 			e.Text = json.RawMessage(`{}`)
@@ -281,7 +284,7 @@ func encryptedName(plain string) string {
 }
 
 func isEmptySection(text json.RawMessage) bool {
-	return slices.Contains([]string{`""`, "null"}, string(text))
+	return slices.Contains([]string{`""`, jsonNull}, string(text))
 }
 
 // checkNames refuses a section written in another way: the Go SDK reads "SavedGroups" like "savedGroups", the others

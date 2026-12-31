@@ -61,8 +61,10 @@ func TestSameAnswersInJavaScript(t *testing.T) {
 	out, err := exec.Command("node", "testdata/compare.cjs", directory, path).Output() // #nosec G204 -- a test
 	require.NoError(t, err)
 	var count struct {
-		Same, Different, Errors int
-		Examples                []json.RawMessage
+		Same      int               `json:"same"`
+		Different int               `json:"different"`
+		Errors    int               `json:"errors"`
+		Examples  []json.RawMessage `json:"examples"`
 	}
 	require.NoError(t, json.Unmarshal(out, &count), string(out))
 	for _, example := range count.Examples {

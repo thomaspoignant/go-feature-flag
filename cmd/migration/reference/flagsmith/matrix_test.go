@@ -32,6 +32,7 @@ func TestEveryPair(t *testing.T) {
 		"5\u0085", "\u00855", "true\u0085", "pro\u0085", "\u0085", "5\u001f", "5\u00a0", "5\u2028", "5\u200b",
 		"5\ufeff", "5\u3000",
 	}
+	//nolint:prealloc // a test
 	typed := []any{
 		true, false, nil, 0.0, 1.0, -1.0, 5.0, 5.5, 7.0, 42.0, 42.5, 1000.0, 0.1, 1e-5, 1e15, 1e16, 1e17, 1e21, 1.5e300,
 		9007199254740992.0,
@@ -39,7 +40,7 @@ func TestEveryPair(t *testing.T) {
 		json.Number("0.00001"), json.Number("12345678901234567890"), json.Number("-0.0"), json.Number("1000.0"),
 	}
 	type cond struct{ operator, value string }
-	var conditions []cond
+	var conditions []cond //nolint:prealloc // a test
 	compared := []string{"EQUAL", "NOT_EQUAL", "GREATER_THAN", "GREATER_THAN_INCLUSIVE", "LESS_THAN",
 		"LESS_THAN_INCLUSIVE"}
 	for _, op := range append(compared, "CONTAINS", "NOT_CONTAINS", "IN") {
@@ -139,6 +140,7 @@ func TestReadFlags(t *testing.T) {
 		values = slices.DeleteFunc(values, func(v any) bool { return v == json.Number("5.0") })
 	}
 	type cond struct{ operator, value string }
+	//nolint:prealloc // a test
 	conditions := []cond{{"IS_SET", ""}, {"IS_NOT_SET", ""}, {"MODULO", "5|0"}, {"PERCENTAGE_SPLIT", "50"}}
 	for _, op := range []string{"EQUAL", "NOT_EQUAL", "GREATER_THAN", "LESS_THAN_INCLUSIVE", "IN", "CONTAINS", "REGEX"} {
 		for _, v := range []string{
@@ -167,13 +169,14 @@ func TestReadFlags(t *testing.T) {
 			"id": 1, "mv_fs_value_uuid": "", "percentage_allocation": json.Number("100.0"),
 			"multivariate_feature_option": map[string]any{"id": 1, "value": value},
 		}}
+		//nolint:prealloc // a test
 		segments := []any{
 			map[string]any{"id": 1, "name": "a", "feature_states": []any{fromSegment},
 				"rules": condition("EQUAL", "$.identity.identifier", "in-segment")},
 			map[string]any{"id": 2, "name": "b", "feature_states": []any{option},
 				"rules": condition("EQUAL", "$.identity.identifier", "in-split")},
 		}
-		states := []any{base}
+		states := []any{base} //nolint:prealloc // a test
 		for j, c := range conditions {
 			for k, property := range []string{"$.flags['read'].value", "$.features['read'].value"} {
 				id := 10 + 2*j + k

@@ -1,4 +1,6 @@
 // Package statsig runs the official Statsig Go SDK, to compare its answers with ours.
+//
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package statsig
 
 import (

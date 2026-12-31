@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -19,6 +20,7 @@ func newCheck() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check <file>...",
 		Short: "Check edited flag files before the service reads them",
+		//nolint:lll // printed as it is written
 		Long: `Check flag files after an edit, without any network connection.
 
 The service refuses a whole file when a part of it is invalid, and goes on with the previous flags: a flag that you wanted
@@ -89,16 +91,33 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 	}
 	for _, d := range report.Differences {
 		user, _ := json.Marshal(d.User)
-		want, _ := json.Marshal(d.Expected.Value)
-		got, _ := json.Marshal(d.Got.Value)
-		cmd.Printf("  %s: the SDKs give %s, this service gives %s\n    user %s\n", d.Flag, want, got, user)
+		cmd.Printf("  %s: the SDKs give %s, this service gives %s\n    user %s\n", d.Flag, shown(d.Expected, d.Got),
+			shown(d.Got, d.Expected), user)
+	}
+	serious := func(fr *prove.FlagReport) bool { return fr.Different > fr.OnlyReason }
+	if !slices.ContainsFunc(slices.Collect(maps.Values(report.Flags)), serious) {
+		cmd.Printf("  warning: only the text of the reason differs, the values are the same\n")
+		return nil
 	}
 	return errors.New("the SDKs and this service would not give the same answers")
 }
 
+// shown writes an answer with the first part that is not the same in the other one.
+func shown(o, other prove.Outcome) string {
+	value, _ := json.Marshal(o.Value)
+	switch {
+	case !reflect.DeepEqual(o.Value, other.Value):
+		return string(value)
+	case o.Variation != other.Variation:
+		return fmt.Sprintf("%s (variation %q)", value, o.Variation)
+	}
+	return fmt.Sprintf("%s (reason %q)", value, o.Reason)
+}
+
 func printNoOff(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File) {
 	if list := noOff(v, file); len(list) > 0 {
-		cmd.Printf("  give an offVariation to these flags, or \"disable: true\" will be refused: %s\n", strings.Join(list, ", "))
+		cmd.Printf("  give an offVariation to these flags, or \"disable: true\" will be refused: %s\n",
+			strings.Join(list, ", "))
 	}
 }
 

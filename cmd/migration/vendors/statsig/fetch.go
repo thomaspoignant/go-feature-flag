@@ -137,7 +137,7 @@ func (r *remote) load(ctx context.Context) (raw []byte, changed bool, err error)
 		return nil, false, fmt.Errorf("invalid document: %w", err)
 	}
 	next, nextTime := r.document, r.time
-	if string(top["has_updates"]) == "true" {
+	if string(top["has_updates"]) == jsonTrue {
 		d, err := parseNative(data)
 		if err != nil {
 			return nil, false, err

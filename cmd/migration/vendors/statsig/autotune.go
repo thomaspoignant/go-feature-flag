@@ -47,6 +47,7 @@ func autotuneSplitter(s *flagfile.Split, scope engine.Scope) (engine.Splitter, e
 	if salt == "" {
 		_, salt = splitKey(scope.Flag)
 	}
+	//nolint:unparam // the results of a Splitter
 	pick := func(i int, explore bool) (engine.Outcome, bool, error) {
 		return engine.Outcome{Variation: s.Buckets[i].Variation, InExperiment: explore}, true, nil
 	}

@@ -76,8 +76,8 @@ type ConditionCompiler interface {
 	CompileCondition(c *flagfile.Condition, scope Scope) (Matcher, error)
 }
 
-// Resolver is implemented by the dialects that complete a file before it is compiled, for example to say what a disabled
-// flag serves. It must not change the file it receives. Engine.File is the result.
+// Resolver is implemented by the dialects that complete a file before it is compiled, for example to say what a
+// disabled flag serves. It must not change the file it receives. Engine.File is the result.
 type Resolver interface {
 	Resolve(file *flagfile.File) (*flagfile.File, error)
 }

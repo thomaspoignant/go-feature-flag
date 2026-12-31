@@ -1,5 +1,7 @@
 // Package flipt runs the evaluation engine of Flipt, embedded in its official Go client as WebAssembly, to compare its
 // answers with ours.
+//
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package flipt
 
 import (

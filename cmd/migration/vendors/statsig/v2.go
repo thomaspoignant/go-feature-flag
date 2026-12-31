@@ -22,6 +22,7 @@ const (
 	fieldOverrides    = "override_rules"
 )
 
+//nolint:gocognit // the parts of the document share one table of conditions, filled in order
 func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 	d, err := render(file)
 	if err != nil {
@@ -37,7 +38,7 @@ func renderV2(file *flagfile.File, now int64) ([]byte, error) {
 		specs := make(fields, len(list))
 		for _, spec := range list {
 			if spec == nil {
-				specs[""] = json.RawMessage("null")
+				specs[""] = json.RawMessage(jsonNull)
 				continue
 			}
 			name := ""
@@ -151,7 +152,7 @@ func textValues(condition json.RawMessage) json.RawMessage {
 func autotunesV2(d fields) {
 	all := fieldsOf(d[fieldAutotunes])
 	missing := func(f fields, name, value string) {
-		if f != nil && (len(f[name]) == 0 || string(f[name]) == "null") {
+		if f != nil && (len(f[name]) == 0 || string(f[name]) == jsonNull) {
 			f[name] = json.RawMessage(value)
 		}
 	}

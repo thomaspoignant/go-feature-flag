@@ -46,10 +46,10 @@ func (im *importer) coreCondition(key, kind, op string, c *nativeCondition) {
 	case strings.HasPrefix(op, "version_"):
 		im.differf("", "a version given as a number, or with a part that is not a number, never matches in the Go SDK, and "+
 			"can match in the shared core")
-	case op == "str_matches":
+	case op == opStrMatches:
 		im.differf("", "an attribute given as a number never matches a regular expression in the Go SDK, and can match in "+
 			"the shared core")
-	case kind == kindUserField && (op == "before" || op == "after" || op == "on"):
+	case kind == kindUserField && (op == opBefore || op == opAfter || op == opOn):
 		im.differf("", "the Go SDK ignores the milliseconds of the attributes that are dates, the shared core does not, and "+
 			"they do not separate seconds from milliseconds at the same point")
 	}
@@ -57,23 +57,23 @@ func (im *importer) coreCondition(key, kind, op string, c *nativeCondition) {
 
 func (im *importer) coreOperator(key, kind, op string, c *nativeCondition) {
 	switch op {
-	case "gt", "gte", "lt", "lte":
+	case opGT, opGTE, opLT, opLTE:
 		if kind == kindTime {
 			im.differf(key, "%q compares the current time in seconds in the Go SDK, and in milliseconds in the others", op)
 		}
-	case "before", "after", "on":
+	case opBefore, opAfter, opOn:
 		im.coreTime(key, kind, op, c.TargetValue)
 	case opInSegment, opNotInSegment:
 		if kind == kindUserField {
 			im.differf(key, "for a user without the attribute %q, an id list makes the Go SDK give up on the whole flag; "+
 				"others answer that the user is not in the list", c.Field)
 		}
-	case "str_matches":
+	case opStrMatches:
 		pattern, isText := c.TargetValue.(string)
 		if _, err := regexp.Compile(pattern); !isText || err != nil || pattern == "" {
 			im.differf(key, "a regular expression that is empty, or that Go cannot read, does not match the same texts")
 		}
-	case "eq", "neq":
+	case opEQ, opNEQ:
 		if kind == kindUserBucket || kind == kindTime {
 			im.differf(key, "%q: a bucket, or the current time, is never equal to a number in the Go SDK, it can be in the "+
 				"shared core", op)
@@ -113,10 +113,10 @@ func (im *importer) coreTime(key, kind, op string, target any) {
 		im.differf(key, "the time %.0f is in seconds for the Go SDK, and in milliseconds for the shared core", n)
 	}
 	switch {
-	case op == "on":
+	case op == opOn:
 		im.differf(key, `"on" uses the days of the time zone of the host in the Go SDK, and the days of UTC in the `+
 			"shared core")
-	case op == "before" && kind != kindTime:
+	case op == opBefore && kind != kindTime:
 		im.differf(key, `a user without the attribute, or with one that is not a date, is always "before" a date in the Go `+
 			"SDK, and never in the others")
 	}

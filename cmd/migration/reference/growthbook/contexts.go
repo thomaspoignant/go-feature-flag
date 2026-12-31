@@ -1,3 +1,4 @@
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package growthbook
 
 import (
@@ -81,6 +82,8 @@ func (c *collector) add(name string, values ...any) {
 }
 
 // condition collects the values compared with each attribute. at is the attribute whose value is tested, if any.
+//
+//nolint:gocognit // a recursive walk with one case per operator
 func (c *collector) condition(at string, v any) {
 	object, ok := v.(map[string]any)
 	if !ok {
@@ -145,6 +148,7 @@ func near(v any) []any {
 	return []any{v}
 }
 
+//nolint:gocognit // one step per part of a user; the order of the draws must not change
 func (c *collector) user(r *rand.Rand) map[string]any {
 	out := map[string]any{}
 	for _, name := range []string{"country", "plan", "age", "version", "email", "beta"} {

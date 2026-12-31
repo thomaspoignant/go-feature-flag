@@ -98,15 +98,15 @@ func TestFeaturesDocument(t *testing.T) {
 			status, h, body := call(t, "GET", url+"/api/client/features"+tt.query, serverToken, "", spec, tt.version)
 			require.Equal(t, http.StatusOK, status)
 			var doc struct {
-				Version  int
+				Version  int `json:"version"`
 				Features []struct {
-					Name       string
+					Name       string `json:"name"`
 					Strategies []struct {
-						Constraints []any
-						Segments    []int
-					}
-				}
-				Segments []any
+						Constraints []any `json:"constraints"`
+						Segments    []int `json:"segments"`
+					} `json:"strategies"`
+				} `json:"features"`
+				Segments []any `json:"segments"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(body), &doc))
 			names := []string{}
@@ -148,11 +148,11 @@ func TestDelta(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	var doc struct {
 		Events []struct {
-			Type     string
-			EventID  uint32
-			Features []any
-			Segments []any
-		}
+			Type     string `json:"type"`
+			EventID  uint32 `json:"eventId"`
+			Features []any  `json:"features"`
+			Segments []any  `json:"segments"`
+		} `json:"events"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &doc))
 	require.Len(t, doc.Events, 1)
@@ -204,14 +204,14 @@ func TestFrontend(t *testing.T) {
 			assert.Equal(t, "*", h.Get("Access-Control-Allow-Origin"))
 			var doc struct {
 				Toggles []struct {
-					Name           string
-					Enabled        bool
-					ImpressionData bool
-					Variant        json.RawMessage
-				}
+					Name           string          `json:"name"`
+					Enabled        bool            `json:"enabled"`
+					ImpressionData bool            `json:"impressionData"`
+					Variant        json.RawMessage `json:"variant"`
+				} `json:"toggles"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(body), &doc))
-			names := []string{}
+			names := []string{} //nolint:prealloc // a test
 			for _, f := range doc.Toggles {
 				names = append(names, f.Name)
 				assert.True(t, f.Enabled)

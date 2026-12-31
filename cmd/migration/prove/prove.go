@@ -37,6 +37,12 @@ type Skipper interface {
 	Skip(flag string, user map[string]any) (why string, sdk bool)
 }
 
+// ReasonText is implemented by the references whose reasons are texts for people. Another reason with the same value is
+// still a difference, but it changes nothing for an application. See FlagReport.OnlyReason.
+type ReasonText interface {
+	ReasonIsText()
+}
+
 // Reference gives access to the vendor's own evaluator. It must not use the engine nor the importer.
 type Reference interface {
 	Vendor() string
@@ -95,6 +101,8 @@ type Difference struct {
 type FlagReport struct {
 	Compared  int64 `json:"compared"`
 	Different int64 `json:"different"`
+	// OnlyReason counts the differences that have the same value and variation, for the vendors with a ReasonText.
+	OnlyReason int64 `json:"onlyReason,omitempty"`
 	// NeverServed lists the rules and variations that no user reached: they are not proven.
 	NeverServed []string `json:"neverServed,omitempty"`
 	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
@@ -121,6 +129,7 @@ func (r *Report) Exact() bool { return r.Answers > 0 && r.Answers == r.Identical
 type worker struct {
 	report   Report
 	reached  map[string]map[string]bool
+	texts    bool // see ReasonText
 	want     Evaluator
 	rendered Evaluator
 }
@@ -177,6 +186,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	ws := make([]*worker, opts.Workers)
 	for i := range ws {
 		w := &worker{reached: map[string]map[string]bool{}}
+		_, w.texts = ref.(ReasonText)
 		w.report.Flags = map[string]*FlagReport{}
 		for _, f := range flags {
 			w.report.Flags[f], w.reached[f] = &FlagReport{}, map[string]bool{}
@@ -200,7 +210,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 					user = opts.Users[n]
 				} else {
 					// One generator per user: the result does not depend on the number of workers.
-					user = random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 -- reproducible on purpose
+					user = random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
 				}
 				w.user(en, file, ref, flags, user, opts.MaxDifferences)
 			}
@@ -276,6 +286,9 @@ func (w *worker) compare(
 		return true
 	}
 	fr.Different++
+	if w.texts && want.Variation == got.Variation && reflect.DeepEqual(want.Value, got.Value) {
+		fr.OnlyReason++
+	}
 	if len(w.report.Differences) < maxDiff {
 		w.report.Differences = append(w.report.Differences, Difference{
 			Flag: f, Path: path, User: user, Expected: want, Got: got, Why: explain(path, want, got, a),
@@ -338,6 +351,7 @@ func merge(
 			}
 			r.Flags[f].Compared += fr.Compared
 			r.Flags[f].Different += fr.Different
+			r.Flags[f].OnlyReason += fr.OnlyReason
 			for why, n := range fr.NotCompared {
 				if r.Flags[f].NotCompared == nil {
 					r.Flags[f].NotCompared = map[string]int64{}

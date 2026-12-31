@@ -142,7 +142,7 @@ func clauseMatcher(c *flagfile.Condition) engine.Matcher {
 		return func(*engine.Eval) (bool, error) { return false, err }
 	}
 	matchOne := operator(c.Op, c.Values)
-	if ref.raw == "kind" {
+	if ref.raw == attrKind {
 		return func(e *engine.Eval) (bool, error) {
 			for _, kind := range prepared(e).kinds {
 				if matchOne(kind) {
@@ -310,7 +310,7 @@ type bucketer struct {
 }
 
 func newBucketer(s *flagfile.Split, scope engine.Scope) bucketer {
-	b := bucketer{kind: s.Kind, ref: reference{path: []string{"key"}}}
+	b := bucketer{kind: s.Kind, ref: reference{path: []string{attrKey}}}
 	switch {
 	case s.Seed != nil:
 		b.prefix = strconv.FormatInt(*s.Seed, 10) + "."

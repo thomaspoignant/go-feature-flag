@@ -62,6 +62,19 @@ const (
 	extraNotSupported = "notSupported"
 )
 
+// Fields of a flag, a strategy, a variant or a payload, in the document and in the value of a variation.
+const (
+	keyName    = "name"
+	keyEnabled = "enabled"
+	keyType    = "type"
+)
+
+// Parameters of the strategies.
+const (
+	paramPercentage = "percentage"
+	paramGroupID    = "groupId"
+)
+
 // Names of the variations without a variant.
 const (
 	variationDisabled = "disabled"
@@ -613,16 +626,16 @@ type variationValue struct {
 // answerOf reads an answer of the engine: is the flag on, and with which variant.
 func answerOf(a engine.Answer) (bool, *servedVariant) {
 	m, _ := a.Value.(map[string]any)
-	on, _ := m["enabled"].(bool)
+	on, _ := m[keyEnabled].(bool)
 	v, _ := m["variant"].(map[string]any)
 	if !on || v == nil {
 		return on, nil
 	}
 	sv := &servedVariant{}
-	sv.Name, _ = text(v["name"])
+	sv.Name, _ = text(v[keyName])
 	if p, _ := v["payload"].(map[string]any); p != nil {
 		sv.Payload = &nativePayload{}
-		sv.Payload.Type, _ = text(p["type"])
+		sv.Payload.Type, _ = text(p[keyType])
 		sv.Payload.Value, _ = text(p["value"])
 	}
 	return on, sv

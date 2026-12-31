@@ -89,7 +89,9 @@ func TestOfficialSDK(t *testing.T) {
 	defer want.Close()
 	users, err := reference.Reference{}.Contexts(raw)
 	require.NoError(t, err)
-	var native struct{ Features map[string]any }
+	var native struct {
+		Features map[string]any `json:"features"`
+	}
 	require.NoError(t, json.Unmarshal(raw, &native))
 	c := client(t, url, sdk.WithPollDataSource(time.Hour))
 	r := rand.New(rand.NewPCG(1, 2))
@@ -259,7 +261,6 @@ func TestDocument(t *testing.T) {
 			}, 10*time.Second, 20*time.Millisecond)
 		})
 	}
-
 }
 
 // A cache in front of GrowthBook also encrypts what GrowthBook sends in clear.

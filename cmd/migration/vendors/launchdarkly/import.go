@@ -42,6 +42,9 @@ const (
 // extraExponents marks the flags and segments whose numbers of more than 64 bits are written with an exponent.
 const extraExponents = "exponents"
 
+// extraVersion is the version of a flag or a segment.
+const extraVersion = "version"
+
 // extraDigits has the original text of the numbers of a condition that a float64 cannot hold.
 const extraDigits = "digits"
 
@@ -227,7 +230,7 @@ func (im *importer) flag(key string, n *nativeFlag) *flagfile.Flag {
 		Variations:     make(map[string]any, len(n.Variations)),
 		VariationOrder: im.names[key],
 		Disable:        !n.On,
-		Extra:          map[string]any{"salt": n.Salt, "version": n.Version},
+		Extra:          map[string]any{"salt": n.Salt, extraVersion: n.Version},
 	}
 	for i, v := range n.Variations {
 		f.Variations[f.VariationOrder[i]] = v
@@ -401,7 +404,7 @@ func splitDigits(list clauseValues) ([]any, map[string]any) {
 }
 
 func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {
-	s := &flagfile.Segment{Extra: map[string]any{"salt": n.Salt, "version": n.Version}}
+	s := &flagfile.Segment{Extra: map[string]any{"salt": n.Salt, extraVersion: n.Version}}
 	if n.Key != key {
 		s.Extra["key"] = n.Key
 	}

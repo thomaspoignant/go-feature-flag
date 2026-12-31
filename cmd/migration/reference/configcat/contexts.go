@@ -1,3 +1,4 @@
+//nolint:goconst // names of the documents of the vendor, written here without the code that they check
 package configcat
 
 import (
@@ -33,6 +34,8 @@ type condition struct {
 }
 
 // Contexts implements prove.Reference.
+//
+//nolint:funlen,gocognit,gocyclo // one step per part of a user; the order of the draws must not change
 func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error) {
 	var d configJSON
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -89,6 +92,11 @@ func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error)
 	delete(pool, "Identifier")
 	delete(pool, "Missing")
 	names := slices.Sorted(maps.Keys(pool))
+	for _, name := range names {
+		if len(pool[name]) == 0 { // only compared with empty lists
+			pool[name] = []any{"a", ""}
+		}
+	}
 	return func(r *rand.Rand) map[string]any {
 		if r.IntN(200) == 0 {
 			return nil // no User Object

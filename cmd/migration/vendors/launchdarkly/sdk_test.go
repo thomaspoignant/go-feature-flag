@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -56,7 +55,7 @@ environments:
     file: `+path), 0o600))
 	cfg, err := server.LoadConfig(config)
 	require.NoError(t, err)
-	s, err := server.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := server.New(cfg, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait, err := s.Start(ctx)
@@ -85,7 +84,9 @@ func TestOfficialSDK(t *testing.T) {
 	require.NoError(t, err)
 	users, err := reference.Reference{}.Contexts(raw)
 	require.NoError(t, err)
-	var native struct{ Flags map[string]any }
+	var native struct {
+		Flags map[string]any `json:"flags"`
+	}
 	require.NoError(t, json.Unmarshal(raw, &native))
 
 	clients := map[string]*ldclient.LDClient{

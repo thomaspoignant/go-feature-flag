@@ -12,6 +12,14 @@ const (
 	multiKind = "multi"
 )
 
+// Attributes of a context that have their own rules.
+const (
+	attrKind      = "kind"
+	attrKey       = "key"
+	attrName      = "name"
+	attrAnonymous = "anonymous"
+)
+
 // errContext is the error of the SDKs for a context they cannot use.
 var errContext = errors.New("USER_NOT_SPECIFIED")
 
@@ -28,7 +36,7 @@ type context struct {
 }
 
 func parseContext(m map[string]any) (*context, error) {
-	kind, hasKind := m["kind"]
+	kind, hasKind := m[attrKind]
 	if !hasKind {
 		s, err := parseUser(m)
 		return &context{kinds: []string{userKind}, singles: map[string]map[string]any{userKind: s}}, err
@@ -43,7 +51,7 @@ func parseContext(m map[string]any) (*context, error) {
 	}
 	c := &context{multi: true, singles: make(map[string]map[string]any, len(m)-1)}
 	for k, v := range m {
-		if k == "kind" {
+		if k == attrKind {
 			continue
 		}
 		attrs, ok := v.(map[string]any)
@@ -51,7 +59,7 @@ func parseContext(m map[string]any) (*context, error) {
 			return nil, fmt.Errorf("%w: kind %q is not an object", errContext, k)
 		}
 		// A kind written inside wins over the name of the property, and an empty one means "user".
-		if inner, has := attrs["kind"]; has {
+		if inner, has := attrs[attrKind]; has {
 			if k, ok = inner.(string); !ok {
 				return nil, fmt.Errorf("%w: invalid kind", errContext)
 			}
@@ -77,7 +85,7 @@ func parseContext(m map[string]any) (*context, error) {
 }
 
 func validKind(kind string) bool {
-	if kind == "" || kind == multiKind || kind == "kind" {
+	if kind == "" || kind == multiKind || kind == attrKind {
 		return false
 	}
 	return strings.IndexFunc(kind, func(r rune) bool {
@@ -89,11 +97,11 @@ func parseSingle(kind string, m map[string]any) (map[string]any, error) {
 	if !validKind(kind) {
 		return nil, fmt.Errorf("%w: invalid kind %q", errContext, kind)
 	}
-	if key, ok := m["key"].(string); !ok || key == "" {
+	if key, ok := m[attrKey].(string); !ok || key == "" {
 		return nil, fmt.Errorf("%w: missing key", errContext)
 	}
 	out := make(map[string]any, len(m)+2)
-	out["anonymous"] = false
+	out[attrAnonymous] = false
 	for k, v := range m {
 		switch k {
 		case "_meta":
@@ -103,11 +111,11 @@ func parseSingle(kind string, m map[string]any) (map[string]any, error) {
 			continue
 		case "":
 			continue
-		case "name":
+		case attrName:
 			if _, ok := v.(string); !ok && v != nil {
 				return nil, fmt.Errorf("%w: name must be a string", errContext)
 			}
-		case "anonymous":
+		case attrAnonymous:
 			if _, ok := v.(bool); !ok {
 				return nil, fmt.Errorf("%w: anonymous must be a boolean", errContext)
 			}
@@ -116,7 +124,7 @@ func parseSingle(kind string, m map[string]any) (map[string]any, error) {
 			out[k] = v
 		}
 	}
-	out["kind"] = kind
+	out[attrKind] = kind
 	return out, nil
 }
 
@@ -142,15 +150,15 @@ func onlyStrings(v any) bool {
 
 // parseUser reads the format used before contexts existed.
 func parseUser(m map[string]any) (map[string]any, error) {
-	key, ok := m["key"].(string)
+	key, ok := m[attrKey].(string)
 	if !ok {
 		return nil, fmt.Errorf("%w: missing key", errContext)
 	}
-	out := map[string]any{"kind": userKind, "key": key, "anonymous": false}
+	out := map[string]any{attrKind: userKind, attrKey: key, attrAnonymous: false}
 	if custom, ok := m["custom"].(map[string]any); ok {
 		for k, v := range custom {
 			switch k {
-			case "kind", "key", "name", "anonymous", "_meta", "":
+			case attrKind, attrKey, attrName, attrAnonymous, "_meta", "":
 			default:
 				if v != nil {
 					out[k] = v
@@ -160,7 +168,7 @@ func parseUser(m map[string]any) (map[string]any, error) {
 	} else if m["custom"] != nil {
 		return nil, fmt.Errorf("%w: custom must be an object", errContext)
 	}
-	for _, k := range []string{"name", "firstName", "lastName", "email", "country", "avatar", "ip"} {
+	for _, k := range []string{attrName, "firstName", "lastName", "email", "country", "avatar", "ip"} {
 		switch v := m[k].(type) {
 		case nil:
 		case string:
@@ -175,10 +183,10 @@ func parseUser(m map[string]any) (map[string]any, error) {
 	if !onlyStrings(m["privateAttributeNames"]) {
 		return nil, fmt.Errorf("%w: privateAttributeNames must be a list of strings", errContext)
 	}
-	switch v := m["anonymous"].(type) {
+	switch v := m[attrAnonymous].(type) {
 	case nil:
 	case bool:
-		out["anonymous"] = v
+		out[attrAnonymous] = v
 	default:
 		return nil, fmt.Errorf("%w: anonymous must be a boolean", errContext)
 	}
@@ -194,7 +202,7 @@ func (c *context) single(kind string) map[string]any {
 }
 
 func (c *context) key(kind string) (string, bool) {
-	k, ok := c.single(kind)["key"].(string)
+	k, ok := c.single(kind)[attrKey].(string)
 	return k, ok
 }
 

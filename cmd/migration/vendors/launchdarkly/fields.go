@@ -77,10 +77,13 @@ func structFields(t reflect.Type, out map[string]reflect.Type) {
 	}
 }
 
+// jsonNull is the text of a null in a document.
+const jsonNull = "null"
+
 // missingFields calls report with the path of each required field that is missing or null, and of each null in a list.
 // data is a compact document of type t.
 func missingFields(data []byte, t reflect.Type, path string, report func(path string)) {
-	null := string(data) == "null"
+	null := string(data) == jsonNull
 	switch {
 	case t.Kind() == reflect.Struct && !null:
 		present := map[string][]byte{}
@@ -97,7 +100,7 @@ func missingFields(data []byte, t reflect.Type, path string, report func(path st
 		for i := 1; i < len(data)-1; n++ {
 			end := valueEnd(data, i)
 			item := path + "[" + strconv.Itoa(n) + "]"
-			if string(data[i:end]) == "null" {
+			if string(data[i:end]) == jsonNull {
 				report(item)
 			} else {
 				missingFields(data[i:end], t.Elem(), item, report)
@@ -116,7 +119,7 @@ func missingMembers(present map[string][]byte, t reflect.Type, path string, repo
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		value, ok := present[name]
-		if !ok || string(value) == "null" {
+		if !ok || string(value) == jsonNull {
 			if need := f.Tag.Get("sdk"); need == "required" || ok && need == "not null" {
 				report(path + name)
 			}

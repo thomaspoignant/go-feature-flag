@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -52,7 +51,9 @@ func TestDataSystem(t *testing.T) {
 	require.NoError(t, err)
 	users, err := reference.Reference{}.Contexts(raw)
 	require.NoError(t, err)
-	var native struct{ Flags map[string]any }
+	var native struct {
+		Flags map[string]any `json:"flags"`
+	}
 	require.NoError(t, json.Unmarshal(raw, &native))
 
 	modes := func() *ldcomponents.DataSystemModes {
@@ -115,7 +116,7 @@ func newRestartable(t *testing.T, path string) *restartable {
 
 func (s *restartable) start() {
 	s.t.Helper()
-	next, err := server.New(s.config, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	next, err := server.New(s.config, slog.New(slog.DiscardHandler))
 	require.NoError(s.t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait, err := next.Start(ctx)

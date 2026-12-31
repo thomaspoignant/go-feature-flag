@@ -44,7 +44,7 @@ func alwaysOn(f *flagfile.Flag) error {
 	f.Targeting = []flagfile.Rule{{
 		Name: ruleOff, OnMiss: flagfile.OnMissOff, Extra: map[string]any{"id": ruleOff},
 		Split: &flagfile.Split{
-			Method: methodPercentage, Attribute: "userID", Salt: ruleOff,
+			Method: methodPercentage, Attribute: fieldUserID, Salt: ruleOff,
 			Buckets: []flagfile.Bucket{{Variation: on, Weight: 100}},
 		},
 	}}

@@ -102,7 +102,7 @@ func pollItem(kind string) func(http.ResponseWriter, *http.Request, vendors.Serv
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		_, _ = w.Write(item)
+		_, _ = w.Write(item) // #nosec G705 -- JSON, served as application/json
 	}
 }
 

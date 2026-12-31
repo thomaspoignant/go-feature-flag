@@ -58,6 +58,7 @@ func TestEdgeCases(t *testing.T) {
 		"list":{"type":"list","attributeKey":"id","values":["u1","u3"]},"ids":["u1"],"remote":{"type":"remote","attributeKey":"id"}}`)})
 	require.NoError(t, err)
 
+	//nolint:prealloc // a test
 	users := []map[string]any{
 		{}, {"id": ""}, {"id": 0}, {"id": nil}, {"id": true}, {"id": 12},
 		{"n": 5}, {"n": 5.5}, {"n": "10"}, {"n": 1e21}, {"n": math.NaN()}, {"n": math.Inf(1)}, {"id": math.NaN()},

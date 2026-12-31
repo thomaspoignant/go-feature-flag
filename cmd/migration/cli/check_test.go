@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//nolint:unparam // every call shows the file that it changes
 func replace(flags, field string) string { return strings.Replace(flags, "%s", field, 1) }
 
 func TestCheck(t *testing.T) {
@@ -48,4 +49,53 @@ func TestImportListsFlagsWithoutOff(t *testing.T) {
 	out, err := run(t, "import", "configcat", "--input", "../examples/configcat/production.original.json", "--out", t.TempDir())
 	require.NoError(t, err)
 	assert.Contains(t, out, "give an offVariation to these flags")
+}
+
+// TestCheckByHand has files that the import never writes.
+func TestCheckByHand(t *testing.T) {
+	tests := []struct {
+		name, vendor, content string
+		want, wantErr         string
+	}{
+		{
+			"LaunchDarkly without the order of the variations", "launchdarkly",
+			"  f: {variations: {a: A, b: B}, defaultRule: {variation: b}}\n" +
+				"  off: {disable: true, variations: {on: true, yes: true}, defaultRule: {variation: yes}}\n", "valid, 2 flags", "",
+		},
+		{
+			"ConfigCat attribute only compared with an empty list", "configcat",
+			"  f: {variations: {a: A, b: B}, extra: {type: text}, targeting: [{if: {op: arrayContainsAnyOf, attribute: Badge, " +
+				"values: []}, variation: b}], defaultRule: {variation: a}}\n", "valid, 1 flags", "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "flags.yaml")
+			content := "formatVersion: 1\nsource: {vendor: " + tt.vendor + "}\nflags:\n" + tt.content
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			out, err := run(t, "check", path)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr, out)
+				return
+			}
+			require.NoError(t, err, out)
+			assert.Contains(t, out, tt.want)
+		})
+	}
+}
+
+func TestCheckRenamedSegment(t *testing.T) {
+	dir := t.TempDir()
+	_, err := run(t, "import", "flagsmith", "--input", "../examples/flagsmith/production.original.json", "--out", dir)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "production.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	renamed := strings.Replace(string(data), "name: paying customers", "name: payers", 1) // the segment, not the rule
+	require.NotEqual(t, string(data), renamed)
+	require.NoError(t, os.WriteFile(path, []byte(renamed), 0o600))
+	out, err := run(t, "check", path)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "only the text of the reason differs")
+	assert.Contains(t, out, `(reason "`)
 }

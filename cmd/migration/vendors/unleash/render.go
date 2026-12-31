@@ -203,7 +203,7 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 			out[k] = v
 		}
 	}
-	out["name"], out["enabled"] = name, !f.Disable || !isVariation(f.OffVariation, variationDisabled)
+	out[keyName], out[keyEnabled] = name, !f.Disable || !isVariation(f.OffVariation, variationDisabled)
 
 	r := &flagRenderer{name: name, flag: f, strategies: []map[string]any{}}
 	for i := range f.Targeting {
@@ -216,7 +216,7 @@ func renderFlag(name string, f *flagfile.Flag) (map[string]any, error) {
 		return nil, err
 	}
 	if !on {
-		out["enabled"] = false
+		out[keyEnabled] = false
 	}
 	if err := r.pushVariants(); err != nil {
 		return nil, err
@@ -274,7 +274,7 @@ func checkVariations(f *flagfile.Flag) error {
 		if err := check(name); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(f.Variations[name], map[string]any{"enabled": want}) {
+		if !reflect.DeepEqual(f.Variations[name], map[string]any{keyEnabled: want}) {
 			return fmt.Errorf("the variation %q cannot be changed", name)
 		}
 	}
@@ -356,16 +356,16 @@ func (r *flagRenderer) pushVariants() error {
 	}
 	for _, s := range r.users {
 		params, _ := s["parameters"].(map[string]any)
-		name, _ := s["name"].(string)
+		name, _ := s[keyName].(string)
 		reads := readParameters[name]
-		if slices.Contains(reads, "groupId") && params["groupId"] != r.name {
+		if slices.Contains(reads, paramGroupID) && params[paramGroupID] != r.name {
 			return refuse(fmt.Sprintf("the salt of the rollout must then be the name of the flag, %q", r.name))
 		}
 		// Yggdrasil looks at the stickiness of the strategy.
 		if slices.Contains(reads, "stickiness") && params["stickiness"] != variants[0].Stickiness {
 			return refuse("the rollout and the variants must then have the same attribute")
 		}
-		params["groupId"], params["stickiness"] = r.name, variants[0].Stickiness
+		params[paramGroupID], params["stickiness"] = r.name, variants[0].Stickiness
 		s["variants"] = variants
 	}
 	r.own = nil
@@ -413,7 +413,7 @@ func (r *flagRenderer) add(rule *flagfile.Rule) error {
 	if err != nil {
 		return err
 	}
-	out["name"], out["parameters"] = name, params
+	out[keyName], out["parameters"] = name, params
 	if err := r.addVariants(rule, name, out, params); err != nil {
 		return err
 	}
@@ -507,14 +507,14 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 		}
 	}
 	if s.Method == methodRandom {
-		set("percentage")
+		set(paramPercentage)
 		return strategyRandom, nil
 	}
 	missing, _ := s.Extra[extraFlagSalt].(bool)
 	if gradual {
-		set("percentage")
+		set(paramPercentage)
 		if !noGroup {
-			params["groupId"] = s.Salt
+			params[paramGroupID] = s.Salt
 		}
 		return kind, nil
 	}
@@ -524,7 +524,7 @@ func renderRollout(kind string, s *flagfile.Split, params map[string]any) (strin
 		params["stickiness"] = stickinessDefault
 	}
 	if !missing || s.Salt != "" {
-		params["groupId"] = s.Salt
+		params[paramGroupID] = s.Salt
 	}
 	return strategyFlex, nil
 }
@@ -559,9 +559,9 @@ func renderPercentage(s *flagfile.Split) (string, error) {
 
 func (r *flagRenderer) addVariants(rule *flagfile.Rule, strategy string, out, params map[string]any) error {
 	s := rule.Split
-	groupID, hasGroup := text(params["groupId"])
+	groupID, hasGroup := text(params[paramGroupID])
 	// A rollout without groupId uses an empty one, and the old strategies without groupId match nobody.
-	readsGroup := slices.Contains(readParameters[strategy], "groupId")
+	readsGroup := slices.Contains(readParameters[strategy], paramGroupID)
 	neverMatches := readsGroup && !hasGroup && strategy != strategyFlex
 	if s == nil {
 		if isVariation(rule.Variation, variationEnabled) {
@@ -602,7 +602,7 @@ func (r *flagRenderer) addVariants(rule *flagfile.Rule, strategy string, out, pa
 		if (hasGroup || readsGroup) && groupID != salt || neverMatches {
 			return fmt.Errorf("the rollout and the variants of a rule must have the same salt, got %q and %q", groupID, salt)
 		}
-		params["groupId"] = salt
+		params[paramGroupID] = salt
 	} else if hasGroup && groupID != salt {
 		return fmt.Errorf("the rollout has the salt %q: %q cannot be used on its variants", groupID, extraFlagSalt)
 	}

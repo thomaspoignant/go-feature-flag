@@ -38,8 +38,25 @@ func (r conditionReader) never(what string) flagfile.Condition {
 	return flagfile.Condition{Op: opNever}
 }
 
+// Operators as they are written in the document.
+const (
+	operatorAnd         = "$and"
+	operatorOr          = "$or"
+	operatorNor         = "$nor"
+	operatorNot         = "$not"
+	operatorIn          = "$in"
+	operatorNin         = "$nin"
+	operatorIni         = "$ini"
+	operatorNini        = "$nini"
+	operatorAll         = "$all"
+	operatorAlli        = "$alli"
+	operatorElemMatch   = "$elemMatch"
+	operatorSavedGroup  = "$savedGroup"
+	operatorSavedGroups = "$savedGroups"
+)
+
 // logic lists the operators evaluated before the attributes.
-var logic = []string{"$and", "$or", "$nor", "$not"} //nolint:gochecknoglobals
+var logic = []string{operatorAnd, operatorOr, operatorNor, operatorNot} //nolint:gochecknoglobals
 
 // base reads a condition on several attributes.
 func (r conditionReader) base(v any) flagfile.Condition {
@@ -75,7 +92,7 @@ func group1(list []flagfile.Condition) flagfile.Condition {
 
 func (r conditionReader) entry(key string, arg any) (flagfile.Condition, error) {
 	switch key {
-	case "$and", "$or", "$nor":
+	case operatorAnd, operatorOr, operatorNor:
 		list, ok := arg.([]any)
 		if !ok {
 			return flagfile.Condition{}, errMalformed
@@ -84,24 +101,24 @@ func (r conditionReader) entry(key string, arg any) (flagfile.Condition, error) 
 		for i, v := range list {
 			cs[i] = r.base(v)
 		}
-		if key == "$and" {
+		if key == operatorAnd {
 			return group1(cs), nil
 		}
 		// An empty list is true.
 		some := flagfile.Condition{Any: cs}
-		if key == "$nor" {
+		if key == operatorNor {
 			return flagfile.Condition{Not: &some}, nil
 		}
 		return some, nil
-	case "$not":
+	case operatorNot:
 		if _, ok := arg.(*orderedObject); !ok {
 			return flagfile.Condition{}, errMalformed
 		}
 		c := r.base(arg)
 		return flagfile.Condition{Not: &c}, nil
-	case "$savedGroup":
+	case operatorSavedGroup:
 		return r.savedGroup(arg), nil
-	case "$savedGroups":
+	case operatorSavedGroups:
 		return r.never(`"$savedGroups"`), nil
 	}
 	return r.value(arg, &key, false)
@@ -187,7 +204,7 @@ func (r conditionReader) operators(object map[string]any, attribute *string) (fl
 	return group1(out), nil
 }
 
-//nolint:gocyclo,cyclop,funlen // a flat list of operators
+//nolint:gocognit,gocyclo,cyclop,funlen // a flat list of operators
 func (r conditionReader) operator(op string, arg any, attribute *string) (flagfile.Condition, error) {
 	out := flagfile.Condition{Op: strings.TrimPrefix(op, "$")}
 	if attribute != nil {
@@ -206,7 +223,7 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 	case "$lt", "$lte", "$gt", "$gte", "$veq", "$vne", "$vgt", "$vgte", "$vlt", "$vlte":
 		out.Values = []any{plainArg}
 		keepValue(&out, arg)
-	case "$in", "$nin", "$ini", "$nini":
+	case operatorIn, operatorNin, operatorIni, operatorNini:
 		if !isList {
 			return r.never(fmt.Sprintf("the list of %q", op)), nil
 		}
@@ -241,7 +258,7 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 		if out.All = conjuncts(c); len(out.All) == 0 {
 			out.All = []flagfile.Condition{{}}
 		}
-	case "$elemMatch":
+	case operatorElemMatch:
 		object, ok := arg.(*orderedObject)
 		if !ok {
 			return out, errMalformed
@@ -255,25 +272,25 @@ func (r conditionReader) operator(op string, arg any, attribute *string) (flagfi
 			return out, err
 		}
 		out.All = conjuncts(c)
-	case "$all", "$alli":
+	case operatorAll, operatorAlli:
 		if !isList {
 			return out, errMalformed
 		}
 		out.Op = opAll
 		for _, v := range list {
-			c, err := r.value(v, nil, op == "$alli")
+			c, err := r.value(v, nil, op == operatorAlli)
 			if err != nil {
 				return out, err
 			}
 			out.All = append(out.All, c)
 		}
-	case "$not":
+	case operatorNot:
 		c, err := r.value(arg, attribute, false)
 		if err != nil {
 			return out, err
 		}
 		return flagfile.Condition{Not: &c}, nil
-	case "$and", "$or", "$nor", "$savedGroup":
+	case operatorAnd, operatorOr, operatorNor, operatorSavedGroup:
 		return r.never(fmt.Sprintf("%q on a value", op)), nil
 	default:
 		r.strange(fmt.Sprintf("the operator %q is unknown: the conditions that depend on it do not match", op))
@@ -288,7 +305,7 @@ func onElement(object map[string]any) bool {
 	if !isOperators(object) {
 		return false
 	}
-	for _, op := range []string{"$or", "$nor", "$and", "$savedGroup"} {
+	for _, op := range []string{operatorOr, operatorNor, operatorAnd, operatorSavedGroup} {
 		if _, ok := object[op]; ok {
 			return false
 		}
@@ -332,7 +349,7 @@ func (w writer) renderBase(list []flagfile.Condition) (map[string]any, error) {
 			}
 			all[i] = v
 		}
-		return map[string]any{"$and": all}, nil
+		return map[string]any{operatorAnd: all}, nil
 	}
 	out := map[string]any{}
 	var others []any
@@ -348,10 +365,10 @@ func (w writer) renderBase(list []flagfile.Condition) (map[string]any, error) {
 	if len(others) == 0 {
 		return out, nil
 	}
-	if merge(out, map[string]any{"$and": others}) {
+	if merge(out, map[string]any{operatorAnd: others}) {
 		return out, nil
 	}
-	return map[string]any{"$and": append([]any{out}, others...)}, nil
+	return map[string]any{operatorAnd: append([]any{out}, others...)}, nil
 }
 
 // merge adds the entries of a condition to another one, if they have nothing in common.
@@ -402,13 +419,13 @@ func (w writer) renderEntry(c flagfile.Condition) (map[string]any, error) {
 		return w.renderLeaf(c)
 	case c.Not != nil && len(c.Not.Any) > 0 && c.Not.Op == "":
 		list, err := w.renderList(c.Not.Any)
-		return map[string]any{"$nor": list}, err
+		return map[string]any{operatorNor: list}, err
 	case c.Not != nil:
 		v, err := w.renderBase([]flagfile.Condition{*c.Not})
-		return map[string]any{"$not": v}, err
+		return map[string]any{operatorNot: v}, err
 	case len(c.Any) > 0:
 		list, err := w.renderList(c.Any)
-		return map[string]any{"$or": list}, err
+		return map[string]any{operatorOr: list}, err
 	}
 	return w.renderBase(c.All)
 }
@@ -428,9 +445,9 @@ func (w writer) renderList(list []flagfile.Condition) ([]any, error) {
 func (w writer) renderLeaf(c flagfile.Condition) (map[string]any, error) {
 	switch c.Op {
 	case opInvalid:
-		return map[string]any{"$not": nil}, nil
+		return map[string]any{operatorNot: nil}, nil
 	case opNever:
-		return map[string]any{"$nor": []any{map[string]any{}}}, nil
+		return map[string]any{operatorNor: []any{map[string]any{}}}, nil
 	case opSavedGroup:
 		id, err := oneText(&c)
 		if err != nil {
@@ -440,14 +457,16 @@ func (w writer) renderLeaf(c flagfile.Condition) (map[string]any, error) {
 		if attributePath(&c) != nil {
 			reference["attributeKey"] = c.Attribute
 		}
-		return map[string]any{"$savedGroup": reference}, nil
+		return map[string]any{operatorSavedGroup: reference}, nil
 	case opPrerequisite, opInRange:
 		return nil, fmt.Errorf(`operator %q: GrowthBook only has it at the first level of a rule, in "all"`, c.Op)
 	}
 	if attributePath(&c) == nil {
 		return nil, fmt.Errorf("operator %q: the attribute is missing", c.Op)
 	}
-	if slices.Contains([]string{"$and", "$or", "$nor", "$not", "$savedGroup", "$savedGroups"}, c.Attribute) {
+	if slices.Contains([]string{
+		operatorAnd, operatorOr, operatorNor, operatorNot, operatorSavedGroup, operatorSavedGroups,
+	}, c.Attribute) {
 		return nil, fmt.Errorf("an attribute cannot be named %q", c.Attribute)
 	}
 	v, err := w.renderOperator(c)
@@ -458,7 +477,7 @@ func (w writer) renderLeaf(c flagfile.Condition) (map[string]any, error) {
 func (w writer) renderValue(c flagfile.Condition) (any, error) {
 	switch {
 	case c.Op == opNever:
-		return map[string]any{"$in": nil}, nil
+		return map[string]any{operatorIn: nil}, nil
 	case c.Op != "":
 		if attributePath(&c) != nil {
 			return nil, fmt.Errorf("operator %q: only the element itself can be tested here, not its attributes", c.Op)
@@ -466,7 +485,7 @@ func (w writer) renderValue(c flagfile.Condition) (any, error) {
 		return w.renderOperator(c)
 	case c.Not != nil:
 		v, err := w.renderValue(*c.Not)
-		return map[string]any{"$not": v}, err
+		return map[string]any{operatorNot: v}, err
 	case len(c.Any) > 0:
 		return nil, errors.New(`"any" cannot be used on an element`)
 	}
@@ -485,7 +504,7 @@ func (w writer) renderValue(c flagfile.Condition) (any, error) {
 		case child.Op == opNever:
 			// Its own key, not to hide a real list.
 			never = true
-			for _, op := range []string{"$in", "$nin", "$ini", "$nini"} {
+			for _, op := range []string{operatorIn, operatorNin, operatorIni, operatorNini} {
 				if !slices.ContainsFunc(c.All, func(o flagfile.Condition) bool { return "$"+o.Op == op }) {
 					v = map[string]any{op: nil}
 					break
@@ -493,8 +512,8 @@ func (w writer) renderValue(c flagfile.Condition) (any, error) {
 			}
 		case child.Op == opAll && !slices.ContainsFunc(child.All, comparesText):
 			// Both operators do the same thing.
-			if _, used := out["$all"]; used {
-				v = map[string]any{"$alli": v.(map[string]any)["$all"]} //nolint:forcetypeassert,errcheck // see renderAll
+			if _, used := out[operatorAll]; used {
+				v = map[string]any{operatorAlli: v.(map[string]any)[operatorAll]} //nolint:forcetypeassert,errcheck // see renderAll
 			}
 		}
 		if !separate(out, v) {
@@ -522,7 +541,7 @@ func (w writer) renderOperator(c flagfile.Condition) (any, error) {
 			return nil, fmt.Errorf("operator %q can only be used directly inside %q", c.Op, opAll)
 		}
 		return restore(v, c.Extra[extraOriginal], false), nil
-	case "in", "nin", "ini", "nini":
+	case opIn, opNin, opIni, opNini:
 		values := c.Values
 		if values == nil {
 			values = []any{}
@@ -559,7 +578,7 @@ func (w writer) renderElemMatch(c flagfile.Condition) (any, error) {
 		} else if !onElement(object) {
 			return nil, errors.New("an element cannot be compared with an object")
 		}
-		return map[string]any{"$elemMatch": object}, nil
+		return map[string]any{operatorElemMatch: object}, nil
 	}
 	object, err := w.renderBase(c.All)
 	if err != nil {
@@ -567,9 +586,9 @@ func (w writer) renderElemMatch(c flagfile.Condition) (any, error) {
 	}
 	if len(object) > 0 && onElement(object) {
 		// "$not" alone would test the element itself.
-		object = map[string]any{"$and": []any{object}}
+		object = map[string]any{operatorAnd: []any{object}}
 	}
-	return map[string]any{"$elemMatch": object}, nil
+	return map[string]any{operatorElemMatch: object}, nil
 }
 
 // testsElement tells if a condition has a part without attribute.
@@ -594,11 +613,11 @@ func comparesText(c flagfile.Condition) bool {
 
 func (w writer) renderAll(c flagfile.Condition) (any, error) {
 	list := make([]any, len(c.All))
-	name := "$all"
+	name := operatorAll
 	exact := false
 	for i, child := range c.All {
 		if child.Op == opIsIgnoreCase {
-			name = "$alli"
+			name = operatorAlli
 			child.Op = opIs
 		} else if child.Op == opIs && len(child.Values) == 1 {
 			_, isText := child.Values[0].(string)
@@ -609,7 +628,7 @@ func (w writer) renderAll(c flagfile.Condition) (any, error) {
 			return nil, err
 		}
 	}
-	if exact && name == "$alli" {
+	if exact && name == operatorAlli {
 		return nil, fmt.Errorf("%q and %q cannot be used in the same list", opIs, opIsIgnoreCase)
 	}
 	return map[string]any{name: list}, nil

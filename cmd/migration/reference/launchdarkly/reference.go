@@ -4,6 +4,7 @@ package launchdarkly
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -144,9 +145,17 @@ func (Reference) Normalize(file *flagfile.File, flag string, a engine.Answer) pr
 	out := prove.Outcome{Value: a.Value}
 	def := file.Flags[flag]
 	if a.Variation != "" && def != nil {
-		i := slices.Index(def.VariationOrder, a.Variation)
+		names := def.VariationOrder
+		if len(names) == 0 { // a file written by hand: by name, with the value false of a disabled flag that had none
+			names = slices.Collect(maps.Keys(def.Variations))
+			if !slices.Contains(names, a.Variation) {
+				names = append(names, a.Variation)
+			}
+			slices.Sort(names)
+		}
+		i := slices.Index(names, a.Variation)
 		if i < 0 { // the value false of a disabled flag that had none comes last
-			i = len(def.VariationOrder)
+			i = len(names)
 		}
 		out.Variation = strconv.Itoa(i)
 	}

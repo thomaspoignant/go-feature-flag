@@ -29,6 +29,17 @@ const (
 	opRegexIgnore  = "regexi"
 )
 
+// Operators of GrowthBook, without their "$".
+const (
+	opIn         = "in"
+	opNin        = "nin"
+	opIni        = "ini"
+	opNini       = "nini"
+	opInGroup    = "inGroup"
+	opNotInGroup = "notInGroup"
+	opType       = "type"
+)
+
 // extraEmptyAttribute marks a condition on the attribute whose name is empty.
 const extraEmptyAttribute = "emptyAttribute"
 
@@ -259,11 +270,11 @@ func (d *dialect) compileValue(c *flagfile.Condition, scope engine.Scope) (test,
 		return func(*state, any) result { return unknown }, nil
 	}
 	switch c.Op {
-	case "in", "nin", "ini", "nini":
+	case opIn, opNin, opIni, opNini:
 		in := membership(c.Values, strings.Contains(c.Op, "ini"))
 		want := !strings.HasPrefix(c.Op, "n")
 		return func(_ *state, v any) result { return resultOf(in(v) == want) }, nil
-	case "inGroup", "notInGroup":
+	case opInGroup, opNotInGroup:
 		return d.compileInGroup(c, scope)
 	case opElemMatch, opAll, opSize:
 		return d.compileNested(c, scope)
@@ -300,7 +311,7 @@ func (d *dialect) compileValue(c *flagfile.Condition, scope engine.Scope) (test,
 			return nil, errors.New("the value must be true or false")
 		}
 		return func(_ *state, v any) result { return resultOf((v != nil) == exists) }, nil
-	case "type":
+	case opType:
 		return func(_ *state, v any) result { return resultOf(typeName(v) == want) }, nil
 	case "veq":
 		return versions(want, no, func(i int) bool { return i == 0 }), nil

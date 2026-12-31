@@ -22,7 +22,7 @@ func (Vendor) RenderNext(file *flagfile.File, previous []byte) ([]byte, error) {
 
 // renderSections gives the flags, and what they use.
 func renderSections(file *flagfile.File) (map[string]map[string]any, error) {
-	file, err := dialect{}.Resolve(file)
+	file, err := newDialect().Resolve(file)
 	if err != nil {
 		return nil, err
 	}
@@ -95,13 +95,13 @@ func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 		if kind == groupValues {
 			return restore(values, c.Extra[extraOriginal], false), nil
 		}
-		out := map[string]any{"type": groupList, "values": restore(values, c.Extra[extraOriginal], false)}
+		out := map[string]any{fieldType: groupList, "values": restore(values, c.Extra[extraOriginal], false)}
 		if attributePath(c) != nil {
 			out["attributeKey"] = c.Attribute
 		}
 		return out, nil
 	case "", groupCondition:
-		out := map[string]any{"type": groupCondition}
+		out := map[string]any{fieldType: groupCondition}
 		if len(s.Rules) > 0 {
 			v, err := w.renderBase([]flagfile.Condition{segmentCondition(s)})
 			if err != nil {
@@ -111,7 +111,7 @@ func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 		}
 		return out, nil
 	case groupRemote:
-		out := map[string]any{"type": groupRemote}
+		out := map[string]any{fieldType: groupRemote}
 		for _, name := range []string{extraAttribute, extraValuesFrom} {
 			if v, ok := s.Extra[name]; ok {
 				out[name] = v
@@ -123,7 +123,7 @@ func (w writer) renderSegment(s *flagfile.Segment) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown type %q", kind)
 	}
-	return map[string]any{"type": name}, nil
+	return map[string]any{fieldType: name}, nil
 }
 
 func (w writer) renderBandit(s *flagfile.Segment) (any, error) {
@@ -386,7 +386,7 @@ func renderServed(out *nativeRule, key string, f *flagfile.Flag, r *flagfile.Rul
 	switch {
 	case r.Split == nil && r.Variation == nil:
 		// The default value of the application.
-		out.Force = json.RawMessage("null")
+		out.Force = json.RawMessage(jsonNull)
 		return nil
 	case r.Split == nil:
 		return force(*r.Variation)

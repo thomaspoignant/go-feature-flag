@@ -146,7 +146,7 @@ type orNull string
 
 func (t orNull) MarshalJSON() ([]byte, error) {
 	if t == "" {
-		return []byte("null"), nil
+		return []byte(jsonNull), nil
 	}
 	return json.Marshal(string(t))
 }

@@ -87,7 +87,9 @@ func TestDate(t *testing.T) {
 			file.Source.ImportedAt, file.ModifiedAt = tt.imported, tt.modified
 			got, err := Vendor{}.RenderNext(file, previous)
 			require.NoError(t, err)
-			var doc struct{ DateUpdated string }
+			var doc struct {
+				DateUpdated string `json:"dateUpdated"`
+			}
 			require.NoError(t, json.Unmarshal(got, &doc))
 			assert.Equal(t, tt.want, doc.DateUpdated)
 		})

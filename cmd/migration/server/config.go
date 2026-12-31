@@ -69,6 +69,7 @@ func LoadConfig(path string) (*Config, error) {
 	return c, nil
 }
 
+//nolint:gocognit // a flat list of checks on each environment
 func (c *Config) prepare() error {
 	if c.Listen == "" {
 		c.Listen = ":1032"
