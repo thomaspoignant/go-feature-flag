@@ -125,6 +125,243 @@
                 "variation"
             ]
         },
+        "GuardedMetric": {
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "title": "name",
+                    "description": "Unique name of the metric, used to explain the decisions."
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "errors",
+                        "latency",
+                        "conversion"
+                    ],
+                    "title": "type",
+                    "description": "What is compared: the share of errors, the latency or the share of conversions."
+                },
+                "total": {
+                    "type": "string",
+                    "title": "total",
+                    "description": "PromQL selector of the counter of all the outcomes, for errors and conversion."
+                },
+                "bad": {
+                    "type": "string",
+                    "title": "bad",
+                    "description": "PromQL selector of the counter of the failed outcomes, for errors."
+                },
+                "converted": {
+                    "type": "string",
+                    "title": "converted",
+                    "description": "PromQL selector of the counter of the conversions, for conversion."
+                },
+                "histogram": {
+                    "type": "string",
+                    "title": "histogram",
+                    "description": "PromQL selector of the _bucket series of a histogram, for latency."
+                },
+                "label": {
+                    "type": "string",
+                    "title": "label",
+                    "description": "Label holding the name of the variation. Default: variation."
+                },
+                "traces": {
+                    "$ref": "#/$defs/GuardedTraces",
+                    "title": "traces",
+                    "description": "Read the metric from the OpenTelemetry traces received by the relay proxy instead of Prometheus."
+                },
+                "tolerance": {
+                    "type": "number",
+                    "title": "tolerance",
+                    "description": "Relative degradation accepted, 0.5 accepts 50% more. Default: 0.5 for errors, 0.2 for latency, 0.15 for conversion."
+                },
+                "minChange": {
+                    "type": "number",
+                    "title": "minChange",
+                    "description": "Smallest absolute change of the rate worth a rollback. Default: 0.005 for errors, 0.02 for latency. Ignored for conversion."
+                },
+                "delay": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "delay",
+                    "description": "Time ignored after each step, for outcomes that come long after the evaluation. Only for conversion. Default: 30s."
+                }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+                "name",
+                "type"
+            ]
+        },
+        "GuardedRollout": {
+            "properties": {
+                "from": {
+                    "type": "string",
+                    "title": "from",
+                    "description": "Name of the variation served today. Default: the variation of the rule."
+                },
+                "to": {
+                    "type": "string",
+                    "title": "to",
+                    "description": "Name of the variation to release."
+                },
+                "steps": {
+                    "items": {
+                        "type": "number"
+                    },
+                    "type": "array",
+                    "title": "steps",
+                    "description": "Percentages of the audience, in increasing order. The last one is 100. Default: [1, 5, 25, 50, 100]."
+                },
+                "stepDuration": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "stepDuration",
+                    "description": "Shortest time spent on each step, like 5m. Default: 5m."
+                },
+                "maxStepDuration": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "maxStepDuration",
+                    "description": "Longest time a step waits for minSamples. Default: 4 times stepDuration."
+                },
+                "minSamples": {
+                    "type": "number",
+                    "title": "minSamples",
+                    "description": "Number of outcomes of the new variation needed to leave a step. Default: 100."
+                },
+                "baseline": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "baseline",
+                    "description": "How long the telemetry is watched before anybody gets the new variation. Default: stepDuration, at most 30s."
+                },
+                "settle": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "settle",
+                    "description": "Time a new percentage needs to reach every evaluation. Default: 5s."
+                },
+                "holdback": {
+                    "type": "number",
+                    "title": "holdback",
+                    "description": "Percentage kept on the old variation while the last step is observed. Default: 5."
+                },
+                "falseRollback": {
+                    "type": "number",
+                    "title": "falseRollback",
+                    "description": "Accepted probability to roll back a harmless release. Default: 0.0005."
+                },
+                "blindAfter": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "blindAfter",
+                    "description": "How long the telemetry can be silent before the percentage is held. Default: 30s."
+                },
+                "rollbackWhenBlind": {
+                    "type": "string",
+                    "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
+                    "title": "rollbackWhenBlind",
+                    "description": "Roll back when the telemetry has been silent for that long. Default: never."
+                },
+                "metrics": {
+                    "items": {
+                        "$ref": "#/$defs/GuardedMetric"
+                    },
+                    "type": "array",
+                    "title": "metrics",
+                    "description": "Outcomes compared between the two variations."
+                },
+                "exposures": {
+                    "type": "string",
+                    "title": "exposures",
+                    "description": "PromQL selector of a counter of the evaluations of this flag, with the label variation."
+                },
+                "state": {
+                    "$ref": "#/$defs/GuardedState",
+                    "title": "state",
+                    "description": "Written by the relay proxy. Remove it to start the release again."
+                }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+                "to",
+                "metrics"
+            ]
+        },
+        "GuardedState": {
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "watching",
+                        "ramping",
+                        "probing",
+                        "rolledBack",
+                        "completed"
+                    ],
+                    "title": "status",
+                    "description": "Where the release is."
+                },
+                "step": {
+                    "type": "integer",
+                    "title": "step",
+                    "description": "Index of the current step."
+                },
+                "percentage": {
+                    "type": "number",
+                    "title": "percentage",
+                    "description": "Percentage of the audience served with the new variation."
+                },
+                "started": {
+                    "type": "string",
+                    "format": "date-time",
+                    "title": "started",
+                    "description": "When the first user got the new variation."
+                },
+                "since": {
+                    "type": "string",
+                    "format": "date-time",
+                    "title": "since",
+                    "description": "When the percentage was applied."
+                },
+                "reason": {
+                    "type": "string",
+                    "title": "reason",
+                    "description": "Why the last change was made."
+                }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+                "status"
+            ]
+        },
+        "GuardedTraces": {
+            "properties": {
+                "service": {
+                    "type": "string",
+                    "title": "service",
+                    "description": "Only consider the spans of this service."
+                },
+                "span": {
+                    "type": "string",
+                    "title": "span",
+                    "description": "Name of the span that is an outcome. Default: the root span of the trace."
+                },
+                "converted": {
+                    "type": "string",
+                    "title": "converted",
+                    "description": "Name of the span, or of the span event, that is a conversion."
+                }
+            },
+            "additionalProperties": false,
+            "type": "object"
+        },
         "ProgressiveRollout": {
             "properties": {
                 "initial": {
@@ -202,6 +439,11 @@
                     "type": "boolean",
                     "title": "disable",
                     "description": "Indicates that this rule is disabled."
+                },
+                "guardedRollout": {
+                    "$ref": "#/$defs/GuardedRollout",
+                    "title": "guardedRollout",
+                    "description": "Release a variation step by step, and roll back when the telemetry shows that it does harm. It is executed by the relay proxy."
                 }
             },
             "additionalProperties": false,

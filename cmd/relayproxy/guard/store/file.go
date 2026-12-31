@@ -18,12 +18,14 @@ import (
 type File struct {
 	path string
 	mu   sync.Mutex
+	// lockTimeout is how long a write waits for another process.
+	lockTimeout time.Duration
 }
 
 var _ guard.Store = (*File)(nil)
 
 // NewFile returns the store of a local file.
-func NewFile(path string) *File { return &File{path: path} }
+func NewFile(path string) *File { return &File{path: path, lockTimeout: lockTimeout} }
 
 // Read implements guard.Store. The revision is the hash of the content.
 func (f *File) Read(_ context.Context) ([]byte, string, error) {
@@ -43,7 +45,7 @@ func (f *File) Write(ctx context.Context, content []byte, revision, _ string) er
 	if err != nil {
 		return err
 	}
-	unlock, err := lockAll(ctx, filepath.Dir(path), path)
+	unlock, err := lockAll(ctx, f.lockTimeout, filepath.Dir(path), path)
 	if err != nil {
 		return err
 	}
@@ -110,21 +112,23 @@ func overwrite(file *os.File, content []byte) error {
 }
 
 const (
-	lockTimeout = 5 * time.Second
+	lockTimeout = 2 * time.Second
 	lockRetry   = 5 * time.Millisecond
 )
 
 // lockAll locks the paths for the other processes. The directory protects a file that is replaced, the file protects
 // itself when it is mounted in several containers.
-func lockAll(ctx context.Context, paths ...string) (unlock func(), err error) {
-	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
-	defer cancel()
+//
+// A write takes milliseconds, so a lock that is still held after the timeout belongs to a process that is frozen. It is
+// ignored: a rollback must not wait for it, and the revision is still checked just before the write.
+func lockAll(ctx context.Context, timeout time.Duration, paths ...string) (unlock func(), err error) {
 	var files []*os.File
 	unlock = func() {
 		for _, f := range files {
 			_ = f.Close() // releases the lock
 		}
 	}
+	expired := time.After(timeout)
 	for _, path := range paths {
 		f, err := os.Open(path)
 		if err != nil {
@@ -136,6 +140,8 @@ func lockAll(ctx context.Context, paths ...string) (unlock func(), err error) {
 			case <-ctx.Done():
 				unlock()
 				return nil, fmt.Errorf("%s is locked by another process: %w", path, ctx.Err())
+			case <-expired:
+				return unlock, nil
 			case <-time.After(lockRetry):
 			}
 		}

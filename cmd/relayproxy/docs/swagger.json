@@ -85,6 +85,37 @@
                 }
             }
         },
+        "/admin/v1/guard/releases": {
+            "get": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Lists the guarded rollouts watched by this relay proxy: the percentage served, what they are waiting\nfor and the numbers each decision was made from.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin API to manage GO Feature Flag"
+                ],
+                "summary": "Guarded rollouts, their current step and the evidence of each decision.",
+                "responses": {
+                    "200": {
+                        "description": "Success",
+                        "schema": {
+                            "$ref": "#/definitions/controller.guardReleasesResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/modeldocs.HTTPErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
         "/admin/v1/retriever/refresh": {
             "post": {
                 "security": [
@@ -773,6 +804,65 @@
                 }
             }
         },
+        "/v1/traces": {
+            "post": {
+                "security": [
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Receives the traces of your services with OTLP/HTTP, in protobuf or in JSON, compressed with gzip or not.\nThey are only used to compare the variations of the guarded rollouts, nothing is stored or forwarded.\nThis endpoint is only available when `guard.traces.enabled` is set to `true`.",
+                "consumes": [
+                    "application/json",
+                    "application/x-protobuf"
+                ],
+                "produces": [
+                    "application/json",
+                    "application/x-protobuf"
+                ],
+                "tags": [
+                    "Monitoring"
+                ],
+                "summary": "Receive the OpenTelemetry traces compared by the guarded rollouts",
+                "parameters": [
+                    {
+                        "description": "OTLP ExportTraceServiceRequest",
+                        "name": "data",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Success",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "The body cannot be read"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/modeldocs.HTTPErrorDoc"
+                        }
+                    },
+                    "413": {
+                        "description": "The body is larger than 8 MiB"
+                    },
+                    "415": {
+                        "description": "The Content-Type is not supported"
+                    },
+                    "503": {
+                        "description": "Too many requests, retry later"
+                    }
+                }
+            }
+        },
         "/ws/v1/flag/change": {
             "get": {
                 "description": "Deprecated: use /stream/v1/ws/flag/change instead. This endpoint\nis a websocket endpoint to be notified about flag changes; every\nchange pushes a notifier.DiffCache message to the client.\nWhen disableFlagDetailsInStream is true, values are empty objects.",
@@ -903,6 +993,87 @@
                 }
             }
         },
+        "controller.Record": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string"
+                },
+                "cause": {
+                    "$ref": "#/definitions/engine.Evidence"
+                },
+                "evidence": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/engine.Evidence"
+                    }
+                },
+                "flag": {
+                    "type": "string"
+                },
+                "flagset": {
+                    "type": "string"
+                },
+                "rule": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/engine.State"
+                }
+            }
+        },
+        "controller.Status": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "evidence": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/engine.Evidence"
+                    }
+                },
+                "flag": {
+                    "type": "string"
+                },
+                "flagset": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "history": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/controller.Record"
+                    }
+                },
+                "rule": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/engine.State"
+                },
+                "to": {
+                    "type": "string"
+                },
+                "waiting": {
+                    "type": "string"
+                }
+            }
+        },
+        "controller.guardReleasesResponse": {
+            "type": "object",
+            "properties": {
+                "releases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/controller.Status"
+                    }
+                }
+            }
+        },
         "controller.retrieverRefreshResponse": {
             "type": "object",
             "properties": {
@@ -910,6 +1081,114 @@
                     "type": "boolean"
                 }
             }
+        },
+        "engine.Counts": {
+            "type": "object",
+            "properties": {
+                "controlBad": {
+                    "type": "number"
+                },
+                "controlTotal": {
+                    "type": "number"
+                },
+                "treatmentBad": {
+                    "type": "number"
+                },
+                "treatmentTotal": {
+                    "type": "number"
+                }
+            }
+        },
+        "engine.Evidence": {
+            "type": "object",
+            "properties": {
+                "counts": {
+                    "description": "Counts are the outcomes since then.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/engine.Counts"
+                        }
+                    ]
+                },
+                "detail": {
+                    "description": "Detail says what is compared, like \"requests slower than 0.25s\".",
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/engine.Kind"
+                },
+                "metric": {
+                    "type": "string"
+                },
+                "oneIn": {
+                    "description": "OneIn is the inverse of the probability to see such evidence if the release was harmless.",
+                    "type": "number"
+                },
+                "since": {
+                    "description": "Since is the most likely start of the harm.",
+                    "type": "string"
+                }
+            }
+        },
+        "engine.Kind": {
+            "type": "string",
+            "enum": [
+                "errors",
+                "latency",
+                "conversion",
+                "traffic"
+            ],
+            "x-enum-varnames": [
+                "KindErrors",
+                "KindLatency",
+                "KindConversion",
+                "kindTraffic"
+            ]
+        },
+        "engine.State": {
+            "type": "object",
+            "properties": {
+                "percentage": {
+                    "description": "Percentage is the share of the audience served with the new variation.",
+                    "type": "number"
+                },
+                "reason": {
+                    "description": "Reason explains the last change.",
+                    "type": "string"
+                },
+                "since": {
+                    "description": "Since is when the percentage was applied.",
+                    "type": "string"
+                },
+                "started": {
+                    "description": "Started is when the first user got the new variation.",
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/engine.Status"
+                },
+                "step": {
+                    "description": "Step is the index of the current step.",
+                    "type": "integer"
+                }
+            }
+        },
+        "engine.Status": {
+            "type": "string",
+            "enum": [
+                "watching",
+                "ramping",
+                "probing",
+                "rolledBack",
+                "completed"
+            ],
+            "x-enum-varnames": [
+                "StatusWatching",
+                "StatusRamping",
+                "StatusProbing",
+                "StatusRolledBack",
+                "StatusCompleted"
+            ]
         },
         "exporter.FeatureEventMetadata": {
             "type": "object",

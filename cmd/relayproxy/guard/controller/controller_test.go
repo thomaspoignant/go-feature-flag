@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -220,8 +221,8 @@ func TestController_TwoRelays(t *testing.T) {
 	a, b := newTestController(store, svc, c, &refreshed), newTestController(store, svc, c, &refreshed)
 	advance(c, 200, a, b)
 	assert.Equal(t, engine.StatusCompleted, store.state(t).Status)
-	assert.Len(t, store.messages, 4, "each step is written once: %v", store.messages)
-	assert.Equal(t, 4, refreshed)
+	assert.Len(t, store.messages, 5, "each step is written once: %v", store.messages)
+	assert.Equal(t, 5, refreshed)
 	assert.Equal(t, a.Statuses()[0].State.Status, b.Statuses()[0].State.Status)
 }
 
@@ -248,6 +249,67 @@ func TestController_Conflict(t *testing.T) {
 	advance(c, 12, newTestController(store, svc, c, nil))
 	assert.Equal(t, engine.StatusRamping, store.state(t).Status)
 	assert.Contains(t, string(store.content), "other:", "the edit of a person is kept")
+}
+
+func TestController_WritesTheFirstState(t *testing.T) {
+	// Without a variation the rule is not valid for the evaluation until the controller writes it.
+	content := strings.Replace(flags, "    variation: old\n", "", 1)
+	store := &memory{content: []byte(content), writeErr: errors.New("read-only file system")}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 60, ctl)
+	assert.Equal(t, content, string(store.content), "nobody gets the new variation when the file is read-only")
+	assert.Contains(t, ctl.Statuses()[0].Error, "read-only file system")
+
+	store.writeErr = nil
+	advance(c, 1, ctl)
+	assert.Equal(t, engine.StatusWatching, store.state(t).Status)
+	assert.Equal(t, c.at, store.state(t).Since)
+	assert.Contains(t, string(store.content), "variation: old")
+	assert.Empty(t, ctl.Statuses()[0].Error)
+	advance(c, 12, ctl)
+	assert.Equal(t, engine.StatusRamping, store.state(t).Status)
+}
+
+func TestController_RestartForgetsTheEvidence(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 12, ctl)
+	svc.broken = true
+	advance(c, 20, ctl)
+	require.Equal(t, engine.StatusRolledBack, store.state(t).Status)
+
+	svc.broken = false // the bug is fixed, a person removes the state
+	store.content = []byte(flags)
+	advance(c, 200, ctl)
+	assert.Equal(t, engine.StatusCompleted, store.state(t).Status, store.state(t).Reason)
+}
+
+func TestController_DisabledFlag(t *testing.T) {
+	disabled := flags + "  disable: true\n"
+	store := &memory{content: []byte(disabled)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	advance(c, 60, ctl)
+	assert.Equal(t, disabled, string(store.content))
+	assert.Equal(t, "the flag is disabled", ctl.Statuses()[0].Waiting)
+
+	store.content = []byte(flags)
+	advance(c, 200, ctl)
+	assert.Equal(t, engine.StatusCompleted, store.state(t).Status)
+}
+
+func TestController_IgnoresAContentOlderThanItsDecision(t *testing.T) {
+	store := &memory{content: []byte(flags)}
+	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	ctl := newTestController(store, svc, c, nil)
+	old, err := flagfile.Find(store.content, "yaml")
+	require.NoError(t, err)
+	advance(c, 12, ctl)
+	require.Equal(t, engine.StatusRamping, ctl.Statuses()[0].State.Status)
+	ctl.reconcile(&ctl.opts.Targets[0], old, 0) // read before the first decision, handled after it
+	assert.Equal(t, engine.StatusRamping, ctl.Statuses()[0].State.Status)
 }
 
 func TestController_Statuses(t *testing.T) {

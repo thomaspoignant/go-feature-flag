@@ -17,6 +17,7 @@ On this page, we will highlight the various utilization methods, aiming to assis
 
 ## Use GO Feature Flag server
 - [**Deploy GO Feature Flag as an AWS Lambda**](./rollout_experimentation) - An example configuration on how to run GO Feature Flag as a serverless application using AWS Lambda.
+- [**Guarded Rollout**](./guarded_rollout) - An example configuration of a flag that is released step by step by the relay proxy, and rolled back when its metrics or its traces show a problem.
 
 ## Code snippet using the GO Module
 - [**Retrieve config from Kubernetes**](./retriever_configmap) - A small set up with a test application that explain how to retrieve your configuration from a **configMap** in Kubernetes.

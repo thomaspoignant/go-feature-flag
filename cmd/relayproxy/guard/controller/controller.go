@@ -86,16 +86,23 @@ type Controller struct {
 	mu       sync.Mutex
 	releases map[string]*release
 	history  map[string][]Record
-	invalid  map[string]Status
-	running  sync.WaitGroup
+	// invalid are the releases that are not watched: they are broken, or their flag is disabled.
+	invalid map[string]Status
+	// decisions counts the decisions, to tell if a file was read before the last one.
+	decisions uint64
+	running   sync.WaitGroup
 }
 
 type release struct {
-	target   *Target
-	flag     string
-	rule     string
-	plan     plan.GuardedRollout
-	busy     bool
+	target *Target
+	flag   string
+	rule   string
+	plan   plan.GuardedRollout
+	busy   bool
+	// unwritten is true until the file has a state for this release.
+	unwritten bool
+	// decided is the number of the last decision, see Controller.decisions.
+	decided  uint64
 	engine   *engine.Release
 	source   guard.Source
 	waiting  string
@@ -166,6 +173,9 @@ func key(flagset, flag, rule string) string {
 func (c *Controller) load(ctx context.Context) {
 	for i := range c.opts.Targets {
 		t := &c.opts.Targets[i]
+		c.mu.Lock()
+		since := c.decisions
+		c.mu.Unlock()
 		readCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 		content, _, err := t.Store.Read(readCtx)
 		cancel()
@@ -180,18 +190,26 @@ func (c *Controller) load(ctx context.Context) {
 			c.opts.Logger.Error("guarded rollout: invalid flag file", zap.String("flagset", t.Flagset), zap.Error(err))
 			continue
 		}
-		c.reconcile(t, found)
+		c.reconcile(t, found, since)
 	}
 }
 
-func (c *Controller) reconcile(t *Target, found []flagfile.Release) {
+// reconcile ignores the releases that were decided after since: what was read may be older than the decision.
+func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	present := map[string]bool{}
 	for _, f := range found {
 		k := key(t.Flagset, f.FlagKey, f.Rule)
 		present[k] = true
+		if r, ok := c.releases[k]; ok && r.decided > since {
+			continue
+		}
 		delete(c.invalid, k)
+		if f.Err == nil && f.Disabled {
+			c.pause(k, t, f)
+			continue
+		}
 		if f.Err != nil {
 			c.invalidate(k, t, f, f.Err)
 			continue
@@ -220,6 +238,13 @@ func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err err
 		zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(err))
 }
 
+// pause forgets a release whose flag is disabled: nobody is evaluated, so there is nothing to watch.
+func (c *Controller) pause(k string, t *Target, f flagfile.Release) {
+	c.drop(k)
+	c.invalid[k] = Status{Flagset: t.Flagset, Flag: f.FlagKey, Rule: f.Rule, From: f.Plan.From, To: f.Plan.To,
+		State: stateOf(f.Plan), Waiting: "the flag is disabled"}
+}
+
 func (c *Controller) drop(k string) {
 	if r, ok := c.releases[k]; ok {
 		r.source.Close()
@@ -229,7 +254,7 @@ func (c *Controller) drop(k string) {
 
 func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 	state := stateOf(f.Plan)
-	if r, ok := c.releases[k]; ok && samePlan(r.plan, f.Plan) {
+	if r, ok := c.releases[k]; ok && samePlan(r.plan, f.Plan) && !restarted(r, f.Plan) {
 		if !sameState(r.engine.State(), state) {
 			r.engine.Commit(state) // written by another controller, or by a person
 		}
@@ -241,8 +266,16 @@ func (c *Controller) follow(k string, t *Target, f flagfile.Release) error {
 		return err
 	}
 	c.releases[k] = &release{target: t, flag: f.FlagKey, rule: f.Rule, plan: f.Plan, source: source,
-		engine: engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval)}
+		engine: engine.NewRelease(f.Plan.Engine(), state, c.opts.Interval), unwritten: f.Plan.State == nil}
 	return nil
+}
+
+// restarted is true when a person starts the release again. It must not be judged with what the previous one did.
+func restarted(r *release, p plan.GuardedRollout) bool {
+	if r.unwritten {
+		return false
+	}
+	return p.State == nil || (r.engine.State().Status.Final() && !p.State.Status.Final())
 }
 
 func stateOf(p plan.GuardedRollout) engine.State {
@@ -253,7 +286,9 @@ func stateOf(p plan.GuardedRollout) engine.State {
 }
 
 func sameState(a, b engine.State) bool {
-	return a.Status == b.Status && a.Step == b.Step && a.Percentage == b.Percentage &&
+	// The percentage of the file only has a meaning while the release ramps.
+	return a.Status == b.Status && a.Step == b.Step &&
+		(a.Status != engine.StatusRamping || a.Percentage == b.Percentage) &&
 		a.Since.Truncate(time.Second).Equal(b.Since.Truncate(time.Second))
 }
 
@@ -284,6 +319,9 @@ func (c *Controller) tick(ctx context.Context) {
 
 func (c *Controller) step(ctx context.Context, r *release) {
 	now := c.now()
+	if r.unwritten && !c.begin(ctx, r, now) {
+		return
+	}
 	observation, err := r.source.Poll(ctx, now)
 	observation.At = now
 	c.mu.Lock()
@@ -305,15 +343,39 @@ func (c *Controller) step(ctx context.Context, r *release) {
 	c.decide(ctx, r, before, d)
 }
 
+// begin writes the first state of a release. From then on the rule serves the current variation only, and a relay proxy
+// that cannot write its decisions says so before anybody gets the new variation.
+func (c *Controller) begin(ctx context.Context, r *release, now time.Time) bool {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	c.mu.Lock()
+	before := r.engine.State()
+	c.mu.Unlock()
+	c.decide(ctx, r, before, engine.Decision{Next: engine.State{Status: engine.StatusWatching,
+		Since: now.UTC().Truncate(time.Second), Reason: "the release starts, the current variation is watched first"}})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r.unwritten = r.err != nil
+	return !r.unwritten
+}
+
 func (c *Controller) decide(ctx context.Context, r *release, before engine.State, d engine.Decision) {
 	log := c.opts.Logger.With(zap.String("flagset", r.target.Flagset), zap.String("flag", r.flag),
 		zap.String("rule", r.rule), zap.String("status", string(d.Next.Status)),
 		zap.Float64("percentage", d.Next.Percentage), zap.String("reason", d.Next.Reason))
+	c.mu.Lock()
+	replaced := c.releases[key(r.target.Flagset, r.flag, r.rule)] != r
+	c.mu.Unlock()
+	if replaced {
+		return // a person changed or restarted the release in the meantime
+	}
 	final, mine, err := c.write(ctx, r, before, d.Next)
 	c.mu.Lock()
 	r.err = err
 	if err == nil {
 		r.engine.Commit(final)
+		c.decisions++
+		r.decided = c.decisions
 	}
 	c.mu.Unlock()
 	switch {
@@ -332,8 +394,8 @@ func (c *Controller) decide(ctx context.Context, r *release, before engine.State
 func (c *Controller) remember(rec Record) {
 	c.mu.Lock()
 	k := key(rec.Flagset, rec.Flag, rec.Rule)
-	all := append(c.history[k], rec)
-	c.history[k] = all[max(0, len(all)-historySize):]
+	c.history[k] = append(c.history[k], rec)
+	c.history[k] = c.history[k][max(0, len(c.history[k])-historySize):]
 	c.mu.Unlock()
 	if c.opts.OnDecision != nil {
 		c.opts.OnDecision(rec)
@@ -343,7 +405,8 @@ func (c *Controller) remember(rec Record) {
 // write applies next to the current content of the file and returns the state that the file has in the end. When the
 // state of the file is not the one the decision was made from, the file wins, except for a rollback: undoing a
 // release is always right as long as it is not over. mine is false when another controller decided.
-func (c *Controller) write(ctx context.Context, r *release, before, next engine.State) (final engine.State, mine bool, err error) {
+func (c *Controller) write(ctx context.Context, r *release, before, next engine.State) (
+	final engine.State, mine bool, err error) {
 	for range writeAttempts {
 		var content, updated []byte
 		var revision string

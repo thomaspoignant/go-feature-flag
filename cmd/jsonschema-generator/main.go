@@ -26,16 +26,9 @@ func main() {
 		log.Fatal("schema-location is required")
 	}
 
-	a := map[string]dto.DTO{}
-	d := jsonschema.Reflect(a)
-	jsonSchema, err := d.MarshalJSON()
+	prettyJSONSchema, err := generate()
 	if err != nil {
-		log.Fatal("impossible to parse jsonschema", err)
-	}
-
-	prettyJSONSchema, err := PrettyString(string(jsonSchema))
-	if err != nil {
-		log.Fatal("impossible to prettify jsonschema", err)
+		log.Fatal("impossible to generate the jsonschema: ", err)
 	}
 
 	fmt.Println("Writing jsonschema to", opts.SchemaLocation)
@@ -43,6 +36,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("impossible to write jsonschema file to %s: %s", opts.SchemaLocation, err)
 	}
+}
+
+// generate returns the schema of a flag file.
+func generate() ([]byte, error) {
+	schema := jsonschema.Reflect(map[string]dto.DTO{})
+	if err := addGuardedRollout(schema); err != nil {
+		return nil, err
+	}
+	jsonSchema, err := schema.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return PrettyString(string(jsonSchema))
 }
 
 // PrettyString will prettify the JSON string

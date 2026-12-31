@@ -9,6 +9,8 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/modules/core/dto"
 )
 
+const formatJSON = "json"
+
 var ConfigFileDefaultLocations = []string{
 	"./",
 	"/goff/",
@@ -46,7 +48,7 @@ func findConfigFile(
 	supportedExtensions := []string{
 		"yaml",
 		"toml",
-		"json",
+		formatJSON,
 		"yml",
 	}
 
@@ -78,7 +80,7 @@ func ParseConfig(data []byte, configFormat string) (map[string]dto.DTO, error) {
 	flags, err := cache.ConvertToFlagStruct(data, configFormat)
 	if err != nil {
 		format := strings.ToLower(configFormat)
-		if format != "toml" && format != "json" {
+		if format != "toml" && format != formatJSON {
 			format = "yaml"
 		}
 		return nil, fmt.Errorf("could not parse file (%s): %w", format, err)

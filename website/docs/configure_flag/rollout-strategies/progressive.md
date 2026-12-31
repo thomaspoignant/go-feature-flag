@@ -8,6 +8,10 @@ description: A progressive rollout refers to an automated gradual release of a n
 ## Overview
 A **progressive rollout** refers to a gradual release of a new feature to a subset of users. Instead of making the feature available to everyone at once, it's rolled out incrementally automatically, often starting with a small percentage and gradually increasing it over time.
 
+:::tip
+A progressive rollout only follows the clock. If you want the release to stop by itself when it does harm, use a [guarded rollout](./guarded).
+:::
+
 ## Define a progressive rollout
 In GO Feature Flag, you can define a progressive rollout by setting the condition of the release ramp for the progressive rollout.
 

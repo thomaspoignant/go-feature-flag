@@ -60,3 +60,61 @@ If you still use the deprecated `/ws/v1/flag/change` endpoint, it follows the sa
 :::
 
 Without flag sets, nothing changes: every connection receives all flag changes.
+
+## Guarded rollouts
+
+These endpoints are available when [`guard.enabled`](./configure-relay-proxy#guardenabled) is `true`. They return a `404` otherwise.
+
+### `GET /admin/v1/guard/releases`
+Lists the [guarded rollouts](../configure_flag/rollout-strategies/guarded) watched by this relay proxy. It requires an [admin API key](./configure-relay-proxy#authorizedkeysadmin).
+
+```shell
+curl -H "X-API-Key: my-admin-key" http://localhost:1031/admin/v1/guard/releases
+```
+
+```json
+{
+  "releases": [
+    {
+      "flagset": "default",
+      "flag": "new-checkout",
+      "from": "old",
+      "to": "new",
+      "state": {
+        "status": "ramping",
+        "step": 1,
+        "percentage": 5,
+        "started": "2026-03-02T10:00:30Z",
+        "since": "2026-03-02T10:05:30Z",
+        "reason": "no harm in 412 outcomes at 1%"
+      },
+      "waiting": "observing the step",
+      "evidence": [
+        {
+          "metric": "checkout errors",
+          "kind": "errors",
+          "detail": "failures",
+          "since": "2026-03-02T10:06:12Z",
+          "counts": { "controlTotal": 950, "controlBad": 5, "treatmentTotal": 50, "treatmentBad": 1 },
+          "oneIn": 0.4
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field      | Description                                                                                                                                                            |
+|------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rule`     | The name of the targeting rule. It is missing for the default rule.                                                                                                    |
+| `state`    | What is written in the flag file.                                                                                                                                      |
+| `waiting`  | Why the percentage does not move.                                                                                                                                      |
+| `evidence` | The strongest sign of harm of each metric. `control` is the old variation and `treatment` the new one. `oneIn: 2000` means that a harmless release shows this 1 time out of 2000 at most. |
+| `error`    | Why the release cannot be watched, or the last error while reading the telemetry or writing the file.                                                                  |
+| `history`  | The last decisions made by this relay proxy since it started, 50 at most.                                                                                              |
+
+### `POST /v1/traces`
+Receives OpenTelemetry traces with OTLP/HTTP, in protobuf or in JSON, compressed with gzip or not. OTLP/gRPC is not supported.
+
+It is available when [`guard.traces`](./configure-relay-proxy#guardtraces) is enabled, and uses the same [API keys](./configure-relay-proxy#authorizedkeysevaluation) as the evaluation endpoints.
+The body is limited to 8 MiB. The traces are only used by the guarded rollouts, the relay proxy does not store or forward them.

@@ -52,11 +52,142 @@ definitions:
         example: v1.0.0
         type: string
     type: object
+  controller.Record:
+    properties:
+      at:
+        type: string
+      cause:
+        $ref: '#/definitions/engine.Evidence'
+      evidence:
+        items:
+          $ref: '#/definitions/engine.Evidence'
+        type: array
+      flag:
+        type: string
+      flagset:
+        type: string
+      rule:
+        type: string
+      state:
+        $ref: '#/definitions/engine.State'
+    type: object
+  controller.Status:
+    properties:
+      error:
+        type: string
+      evidence:
+        items:
+          $ref: '#/definitions/engine.Evidence'
+        type: array
+      flag:
+        type: string
+      flagset:
+        type: string
+      from:
+        type: string
+      history:
+        items:
+          $ref: '#/definitions/controller.Record'
+        type: array
+      rule:
+        type: string
+      state:
+        $ref: '#/definitions/engine.State'
+      to:
+        type: string
+      waiting:
+        type: string
+    type: object
+  controller.guardReleasesResponse:
+    properties:
+      releases:
+        items:
+          $ref: '#/definitions/controller.Status'
+        type: array
+    type: object
   controller.retrieverRefreshResponse:
     properties:
       refreshed:
         type: boolean
     type: object
+  engine.Counts:
+    properties:
+      controlBad:
+        type: number
+      controlTotal:
+        type: number
+      treatmentBad:
+        type: number
+      treatmentTotal:
+        type: number
+    type: object
+  engine.Evidence:
+    properties:
+      counts:
+        allOf:
+        - $ref: '#/definitions/engine.Counts'
+        description: Counts are the outcomes since then.
+      detail:
+        description: Detail says what is compared, like "requests slower than 0.25s".
+        type: string
+      kind:
+        $ref: '#/definitions/engine.Kind'
+      metric:
+        type: string
+      oneIn:
+        description: OneIn is the inverse of the probability to see such evidence
+          if the release was harmless.
+        type: number
+      since:
+        description: Since is the most likely start of the harm.
+        type: string
+    type: object
+  engine.Kind:
+    enum:
+    - errors
+    - latency
+    - conversion
+    - traffic
+    type: string
+    x-enum-varnames:
+    - KindErrors
+    - KindLatency
+    - KindConversion
+    - kindTraffic
+  engine.State:
+    properties:
+      percentage:
+        description: Percentage is the share of the audience served with the new variation.
+        type: number
+      reason:
+        description: Reason explains the last change.
+        type: string
+      since:
+        description: Since is when the percentage was applied.
+        type: string
+      started:
+        description: Started is when the first user got the new variation.
+        type: string
+      status:
+        $ref: '#/definitions/engine.Status'
+      step:
+        description: Step is the index of the current step.
+        type: integer
+    type: object
+  engine.Status:
+    enum:
+    - watching
+    - ramping
+    - probing
+    - rolledBack
+    - completed
+    type: string
+    x-enum-varnames:
+    - StatusWatching
+    - StatusRamping
+    - StatusProbing
+    - StatusRolledBack
+    - StatusCompleted
   exporter.FeatureEventMetadata:
     additionalProperties: {}
     type: object
@@ -476,6 +607,27 @@ paths:
       security:
       - ApiKeyAuth: []
       summary: Validate a flag file
+      tags:
+      - Admin API to manage GO Feature Flag
+  /admin/v1/guard/releases:
+    get:
+      description: |-
+        Lists the guarded rollouts watched by this relay proxy: the percentage served, what they are waiting
+        for and the numbers each decision was made from.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Success
+          schema:
+            $ref: '#/definitions/controller.guardReleasesResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/modeldocs.HTTPErrorDoc'
+      security:
+      - ApiKeyAuth: []
+      summary: Guarded rollouts, their current step and the evidence of each decision.
       tags:
       - Admin API to manage GO Feature Flag
   /admin/v1/retriever/refresh:
@@ -971,6 +1123,47 @@ paths:
       summary: Endpoint to poll if you want to get the configuration of the flags.
       tags:
       - GO Feature Flag Evaluation API
+  /v1/traces:
+    post:
+      consumes:
+      - application/json
+      - application/x-protobuf
+      description: |-
+        Receives the traces of your services with OTLP/HTTP, in protobuf or in JSON, compressed with gzip or not.
+        They are only used to compare the variations of the guarded rollouts, nothing is stored or forwarded.
+        This endpoint is only available when `guard.traces.enabled` is set to `true`.
+      parameters:
+      - description: OTLP ExportTraceServiceRequest
+        in: body
+        name: data
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      - application/x-protobuf
+      responses:
+        "200":
+          description: Success
+          schema:
+            type: object
+        "400":
+          description: The body cannot be read
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/modeldocs.HTTPErrorDoc'
+        "413":
+          description: The body is larger than 8 MiB
+        "415":
+          description: The Content-Type is not supported
+        "503":
+          description: Too many requests, retry later
+      security:
+      - ApiKeyAuth: []
+      summary: Receive the OpenTelemetry traces compared by the guarded rollouts
+      tags:
+      - Monitoring
   /ws/v1/flag/change:
     get:
       consumes:

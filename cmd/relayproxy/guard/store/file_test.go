@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +99,7 @@ func TestFile_Missing(t *testing.T) {
 
 func TestFile_Locked(t *testing.T) {
 	path := tempFile(t, "v1", 0o600)
-	unlock, err := lockAll(context.Background(), path)
+	unlock, err := lockAll(context.Background(), time.Minute, path)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*lockRetry)
 	defer cancel()
@@ -110,6 +111,19 @@ func TestFile_Locked(t *testing.T) {
 	require.NoError(t, s.Write(context.Background(), []byte("v2"), revision, ""))
 }
 
+func TestFile_LockedByAFrozenProcess(t *testing.T) {
+	path := tempFile(t, "v1", 0o600)
+	unlock, err := lockAll(context.Background(), time.Minute, path)
+	require.NoError(t, err)
+	defer unlock()
+	s := NewFile(path)
+	s.lockTimeout = 4 * lockRetry
+	_, revision, err := s.Read(context.Background())
+	require.NoError(t, err)
+	require.ErrorIs(t, s.Write(context.Background(), []byte("v2"), "stale", ""), guard.ErrConflict)
+	require.NoError(t, s.Write(context.Background(), []byte("v2"), revision, ""), "a rollback does not wait for it")
+}
+
 // Each writer has its own store, like the processes of several relay proxies: no increment can be lost.
 func TestFile_ConcurrentWriters(t *testing.T) {
 	const writers, increments = 8, 20
@@ -117,7 +131,9 @@ func TestFile_ConcurrentWriters(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, writers)
 	for range writers {
-		wg.Go(func() { errs <- increment(NewFile(path), increments) })
+		s := NewFile(path)
+		s.lockTimeout = time.Minute // a slow machine is not a frozen process
+		wg.Go(func() { errs <- increment(s, increments) })
 	}
 	wg.Wait()
 	close(errs)

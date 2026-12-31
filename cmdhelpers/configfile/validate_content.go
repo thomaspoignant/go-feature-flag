@@ -55,7 +55,7 @@ func validateGuardedRollouts(content []byte, configFormat string) []FlagError {
 		if content, err = tomlToJSON(content); err != nil {
 			return nil // ParseConfig already accepted the file: a value without JSON equivalent, like nan
 		}
-		configFormat = "json"
+		configFormat = formatJSON
 	}
 	releases, err := flagfile.Find(content, configFormat)
 	if err != nil {

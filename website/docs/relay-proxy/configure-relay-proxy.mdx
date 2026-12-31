@@ -416,6 +416,25 @@ Raising them exposes the relay proxy to slower requests, so keep them as small a
 - default: **none**
 - mandatory: <NotMandatory />
 
+### `guard`
+
+Configuration of the [guarded rollouts](../configure_flag/rollout-strategies/guarded): the releases that increase their percentage by themselves, and roll back when the telemetry shows that they do harm.
+
+The relay proxy must be able to [write to your flag file](../configure_flag/rollout-strategies/guarded#where-the-flag-file-can-be-stored).
+Changing this setting requires restarting the relay proxy.
+
+- option name: `guard`
+- type: **[guard](#type-guard)**
+- default: **none**, the guarded rollouts are disabled
+- mandatory: <NotMandatory />
+
+```yaml title="example goff-proxy.yaml"
+guard:
+  enabled: true
+  prometheus:
+    url: http://prometheus:9090
+```
+
 ### `authorizedKeys`
 
 List of authorized API keys.
@@ -899,6 +918,102 @@ Additional context data to merge with all evaluation requests for this flag set.
 File path to persist flag configurations for this flag set.
 
 - [_see `persistentFlagConfigurationFile`_](#persistentflagconfigurationfile)
+
+### type `guard`
+
+This object holds the configuration of the [guarded rollouts](../configure_flag/rollout-strategies/guarded).
+
+#### `guard.enabled`
+
+Starts the guarded rollouts of your flag files. You also need at least one source of telemetry: `guard.prometheus.url` or `guard.traces.enabled`.
+
+It also adds the metric `gofeatureflag_flag_variation_total` to the [`/metrics`](./observability#metrics) endpoint. It counts the evaluations made by the relay proxy, with the labels `flag_name` and `variation`.
+
+- option name: `enabled`
+- type: **boolean**
+- default: **`false`**
+- mandatory: <NotMandatory />
+
+#### `guard.interval`
+
+The time between two reads of the telemetry.
+
+- option name: `interval`
+- type: **duration** (e.g. `1s`, `500ms`), at least `100ms`. Include a unit.
+- default: **`1s`**
+- mandatory: <NotMandatory />
+
+#### `guard.readInterval`
+
+The time between two reads of the flag file, to find the new releases and the changes made by somebody else.
+
+- option name: `readInterval`
+- type: **duration** (e.g. `5s`, `1m`), at least `100ms`. Include a unit.
+- default: **`5s`**
+- mandatory: <NotMandatory />
+
+:::tip
+With the `github` retriever, increase it to stay below the rate limit of the GitHub API. The default makes 720 requests per hour.
+:::
+
+#### `guard.prometheus`
+
+The Prometheus server queried by the metrics, or any service with the same HTTP API (Thanos, Mimir, VictoriaMetrics...).
+
+| Option    | Type                 | Description                                                                    |
+|-----------|----------------------|--------------------------------------------------------------------------------|
+| `url`     | string               | URL of the server, without `/api/v1`. It can contain a user and a password.    |
+| `headers` | `map[string]string`  | Headers added to the requests, for example `Authorization` or `X-Scope-OrgID`. |
+
+- option name: `prometheus`
+- type: **object**
+- default: **none**
+- mandatory: <NotMandatory />
+
+#### `guard.traces`
+
+Set `guard.traces.enabled` to `true` to receive OpenTelemetry traces on [`POST /v1/traces`](./relay_proxy_endpoints#guarded-rollouts).
+
+- option name: `traces`
+- type: **object**, with a field `enabled` (**boolean**)
+- default: **`enabled: false`**
+- mandatory: <NotMandatory />
+
+#### `guard.peers`
+
+The URLs of your other relay proxies. They are asked to refresh their flags after each decision, instead of waiting for their `pollingInterval`.
+This is not available with [flag sets](#flagsets), use a short `pollingInterval` instead.
+
+- option name: `peers`
+- type: **[]string**
+- default: **none**
+- mandatory: <NotMandatory />
+
+#### `guard.peersApiKey`
+
+An [admin API key](#authorizedkeysadmin) of the peers.
+
+- option name: `peersApiKey`
+- type: **string**
+- default: **none**
+- mandatory: <NotMandatory />
+
+```yaml title="example goff-proxy.yaml"
+guard:
+  enabled: true
+  interval: 1s
+  readInterval: 5s
+  prometheus:
+    url: https://prometheus.example.com
+    headers:
+      X-Scope-OrgID: my-tenant
+  traces:
+    enabled: true
+  peers:
+    - http://relay-proxy-2:1031
+    - http://relay-proxy-3:1031
+  peersApiKey: my-admin-key
+```
 
 ### type `notifier`
 

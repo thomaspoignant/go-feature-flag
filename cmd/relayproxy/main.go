@@ -138,8 +138,8 @@ func main() {
 	// Init API server
 	apiServer := api.New(proxyConf, services, logger.ZapLogger)
 
-	defer guard.Close()
 	defer shutdown(logger.ZapLogger, &apiServer, wsService, sseService, flagsetManager)
+	defer guard.Close() // first: it refreshes the flagsets after its last decision
 	apiServer.StartWithContext(context.Background())
 }
 

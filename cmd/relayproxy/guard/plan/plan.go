@@ -1,8 +1,8 @@
 // Package plan is the format of a guarded rollout in the flag file.
 //
-// The evaluation never reads it. A guarded rollout is executed by writing ordinary fields next to it, one approved step
-// at a time: `progressiveRollout` while the release ramps, `variation` once it is over. Every relay proxy and every SDK,
-// of any version, online or not, therefore agrees on the evaluation, and a controller that dies leaves the
+// The evaluation never reads it. A guarded rollout is executed by writing ordinary fields next to it, one approved
+// step at a time: `progressiveRollout` while the release ramps, `variation` once it is over. Every relay proxy and
+// every SDK, of any version, online or not, therefore agrees on the evaluation, and a controller that dies leaves the
 // release on the last percentage it approved.
 package plan
 
@@ -30,8 +30,9 @@ type GuardedRollout struct {
 	BlindAfter        Duration  `json:"blindAfter,omitempty" yaml:"blindAfter,omitempty"`
 	RollbackWhenBlind Duration  `json:"rollbackWhenBlind,omitempty" yaml:"rollbackWhenBlind,omitempty"`
 	Metrics           []Metric  `json:"metrics" yaml:"metrics"`
-	// Exposures (optional) selects a Prometheus counter of the evaluations of this flag, with the label "variation". It
-	// notices a new variation that is served but never reports. The relay proxy exposes gofeatureflag_flag_variation_total.
+	// Exposures (optional) selects a Prometheus counter of the evaluations of this flag, with the label "variation".
+	// It notices a new variation that is served but never reports.
+	// The relay proxy exposes gofeatureflag_flag_variation_total.
 	Exposures string `json:"exposures,omitempty" yaml:"exposures,omitempty"`
 
 	// State is written by the controller. Removing it starts the release again.

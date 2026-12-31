@@ -24,8 +24,8 @@ func NewGuardReleases(g GuardStatuses) Controller { return &guardReleases{guard:
 // Handler returns the guarded rollouts with the evidence of each decision.
 // @Summary      Guarded rollouts, their current step and the evidence of each decision.
 // @Tags Admin API to manage GO Feature Flag
-// @Description  Lists the guarded rollouts watched by this relay proxy: the percentage served, what they are waiting for
-// @Description  and the numbers each decision was made from.
+// @Description  Lists the guarded rollouts watched by this relay proxy: the percentage served, what they are waiting
+// @Description  for and the numbers each decision was made from.
 // @Security     ApiKeyAuth
 // @Produce      json
 // @Success      200  {object} guardReleasesResponse "Success"
