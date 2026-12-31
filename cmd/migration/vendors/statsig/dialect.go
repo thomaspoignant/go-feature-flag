@@ -29,6 +29,9 @@ var (
 // Exhaustive implements engine.Exhaustive: an unsupported condition breaks its rule even after a false one.
 func (dialect) Exhaustive() bool { return true }
 
+// Remembers implements engine.Rememberer. A segment is a list of hashed ids: its answer depends on the condition.
+func (dialect) Remembers(*flagfile.File) (flags, segments bool) { return true, false }
+
 func (dialect) Prepare(ctx map[string]any) (any, error) { return parseUser(ctx) }
 
 func prepared(e *engine.Eval) *user {

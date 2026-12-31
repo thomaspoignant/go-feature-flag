@@ -63,6 +63,10 @@ func (run *run) explainRule(key string, fr *FlagReport, i int, rule *flagfile.Ru
 			why, certain := run.reasons.of(key, t)
 			add(t, why, certain, servedBy(rule, t.variation))
 		}
+		for _, t := range run.notReached(key, groupsOf(run.en.File, i, rule)) {
+			why, certain := run.reasons.of(key, t)
+			add(t, why, certain, !certain)
+		}
 	}
 	out := target{rule: i, out: true}
 	if !run.reasons.leavesOut(key, rule) || !missing(out) {
@@ -81,7 +85,10 @@ type reasons struct {
 	known map[string]knownResults
 	// spreads are the results of spread.
 	spreads map[string]map[string]map[string]bool
-	reading []string          // the gates being looked at, by brokenGate
+	splits  map[*flagfile.Split]string // what identifies a split in spreads
+	reading []string                   // the gates being looked at, by brokenGate
+	// cuts counts what was not looked at because of a cycle between the gates, or for lack of work.
+	cuts    int
 	limits  []string          // what the reason being written supposes about the users
 	certain map[string]string // what is sure, by flag and part
 	flags   map[string]*rules
@@ -115,7 +122,8 @@ func (rs *reasons) supposing(f func()) []string {
 func newReasons(run *run) *reasons {
 	return &reasons{
 		run: run, never: map[string]reason{}, known: map[string]knownResults{},
-		spreads: map[string]map[string]map[string]bool{}, certain: map[string]string{}, flags: map[string]*rules{},
+		spreads: map[string]map[string]map[string]bool{}, splits: map[*flagfile.Split]string{},
+		certain: map[string]string{}, flags: map[string]*rules{},
 		writing: map[string]bool{},
 		parents: map[string]flagAnswers{}, broke: map[string]bool{}, work: &budget{},
 	}
@@ -233,6 +241,12 @@ func (rs *reasons) suppose(limits ...string) {
 
 func (rs *reasons) search(key string, t target) (string, bool) {
 	rule := ruleOf(rs.run.en.File.Flags[key], t.rule)
+	if t.via != "" {
+		if why, certain := rs.of(t.via, target{rule: t.viaRule}); certain {
+			return why, true
+		}
+		return NotFound, false
+	}
 	if t.variation != "" && rule.Split != nil && !servedBy(rule, t.variation) {
 		switch {
 		case rs.controlled(rule, t.variation):
@@ -294,7 +308,7 @@ func (rs *reasons) whyNot(key string, t target) string {
 		rule.Split.Method != methodVariant { // Unleash then answers without a variant
 		return "every weight of its split is 0"
 	}
-	if rs.broken(rule.Flag, 0) {
+	if rs.brokenGate(rule.Flag) {
 		return fmt.Sprintf("the flag %q that gives its answer is an error for every user", rule.Flag)
 	}
 	r := rs.rules(key)

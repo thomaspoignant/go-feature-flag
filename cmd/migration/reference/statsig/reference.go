@@ -22,7 +22,24 @@ import (
 // Reference implements prove.Reference.
 type Reference struct{}
 
-var _ prove.Reference = Reference{}
+var (
+	_ prove.Reference = Reference{}
+	_ prove.Sender    = Reference{}
+)
+
+// Sends implements prove.Sender: only "custom" and "privateAttributes" have values of every type.
+func (Reference) Sends(place []string, value any) bool {
+	_, isText := value.(string)
+	switch place[0] {
+	case "custom", "privateAttributes":
+		return len(place) > 1
+	case "customIDs", "statsigEnvironment":
+		return isText && len(place) == 2
+	case "userID", "email", "ip", "userAgent", "country", "locale", "appVersion":
+		return isText && len(place) == 1
+	}
+	return false
+}
 
 // Vendor implements prove.Reference.
 func (Reference) Vendor() string { return "statsig" }

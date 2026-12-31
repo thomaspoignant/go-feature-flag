@@ -25,6 +25,10 @@ type target struct {
 	variation string
 	// out is for the users who match the rule, and are left out by its split or its rollout.
 	out bool
+	// via is the flag that gives the answer of the rule, and viaRule the rule that wins there: the groups of an
+	// experiment are the outcomes of the layer of Statsig that serves it.
+	via     string
+	viaRule int
 }
 
 const defaultRule = -1
@@ -38,8 +42,29 @@ func (t target) label() string {
 	if t.variation != "" {
 		out += " → " + t.variation
 	}
+	if t.via != "" {
+		out += " → " + t.via + " " + ruleLabel(t.viaRule)
+	}
 	if t.out {
 		out += leftOut
+	}
+	return out
+}
+
+// groupsOf lists the groups of the experiment that a rule of Statsig serves.
+func groupsOf(file *flagfile.File, i int, r *flagfile.Rule) []target {
+	if r == nil || r.Flag == "" {
+		return nil
+	}
+	experiment := file.Flags[r.Flag]
+	if experiment == nil || experiment.Disable {
+		return nil
+	}
+	var out []target
+	for j := range experiment.Targeting {
+		if name, _ := experiment.Targeting[j].Extra["groupName"].(string); name != "" {
+			out = append(out, target{rule: i, via: r.Flag, viaRule: j})
+		}
 	}
 	return out
 }
@@ -165,6 +190,8 @@ type atom struct {
 	attributes []string
 	kind       string
 	values     []any
+	written    *flagfile.Condition  // nil for a split
+	own        []any                // the values of written one by one, read when they are needed
 	nested     []flagfile.Condition // conditions on the elements of a list
 	split      bool
 	flags      []string // the flags and segments whose answer it depends on
@@ -182,6 +209,9 @@ type goal struct {
 	target target
 	set    bool
 }
+
+// inner is the goal in the flag that gives the answer.
+func (t target) inner() goal { return goal{t.via, target{rule: t.viaRule}, true} }
 
 // wanted names a goal, and what it was for.
 func (g goal) wanted(result bool) string {
@@ -237,7 +267,8 @@ type searcher struct {
 	places   *places
 	samples  []map[string]any
 	combine  func(a, b map[string]any) map[string]any
-	flagKeys map[string][]string // names that conditions can use for a flag
+	flagKeys map[string][]string          // names that conditions can use for a flag
+	sends    func(p []string, v any) bool // see Sender
 	now      time.Time
 	r        *rand.Rand
 
@@ -257,6 +288,7 @@ const (
 	workStart  = 6
 	workAtom   = 1
 	workNested = 200 // for one user, see searcher.deep
+	quickLimit = 2_000
 )
 
 func (s *searcher) start(flag string, user map[string]any) *engine.Eval {
@@ -279,7 +311,9 @@ func (s *searcher) holds(e *engine.Eval, a *atom, want bool) bool {
 	if a.flag != "" {
 		e.FlagKey = a.flag
 	}
+	evaluated := e.Evaluated()
 	ok, err := a.eval(e)
+	s.work += int64(e.Evaluated()-evaluated) * workAtom
 	e.FlagKey = before
 	return err == nil && ok == want
 }
@@ -382,7 +416,8 @@ func (s *searcher) node(c *flagfile.Condition, scope engine.Scope) *node {
 
 func (s *searcher) condition(c *flagfile.Condition, scope engine.Scope) *atom {
 	match, err := s.en.Matcher(c, scope)
-	a := &atom{eval: match, broken: err != nil, flag: scope.Flag, attributes: []string{c.Attribute}, kind: c.Kind}
+	a := &atom{eval: match, broken: err != nil, flag: scope.Flag, attributes: []string{attributeOf(c)}, kind: c.Kind}
+	a.written = c
 	if c.Split != nil {
 		a.split = true
 		a.attributes = append(a.attributes, c.Split.Attribute)
@@ -397,6 +432,15 @@ func (s *searcher) condition(c *flagfile.Condition, scope engine.Scope) *atom {
 		}
 	}
 	return a
+}
+
+// attributeOf is the name of the attribute that a condition reads. A constraint of Flipt on the identifier of the user
+// can have any name.
+func attributeOf(c *flagfile.Condition) string {
+	if strings.HasPrefix(c.Op, fieldEntityID+".") {
+		return fieldEntityID
+	}
+	return c.Attribute
 }
 
 // collect finds the values of a condition, and the flags and segments it uses.
@@ -607,6 +651,9 @@ func (s *searcher) flagDistance(e *engine.Eval, g goal, depth int) int {
 		return total + s.distance(e, r.out, true, depth)
 	}
 	total += s.distance(e, r.match, true, depth)
+	if g.target.via != "" {
+		return total + s.flagDistance(e, g.target.inner(), depth+1)
+	}
 	if a := r.gives[g.target.variation]; a != nil {
 		total += s.atomDistance(e, a, true, depth)
 	} else if r.served != nil {
@@ -684,6 +731,10 @@ func (s *searcher) chooseIn(e *engine.Eval, a *atom, want bool, depth int) *chan
 		return nil
 	}
 	own := &change{a, want}
+	inside := 3 // how often the condition itself is tried, one time in three
+	if len(a.attributes) == 1 && a.attributes[0] == "" {
+		inside = 12 // it only names segments
+	}
 	if depth >= maxNests || s.work > s.deep {
 		return own
 	}
@@ -693,7 +744,7 @@ func (s *searcher) chooseIn(e *engine.Eval, a *atom, want bool, depth int) *chan
 		if g := s.goalOf(a, want); g.set {
 			inner = s.chooseFor(e, g, depth+1)
 		}
-	case len(a.segments) > 0 && s.r.IntN(3) > 0:
+	case len(a.segments) > 0 && s.r.IntN(inside) > 0:
 		list := first5(a.segments)
 		key := list[s.r.IntN(len(list))]
 		inner = s.chooseSegment(e, key, !inSegment(e, key), depth+1)
@@ -764,6 +815,9 @@ func (s *searcher) chooseFor(e *engine.Eval, g goal, depth int) *change {
 		list = append(list, s.choose(e, r.out, true, depth))
 	} else if r != nil {
 		list = append(list, s.choose(e, r.match, true, depth))
+		if g.target.via != "" {
+			list = append(list, s.chooseFor(e, g.target.inner(), depth+1))
+		}
 		want := !g.target.out
 		if a := cmp.Or(r.gives[g.target.variation], r.served); a != nil && !s.holds(e, a, want) {
 			list = append(list, &change{a, want})
@@ -781,14 +835,14 @@ func (s *searcher) moves(user map[string]any, c *change) []move {
 	if a.broken {
 		return nil
 	}
-	const enough = 12
+	const enough, maxTries = 12, 160
 	if a.split {
 		return s.splitMoves(user, c, enough)
 	}
 	known := a.moves[side]
 	if len(known) < 60 && a.tried[side] < 12 || s.r.IntN(8) == 0 {
 		a.tried[side]++
-		found := s.tryValues(user, c, enough)
+		found := s.tryValues(user, c, enough, maxTries)
 		if len(found) == 0 && len(known) == 0 {
 			found = s.fromSamples(user, c)
 		}
@@ -820,12 +874,42 @@ func (s *searcher) some(list []move, n int) []move {
 }
 
 func (s *searcher) works(user map[string]any, c *change, m move) bool {
+	if _, gone := m.value.(removed); !gone && len(m.place) > 0 && !s.sends(m.place, m.value) {
+		s.work += workAtom
+		return false
+	}
 	return s.holds(s.start(c.atom.flag, m.apply(user)), c.atom, c.want)
 }
 
+// ownValues tries a few values exactly as the condition has them: enough for "email is one of".
+func (s *searcher) ownValues(user map[string]any, c *change) []move {
+	const values, places = 2, 8
+	a := c.atom
+	if !c.want || a.written == nil {
+		return nil
+	}
+	if a.own == nil {
+		a.own = valuesIn(s.en.File.Source.Vendor, a.written)
+	}
+	if len(a.own) == 0 {
+		return nil
+	}
+	for _, name := range a.attributes {
+		where := s.places.of(name, a.kind)
+		for _, p := range where[:min(len(where), places)] {
+			for range min(len(a.own), values) {
+				m := move{p, a.own[s.r.IntN(len(a.own))]}
+				if s.works(user, c, m) {
+					return []move{m}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // tryValues tries the values of the condition, and others, at the places where its attribute can be.
-func (s *searcher) tryValues(user map[string]any, c *change, enough int) []move {
-	const maxTries = 160
+func (s *searcher) tryValues(user map[string]any, c *change, enough, maxTries int) []move {
 	a := c.atom
 	where := make([]place, 0, len(a.attributes))
 	for _, name := range a.attributes {
@@ -1080,6 +1164,57 @@ func (s *searcher) search(
 		if u := s.climb(user, g, hit); u != nil {
 			return u
 		}
+	}
+	return nil
+}
+
+// quick changes a generated user for the conditions of one rule, without looking at the rules before it.
+func (s *searcher) quick(flag string, t target, try int) map[string]any {
+	const steps, enough, tries = 6, 1, 12
+	r := s.flag(flag).rule(t.rule)
+	if r == nil {
+		return nil
+	}
+	s.limit = s.work + quickLimit
+	user := s.samples[s.r.IntN(len(s.samples))]
+	for range steps {
+		e := s.start(flag, user)
+		if e == nil {
+			return nil
+		}
+		c := s.chooseOwn(e, r, t)
+		if c == nil {
+			return user
+		}
+		var list []move
+		if c.atom.split {
+			list = s.splitMoves(user, c, enough)
+		} else if !c.atom.broken {
+			if list = s.ownValues(user, c); len(list) == 0 {
+				list = s.tryValues(user, c, enough, tries<<try)
+			}
+		}
+		if len(list) == 0 || s.work > s.limit {
+			return nil
+		}
+		user = list[0].apply(user)
+	}
+	return nil
+}
+
+// chooseOwn finds a condition of a rule that is wrong.
+func (s *searcher) chooseOwn(e *engine.Eval, r *compiledRule, t target) *change {
+	if t.out && r.out != nil {
+		return s.choose(e, r.out, true, 0)
+	}
+	if c := s.choose(e, r.match, true, 0); c != nil {
+		return c
+	}
+	if t.via != "" {
+		return s.chooseFor(e, t.inner(), 1)
+	}
+	if a := cmp.Or(r.gives[t.variation], r.served); a != nil && !s.holds(e, a, !t.out) {
+		return &change{a, !t.out}
 	}
 	return nil
 }

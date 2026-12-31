@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/netip"
 	"regexp/syntax"
@@ -56,6 +57,23 @@ func aroundNumber(n float64) []any {
 		}
 	}
 	return out
+}
+
+// isJSON tells if a value can be written in JSON: "Infinity" is a text that some conditions have, not a number.
+func isJSON(v any) bool {
+	switch v := v.(type) {
+	case float64:
+		return !math.IsInf(v, 0) && !math.IsNaN(v)
+	case []any:
+		return !slices.ContainsFunc(v, func(x any) bool { return !isJSON(x) })
+	case map[string]any:
+		for _, x := range v {
+			if !isJSON(x) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func formatNumber(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }

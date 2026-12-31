@@ -89,8 +89,16 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 		Raw: document, File: file, Random: max(20, min(checkUsers, checkAnswers/len(file.Flags))), MaxDifferences: 3,
 		OnlyDifferences: true, // it must stay fast
 	})
+	if errors.Is(err, prove.ErrTooLong) {
+		cmd.Printf("  warning: the answers of this service were not compared with the ones of the SDKs: %s\n", err)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("the document for the SDKs is not valid: %w", err)
+	}
+	if list := notCompared(report); len(list) > 0 {
+		cmd.Printf("  warning: these flags were compared with the answers of the SDKs for a few users at most, "+
+			"because %s: %s\n", prove.TooLong, strings.Join(list, ", "))
 	}
 	if len(report.Differences) == 0 {
 		return nil
@@ -106,6 +114,18 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 		return nil
 	}
 	return errors.New("the SDKs and this service would not give the same answers")
+}
+
+// notCompared lists the flags that need too much work from the evaluator of the vendor.
+func notCompared(r *prove.Report) []string {
+	const few = 99
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
+		if fr := r.Flags[key]; fr.NotCompared[prove.TooLong] >= few*fr.Compared && fr.NotCompared[prove.TooLong] > 0 {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // shown writes an answer with the first part that is not the same in the other one.

@@ -30,8 +30,21 @@ type Reference struct{}
 
 var (
 	_ prove.Reference = Reference{}
+	_ prove.Sender    = Reference{}
 	_ prove.Skipper   = (*evaluator)(nil)
 )
+
+// Sends implements prove.Sender: Unleash only knows texts.
+func (Reference) Sends(place []string, value any) bool {
+	if _, ok := value.(string); !ok {
+		return false
+	}
+	if len(place) == 1 {
+		return slices.Contains(
+			[]string{"userId", "sessionId", "remoteAddress", "environment", "appName", "currentTime"}, place[0])
+	}
+	return len(place) == 2 && place[0] == "properties"
+}
 
 // Vendor implements prove.Reference.
 func (Reference) Vendor() string { return "unleash" }

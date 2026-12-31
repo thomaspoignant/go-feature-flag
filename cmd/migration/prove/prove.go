@@ -4,7 +4,9 @@ package prove
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"runtime"
@@ -45,6 +47,28 @@ type ReasonText interface {
 	ReasonIsText()
 }
 
+// Loner is implemented by the evaluators that answer every flag at once, to answer for one flag only.
+type Loner interface {
+	// Alone tells if it is possible with this document.
+	Alone() bool
+	EvaluateAlone(flag string, user map[string]any) Outcome
+}
+
+// ask gives the answer of an evaluator. alone tells that no other flag will be asked for this user.
+func ask(e Evaluator, flag string, user map[string]any, alone bool) Outcome {
+	if l, ok := e.(Loner); ok && alone && l.Alone() {
+		return l.EvaluateAlone(flag, user)
+	}
+	return e.Evaluate(flag, user)
+}
+
+// Sender is implemented by the references whose SDKs do not take every JSON value. The aimed users only have what an
+// application can send: the others would show differences that nobody can meet.
+type Sender interface {
+	// Sends tells if a user can have a value at a place, given by the names of the objects and then of the attribute.
+	Sends(place []string, value any) bool
+}
+
 // Peer is implemented by the references of the vendors whose evaluators do not all agree, when the context says which
 // one is wanted.
 type Peer interface {
@@ -52,6 +76,9 @@ type Peer interface {
 	// It must not change the user it receives.
 	Peer(user map[string]any) map[string]any
 }
+
+// ErrTooLong is for the documents that the evaluator of the vendor cannot load in a reasonable time.
+var ErrTooLong = errors.New("the evaluator of the vendor would take too long")
 
 // Reference gives access to the vendor's own evaluator. It must not use the engine nor the importer.
 type Reference interface {
@@ -132,10 +159,15 @@ type FlagReport struct {
 
 // Report is the result of Run.
 type Report struct {
-	Vendor         string                 `json:"vendor"`
-	Reference      string                 `json:"reference"`
-	Users          int64                  `json:"users"`
-	Aimed          int64                  `json:"aimed,omitempty"` // users aimed at a part not reached yet, among Users
+	Vendor    string `json:"vendor"`
+	Reference string `json:"reference"`
+	Users     int64  `json:"users"`
+	Aimed     int64  `json:"aimed,omitempty"` // users aimed at a part not reached yet, among Users
+	// Beside counts the users who have a value of a condition or one beside it, among Users. Values counts the values of
+	// the conditions, and ValuesTried the ones that such a user had when the answer of the flag depends on it.
+	Beside         int64                  `json:"beside,omitempty"`
+	Values         int64                  `json:"values,omitempty"`
+	ValuesTried    int64                  `json:"valuesTried,omitempty"`
 	UsersIdentical int64                  `json:"usersIdentical"`
 	Answers        int64                  `json:"answers"`
 	Identical      int64                  `json:"identical"`
@@ -241,7 +273,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 		ws[i] = w
 	}
 	run := &run{
-		en: en, file: file, ref: ref, flags: flags, opts: opts, workers: ws,
+		en: en, file: file, imported: imported, ref: ref, flags: flags, opts: opts, workers: ws, localOf: -1,
 		random: func(n int) map[string]any {
 			// One generator per user: the result does not depend on the number of workers.
 			return random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
@@ -254,7 +286,12 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 			w.rollouts[key] = slices.Clone(list)
 		}
 	}
+	if opts.OnlyDifferences {
+		run.opts.Random = run.fewer()
+		total = len(opts.Users) + run.opts.Random
+	}
 	started := time.Now()
+	run.limitRepeated(total)
 	run.compare(total, func(n int) (map[string]any, []string) {
 		return run.user(n), flags
 	})
@@ -263,7 +300,8 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	}
 	stopped := run.aim(time.Since(started))
 	r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
-	r.Aimed, r.AimStopped = int64(len(run.aimed)), stopped
+	r.Aimed, r.AimStopped = int64(run.found), stopped
+	r.Values, r.ValuesTried, r.Beside = run.values, run.tried, int64(len(run.aimed)-run.found)
 	run.explain(r)
 	r.work = work{run.reasons.work.spent, run.searched}
 	return r, nil
@@ -271,15 +309,28 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 
 // run is what the users are compared with.
 type run struct {
-	en      *engine.Engine
-	file    *flagfile.File
-	ref     Reference
-	flags   []string
-	opts    Options
-	workers []*worker
-	random  func(n int) map[string]any
-	done    int // users compared
-	aimed   []aimedUser
+	en   *engine.Engine
+	file *flagfile.File
+	// imported is what the import gives today, for the values that file no longer has.
+	imported *flagfile.File
+	ref      Reference
+	flags    []string
+	opts     Options
+	workers  []*worker
+	random   func(n int) map[string]any
+	done     int  // users compared
+	local    bool // the result of onlyLocal, when localOf users were compared
+	localOf  int
+	// The work of one answer of each flag, of one answer of all of them, and how much of it the aimed users may take.
+	size      map[string]int64
+	sizeOfAll int64
+	comparing int64
+	// repeated is how many evaluations of a required flag the evaluators can repeat for an answer. See tooLong.
+	repeated float64
+	aimed    []aimedUser
+	found    int // how many of aimed are for a part that nobody had reached
+	// values counts the values of the conditions, and tried the ones that were compared.
+	values, tried int64
 	// searched is the work of the search of aimed users.
 	searched int64
 	reasons  *reasons
@@ -341,6 +392,9 @@ func (run *run) parts(
 	for _, i := range a.LeftOut {
 		out = append(out, target{rule: i, out: true}.label())
 	}
+	if d := a.Delegate; d != nil && d.Reason == engine.ReasonRule {
+		out = append(out, target{rule: a.Rule, via: a.DelegateFlag, viaRule: d.Rule}.label())
+	}
 	if len(rollouts) == 0 || a.Reason != engine.ReasonRule && a.Reason != engine.ReasonDefault {
 		return out
 	}
@@ -365,7 +419,7 @@ func (run *run) user(n int) map[string]any {
 	case n < given+run.opts.Random:
 		return run.random(n)
 	}
-	return run.aimed[n-given-run.opts.Random].user
+	return run.aimed[n-given-run.opts.Random].build()
 }
 
 // reached tells if a user reached a part of a flag, and gives the number of the first one.
@@ -401,29 +455,36 @@ func (run *run) compare(users int, next func(n int) (map[string]any, []string)) 
 
 func (w *worker) user(run *run, flags []string, user map[string]any) {
 	en, file, ref, maxDiff := run.en, run.file, run.ref, run.opts.MaxDifferences
-	same := true
+	same, now := true, time.Now()
+	evaluate := en.ForUser(user, now)
 	skipper, _ := w.want.(Skipper)
 	for _, f := range flags {
-		want := w.want.Evaluate(f, user)
-		answer := en.Evaluate(f, user)
+		answer, repeated := evaluate(f)
 		why, sdk := "", false
 		if skipper != nil {
 			why, sdk = skipper.Skip(f, user)
 		}
+		if run.tooLong(w.number, repeated) {
+			why, sdk = TooLong, false
+		}
 		if !run.opts.OnlyDifferences {
-			w.reach(f, run.parts(f, user, answer, time.Now(), w.rollouts[f]), why == "")
+			w.reach(f, run.parts(f, user, answer, now, w.rollouts[f]), why == "")
 			w.rollouts[f] = slices.DeleteFunc(w.rollouts[f], func(r rolloutRule) bool {
 				return w.compared[f][target{rule: r.rule, out: true}.label()]
 			})
 		}
 		ok := true
+		var want Outcome
+		if why == "" || sdk {
+			want = ask(w.want, f, user, len(flags) == 1)
+		}
 		if why == "" {
 			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
 		} else {
 			w.skip(f, why, sdk)
 		}
 		if why == "" || sdk {
-			ok = w.compare(f, "sdk", user, want, w.rendered.Evaluate(f, user), answer, maxDiff) && ok
+			ok = w.compare(f, "sdk", user, want, ask(w.rendered, f, user, len(flags) == 1), answer, maxDiff) && ok
 		}
 		same = same && ok
 	}
@@ -431,6 +492,39 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 	if same {
 		w.report.UsersIdentical++
 	}
+}
+
+// TooLong is why some answers are not compared. The evaluators of the vendors remember nothing: when each flag requires
+// the next two, their work doubles at each level.
+const TooLong = "the evaluator of the vendor evaluates the same required flags or segments too many times"
+
+// maxAimed is how much the evaluators can repeat for an aimed user.
+const maxAimed = 10_000
+
+// limitRepeated chooses how much the evaluators of the vendors can repeat for one answer.
+func (run *run) limitRepeated(users int) {
+	const slower = 5
+	least, all := 100.0, 1e7
+	if run.opts.OnlyDifferences {
+		least, all = 3, 3e6 // a few seconds
+	}
+	if run.en.File.Source.Vendor == vendorStatsig { // its SDK also gathers the gates read at each level
+		least, all = max(1, least/slower), all/slower
+	}
+	run.repeated = max(least, all/float64(max(1, users*len(run.flags))))
+}
+
+// tooLong tells if the evaluators of the vendor would work too long for an answer. Some of the users are still
+// compared: the ones that take twice the limit for one user in two. It only depends on the user, not on the workers.
+func (run *run) tooLong(number int, repeated float64) bool {
+	const most = 1e6
+	if repeated <= run.repeated {
+		return false
+	}
+	if number >= len(run.opts.Users)+run.opts.Random {
+		return repeated > maxAimed
+	}
+	return repeated > most || number%int(math.Ceil(repeated/run.repeated)) != 0
 }
 
 // skip counts one answer not compared, or two when neither path is compared.

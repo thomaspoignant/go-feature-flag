@@ -28,6 +28,9 @@ func prepared(e *engine.Eval) *user {
 	return u
 }
 
+// Remembers implements engine.Rememberer.
+func (dialect) Remembers(*flagfile.File) (flags, segments bool) { return true, false }
+
 // CheckRequirement implements engine.Dialect. In ConfigCat, a prerequisite is a condition of a rule.
 func (dialect) CheckRequirement(_ *engine.Eval, r *flagfile.Requirement) (bool, error) {
 	return false, fmt.Errorf("requirement on %q: %w", r.Flag, errRequires)

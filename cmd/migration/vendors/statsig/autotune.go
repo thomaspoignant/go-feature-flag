@@ -58,11 +58,16 @@ func autotuneSplitter(s *flagfile.Split, scope engine.Scope) (engine.Splitter, e
 			return pick(int(h/(10000/float64(len(groups)))), true)
 		}
 		if h < settings.SampleRate*10000 {
+			e.Unstable()
 			if i := sample(groups); i >= 0 {
 				return pick(i, true)
 			}
 		}
-		return pick(best(groups, u, settings.HigherIsBetter), false)
+		i, drawn := best(groups, u, settings.HigherIsBetter)
+		if drawn {
+			e.Unstable()
+		}
+		return pick(i, false)
 	}, nil
 }
 
@@ -88,7 +93,8 @@ func sample(groups []autotuneGroup) int {
 	return -1
 }
 
-func best(groups []autotuneGroup, u *user, higher bool) int {
+// best gives the group with the best score. It is drawn at random when no group has one.
+func best(groups []autotuneGroup, u *user, higher bool) (group int, drawn bool) {
 	found, bestScore := -1, math.Inf(1)
 	for i, g := range groups {
 		if g.Stats == nil || len(g.Stats.WeightsNumerical)+len(g.Stats.WeightsCategorical) == 0 {
@@ -110,7 +116,7 @@ func best(groups []autotuneGroup, u *user, higher bool) int {
 		}
 	}
 	if found < 0 {
-		return rand.IntN(len(groups)) // #nosec G404 -- like the SDK
+		return rand.IntN(len(groups)), true // #nosec G404 -- like the SDK
 	}
-	return found
+	return found, false
 }

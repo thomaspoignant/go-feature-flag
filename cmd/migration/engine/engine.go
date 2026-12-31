@@ -96,6 +96,15 @@ type Delegator interface {
 	Delegates()
 }
 
+// Rememberer is implemented by the dialects whose flags and segments can depend on each other without a limit. When
+// several flags need the same one, its answer is computed once for each evaluation: with flags that each need the next
+// two, the work would otherwise double at each level.
+type Rememberer interface {
+	// Remembers tells if a flag, or a segment, read twice during one evaluation always has the same answer, when
+	// nothing in it called Eval.Unstable. What Prepare returned can only change in a way that no answer shows.
+	Remembers(file *flagfile.File) (flags, segments bool)
+}
+
 // Scope says what is being compiled: a flag or a segment.
 type Scope struct {
 	File    *flagfile.File
@@ -109,6 +118,8 @@ type Engine struct {
 	dialect  Dialect
 	flags    map[string]*flag
 	segments map[string]*segment
+	// See Rememberer.
+	keepFlags, keepSegments bool
 }
 
 type flag struct {
@@ -181,6 +192,9 @@ func New(file *flagfile.File, dialect Dialect) (*Engine, error) {
 			f.defaultRule = &r
 		}
 		en.flags[key] = f
+	}
+	if r, ok := dialect.(Rememberer); ok {
+		en.keepFlags, en.keepSegments = r.Remembers(file)
 	}
 	return en, nil
 }
@@ -293,7 +307,46 @@ type Eval struct {
 	Now      time.Time
 	flags    []string
 	segments []string
+
+	answers map[string]known[Answer]
+	inside  map[string]known[bool]
+	// unstable counts what makes the answers being computed only good for now: a cycle depends on where the evaluation
+	// started, and some answers are drawn at random.
+	unstable int
+	// visits counts the flags and segments that an evaluator without memory looks at for the same answers, and repeated
+	// the ones among them that this one already had.
+	visits, repeated float64
+	evaluated        int // the flags and segments evaluated by this one
 }
+
+// remember counts the visits of a result that is already known.
+func (e *Eval) remember(visits float64) {
+	e.visits += visits
+	e.repeated += visits
+}
+
+// visit counts a flag or a segment. The result gives its visits, when it is done. There is a limit, because the numbers
+// of a project with many levels are huge.
+func (e *Eval) visit() (done func() float64) {
+	const most = 1e18
+	before := e.visits
+	e.visits = 1
+	e.evaluated++
+	return func() float64 {
+		own := min(e.visits, most)
+		e.visits = min(before+own, most)
+		return own
+	}
+}
+
+// known is what was found for a flag or a segment, and its visits.
+type known[T any] struct {
+	result T
+	visits float64
+}
+
+// Unstable tells that the answer being computed can be another one the next time, because it is drawn at random.
+func (e *Eval) Unstable() { e.unstable++ }
 
 // ErrCycle is returned when flags or segments reference each other.
 var ErrCycle = errors.New("circular reference")
@@ -329,13 +382,21 @@ func (e *Eval) Flag(key string) (Answer, error) {
 	if f == nil {
 		return Answer{Reason: ReasonNotFound, Rule: -1}, nil
 	}
+	// The first flag is always evaluated: the dialects can look at what it reads.
+	if k, ok := e.answers[key]; ok && len(e.flags) > 0 {
+		e.remember(k.visits)
+		return k.result, nil
+	}
 	if slices.Contains(e.flags, key) {
+		e.Unstable()
 		return failed(ErrCycle), ErrCycle
 	}
+	unstable, visited := e.unstable, e.visit()
 	previous := e.FlagKey
 	e.FlagKey = key
 	e.flags = append(e.flags, key)
 	a, err := e.eval(f)
+	n := visited()
 	if d, ok := e.Engine.dialect.(Finisher); ok && err == nil {
 		a = d.Finish(e, a)
 	}
@@ -345,6 +406,13 @@ func (e *Eval) Flag(key string) (Answer, error) {
 		out := failed(err)
 		out.ErrorRule = a.Rule
 		return out, err
+	}
+	// One that reads nothing else is quick to compute again.
+	if e.Engine.keepFlags && n > 1 && e.unstable == unstable {
+		if e.answers == nil {
+			e.answers = map[string]known[Answer]{}
+		}
+		e.answers[key] = known[Answer]{a, n}
 	}
 	return a, nil
 }
@@ -358,18 +426,31 @@ func (e *Eval) Segment(key string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
+	if k, ok := e.inside[key]; ok {
+		e.remember(k.visits)
+		return k.result, nil
+	}
 	if slices.Contains(e.segments, key) {
+		e.Unstable()
 		return false, ErrCycle
 	}
+	unstable, visited := e.unstable, e.visit()
 	e.segments = append(e.segments, key)
-	defer func() { e.segments = e.segments[:len(e.segments)-1] }()
-	for _, r := range s.rules {
-		ok, err := r.match(e)
-		if err != nil {
-			return false, err
+	in, err := s.has(e)
+	e.segments = e.segments[:len(e.segments)-1]
+	if n := visited(); e.Engine.keepSegments && n > 1 && err == nil && e.unstable == unstable {
+		if e.inside == nil {
+			e.inside = map[string]known[bool]{}
 		}
-		if ok {
-			return !r.exclude, nil
+		e.inside[key] = known[bool]{in, n}
+	}
+	return in, err
+}
+
+func (s *segment) has(e *Eval) (bool, error) {
+	for _, r := range s.rules {
+		if ok, err := r.match(e); ok || err != nil {
+			return ok && err == nil && !r.exclude, err
 		}
 	}
 	return false, nil

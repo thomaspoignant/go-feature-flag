@@ -26,6 +26,22 @@ func prepared(e *engine.Eval) *context {
 	return c
 }
 
+// Remembers implements engine.Rememberer. The cycles are found with the keys written in the definitions: nothing is
+// remembered when they are not the ones of the file.
+func (dialect) Remembers(file *flagfile.File) (flags, segments bool) {
+	for key, f := range file.Flags {
+		if definedKey(key, f.Extra) != key {
+			return false, false
+		}
+	}
+	for key, s := range file.Segments {
+		if definedKey(key, s.Extra) != key {
+			return false, false
+		}
+	}
+	return true, true
+}
+
 // CheckRequirement implements engine.Dialect. A requirement that is broken by its conditions breaks the flag too, but
 // one that has nothing valid to serve is only not met.
 func (dialect) CheckRequirement(e *engine.Eval, r *flagfile.Requirement) (bool, error) {

@@ -73,6 +73,7 @@ const (
 	opRollout         = "rollout"
 	methodRollout     = "unleash-rollout"
 	methodVariant     = "unleash-variant"
+	methodThreshold   = "flipt-threshold"
 	stickinessDefault = "default"
 	fieldEntityID     = "entityId"
 	fieldUserID       = "userId"

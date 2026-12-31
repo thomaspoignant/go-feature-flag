@@ -14,6 +14,7 @@ type constraint struct {
 	Property string `json:"property"`
 	Operator string `json:"operator"`
 	Value    string `json:"value"`
+	list     []any  // the values of "isoneof", read once
 }
 
 type segment struct {
@@ -45,6 +46,16 @@ func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error)
 	}
 	u := &users{}
 	add := func(list []segment) {
+		for i := range list {
+			for j := range list[i].Constraints {
+				c := &list[i].Constraints[j]
+				dec := json.NewDecoder(strings.NewReader(c.Value))
+				dec.UseNumber()
+				if !strings.HasSuffix(c.Operator, "oneof") || dec.Decode(&c.list) != nil {
+					c.list = nil
+				}
+			}
+		}
 		u.audiences = append(u.audiences, list)
 		for _, s := range list {
 			u.constraints = append(u.constraints, s.Constraints...)
@@ -137,11 +148,8 @@ func (g *generator) value(c constraint, match bool) (string, bool) {
 		}
 		return pick(g, odd...), true
 	case "isoneof", "isnotoneof":
-		var list []any
-		dec := json.NewDecoder(strings.NewReader(c.Value))
-		dec.UseNumber()
-		if dec.Decode(&list) == nil && len(list) > 0 && (match == (c.Operator == "isoneof") || g.chance(3)) {
-			switch v := pick(g, list...).(type) {
+		if len(c.list) > 0 && (match == (c.Operator == "isoneof") || g.chance(3)) {
+			switch v := pick(g, c.list...).(type) {
 			case string:
 				return v, true
 			case json.Number:

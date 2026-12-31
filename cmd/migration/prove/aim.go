@@ -34,6 +34,16 @@ type aimAt struct {
 type aimedUser struct {
 	user map[string]any
 	flag string
+	// value is written at a place of the user, when there is one. See tryListed.
+	at    place
+	value any
+}
+
+func (u aimedUser) build() map[string]any {
+	if len(u.at) == 0 {
+		return u.user
+	}
+	return with(u.user, u.at, u.value)
 }
 
 const (
@@ -48,6 +58,12 @@ const (
 	rounds      = 6
 	// samplesKept is how many generated users the search starts from.
 	samplesKept = 300
+	// quickPart is the part of the work for the first tries, see quickly.
+	quickPart = 3
+	// The quick round may take this much for two tries for each part, also when the budget is smaller.
+	mostQuick = 2_000_000
+	// rulesPerWork is how many rules our engine evaluates for one unit of work.
+	rulesPerWork = 8
 	// clockFactor stops the search when it takes this much longer than planned, on a machine or a file where the work
 	// is not what was measured.
 	clockFactor = 2
@@ -64,14 +80,31 @@ func (run *run) aim(took time.Duration) (stopped bool) {
 	if effort < 0 || run.opts.Random == 0 {
 		return false
 	}
+	samples := run.samples()
+	known := learnPlaces(samples)
+	sender, _ := run.ref.(Sender)
+	sends := func(at []string, v any) bool { return isJSON(v) && (sender == nil || sender.Sends(at, v)) }
+	defer func() {
+		run.found = len(run.aimed)
+		run.tryListed(known, samples, sends)
+	}()
+	run.size, run.sizeOfAll = run.sizes(), 0
+	for _, n := range run.size {
+		run.sizeOfAll += n
+	}
+	run.comparing = int64(effort * max(listedWork, float64(run.opts.Random)*float64(run.sizeOfAll)))
 	budget := int64(effort * max(leastWork, float64(run.opts.Random)*float64(len(run.flags))*answerWork))
-	tasks := run.tasks()
+	tasks := run.tasks(known, samples, sends)
+	offer, explained := int64(firstRound), false
 	if len(tasks) == 0 {
 		return false
 	}
 	clock := max(leastClock, time.Duration(float64(took)*effort*clockFactor))
 	deadline := time.Now().Add(clock)
-	offer, explained := int64(firstRound), false
+	// With thousands of parts, two tries for each of them are worth more than a long search for a few.
+	quick := max(budget/quickPart, int64(min(effort, 1)*float64(min(run.twoPasses(tasks), mostQuick))))
+	budget -= min(run.quickly(tasks, quick), max(budget/quickPart, budget-quick))
+	tasks = run.stillLeft(tasks)
 	for round := range rounds {
 		parts := countParts(tasks)
 		if !explained && parts > 0 && (round > 0 || budget/parts < firstRound) {
@@ -108,7 +141,7 @@ func (run *run) aim(took time.Duration) (stopped bool) {
 // flags, only the flag that each user is aimed at is compared.
 func (run *run) compareAimed(found []aimedUser, budget int64) (work int64) {
 	perUser := int64(len(run.flags)) * answerWork
-	all := int64(len(found))*perUser <= budget/2
+	all := int64(len(found))*perUser <= budget/2 && float64(len(found))*float64(run.sizeOfAll) <= float64(run.comparing)/2
 	if !all {
 		perUser = answerWork
 	}
@@ -180,7 +213,9 @@ func (run *run) targets(key string, def *flagfile.Flag) []target {
 		if run.reasons.leavesOut(key, &def.Targeting[i]) {
 			out = append(out, target{rule: i, out: true})
 		}
+		out = append(out, groupsOf(run.en.File, i, &def.Targeting[i])...)
 	}
+	out = append(out, groupsOf(run.en.File, defaultRule, def.DefaultRule)...)
 	if run.reasons.leavesOut(key, def.DefaultRule) {
 		out = append(out, target{rule: defaultRule, out: true})
 	}
@@ -188,7 +223,7 @@ func (run *run) targets(key string, def *flagfile.Flag) []target {
 }
 
 // tasks prepares the search of each flag that has something left.
-func (run *run) tasks() []*aimAt {
+func (run *run) tasks(known *places, samples []map[string]any, sends func([]string, any) bool) []*aimAt {
 	var out []*aimAt
 	for _, key := range run.flags {
 		def := run.en.File.Flags[key]
@@ -200,17 +235,7 @@ func (run *run) tasks() []*aimAt {
 			out = append(out, &aimAt{flag: key, left: left, parts: run.parts, rollouts: run.rollouts[key]})
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	samples := make([]map[string]any, 0, samplesKept)
-	for _, u := range run.opts.Users[:min(len(run.opts.Users), samplesKept/3)] {
-		samples = append(samples, Clone(u))
-	}
-	for n := range min(run.opts.Random, samplesKept-len(samples)) {
-		samples = append(samples, Clone(run.random(len(run.opts.Users)+n)))
-	}
-	known, names, now := learnPlaces(samples), flagNames(run.en.File), time.Now()
+	names, now := flagNames(run.en.File), time.Now()
 	mix := merged
 	if m, ok := run.ref.(Mixer); ok {
 		mix = m.Mix
@@ -219,12 +244,106 @@ func (run *run) tasks() []*aimAt {
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(t.flag))
 		t.search = &searcher{
-			en: run.en, places: known, samples: samples, combine: mix, flagKeys: names, now: now,
+			en: run.en, places: known, samples: samples, combine: mix, flagKeys: names, sends: sends, now: now,
 			r:     rand.New(rand.NewPCG(run.opts.Seed, h.Sum64())), // #nosec G404 -- reproducible on purpose
 			flags: map[string]*compiledFlag{}, segments: map[string]*compiledSegment{}, common: map[string][]any{},
 		}
 	}
 	return out
+}
+
+// samples gives some of the first users, to start from.
+func (run *run) samples() []map[string]any {
+	samples := make([]map[string]any, 0, samplesKept)
+	for _, u := range run.opts.Users[:min(len(run.opts.Users), samplesKept/3)] {
+		samples = append(samples, Clone(u))
+	}
+	for n := range min(run.opts.Random, samplesKept-len(samples)) {
+		samples = append(samples, Clone(run.random(len(run.opts.Users)+n)))
+	}
+	return samples
+}
+
+// quickly gives a few tries to every part, starting with the conditions of its own rule only: that is enough for most
+// of the rules, like a list of users. The flags share the work by their number of parts.
+func (run *run) quickly(tasks []*aimAt, budget int64) (work int64) {
+	parts := countParts(tasks)
+	if parts == 0 {
+		return 0
+	}
+	run.share(tasks, func(_ int, t *aimAt) {
+		part := float64(len(t.left)) / float64(parts)
+		// With thousands of rules, comparing the users takes longer than finding them.
+		users := 1 + int(part*float64(run.comparing)/float64(run.size[t.flag]))
+		t.quickly(int64(part*float64(budget)), users)
+	})
+	var found []aimedUser
+	for _, t := range tasks {
+		found = append(found, t.found...)
+		work += t.spent
+		run.searched += t.spent
+		t.found, t.spent = nil, 0
+	}
+	return work + run.compareAimed(found, budget)
+}
+
+// twoPasses is about the work of two tries for each part. The user of the first one often meets a rule before it.
+func (run *run) twoPasses(tasks []*aimAt) (work int64) {
+	const passes, try = 2, 100
+	for _, t := range tasks {
+		rules := len(run.en.File.Flags[t.flag].Targeting)
+		work += passes * int64(len(t.left)) * int64(try+rules/rulesPerWork)
+	}
+	return work
+}
+
+func (t *aimAt) quickly(work int64, users int) {
+	const tries = 4
+	s := t.search
+	before := s.work
+	defer func() { t.spent = s.work - before }()
+	found := map[string]bool{}
+	for try := range tries {
+		for _, p := range t.left {
+			if s.work-before > work || len(t.found) >= users {
+				return
+			}
+			if found[p.label()] {
+				continue
+			}
+			user := s.quick(t.flag, p, try)
+			if user == nil {
+				continue
+			}
+			s.work += workStart + int64(len(s.en.File.Flags[t.flag].Targeting))/rulesPerWork
+			parts := t.parts(t.flag, user, s.en.EvaluateAt(t.flag, user, s.now), s.now, t.rollouts)
+			if !slices.ContainsFunc(parts, func(label string) bool { return !found[label] && isLeft(t.left, label) }) {
+				continue
+			}
+			for _, label := range parts {
+				found[label] = true
+			}
+			t.found = append(t.found, aimedUser{user: Clone(user), flag: t.flag})
+		}
+	}
+}
+
+func isLeft(list []target, label string) bool {
+	return slices.ContainsFunc(list, func(t target) bool { return t.label() == label })
+}
+
+// share gives the tasks to the workers. Each one has its own state, so the workers can take them in any order.
+func (run *run) share(tasks []*aimAt, do func(worker int, t *aimAt)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for n := range run.workers {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(tasks); i = int(next.Add(1)) - 1 {
+				do(n, tasks[i])
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // searchAll searches for every flag. Each one has its own state, so the workers can share them in any order. With
@@ -274,7 +393,7 @@ func (t *aimAt) run(offer int64, deadline time.Time, accept func(flag string, us
 			for _, label := range t.parts(t.flag, user, s.en.EvaluateAt(t.flag, user, s.now), s.now, t.rollouts) {
 				found[label] = true
 			}
-			t.found = append(t.found, aimedUser{Clone(user), t.flag})
+			t.found = append(t.found, aimedUser{user: Clone(user), flag: t.flag})
 		}
 		if time.Now().After(deadline) {
 			return true

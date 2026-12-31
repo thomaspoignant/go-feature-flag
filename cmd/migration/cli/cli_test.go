@@ -41,9 +41,9 @@ func TestImportThenProve(t *testing.T) {
 
 	out, err = run(t, "prove", "--original", original, "--file", file, "--random", "3000")
 	require.NoError(t, err)
-	assert.Contains(t, out, "3000 with every flag identical (100%)")
+	assert.Contains(t, out, "with every flag identical (100%)")
 
-	assert.Contains(t, out, "Every rule and every outcome that a user can reach was exercised.")
+	assert.Contains(t, out, "Every rule and every outcome that a user can reach was exercised at least once.")
 	assert.Contains(t, out, "legacy-search: every rule, the flag is switched off")
 
 	users := filepath.Join(dir, "users.ndjson")

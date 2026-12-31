@@ -6,6 +6,8 @@ package configcat
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -19,7 +21,22 @@ import (
 // Reference implements prove.Reference.
 type Reference struct{}
 
-var _ prove.Reference = Reference{}
+var (
+	_ prove.Reference = Reference{}
+	_ prove.Sender    = Reference{}
+)
+
+// Sends implements prove.Sender: an attribute is a text, a number, a boolean or a list of texts.
+func (Reference) Sends(place []string, value any) bool {
+	switch v := value.(type) {
+	case string, float64, bool:
+		return len(place) == 1
+	case []any:
+		_, isTexts := texts(v).([]string)
+		return isTexts && len(place) == 1
+	}
+	return false
+}
 
 // Vendor implements prove.Reference.
 func (Reference) Vendor() string { return "configcat" }
@@ -47,6 +64,10 @@ type evaluator struct {
 
 // New implements prove.Reference.
 func (Reference) New(raw []byte) (prove.Evaluator, error) {
+	if visits := loading(raw); visits > maxLoading {
+		return nil, fmt.Errorf("%w: the Go SDK of ConfigCat follows %.3g paths between the flags of this project to load it",
+			prove.ErrTooLong, visits)
+	}
 	client := sdk.NewCustomClient(sdk.Config{
 		SDKKey: "configcat-proxy/reference", BaseURL: "http://localhost", Transport: document(raw),
 		PollingMode: sdk.Manual, LogLevel: sdk.LogLevelNone,
@@ -56,6 +77,51 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 		return nil, err
 	}
 	return &evaluator{client: client}, nil
+}
+
+// maxLoading is about a second.
+const maxLoading = 3e6
+
+// loading counts the flags that the SDK visits when it reads a document. It follows every path between the flags, so
+// this doubles at each level when each flag needs the next two.
+func loading(raw []byte) (visits float64) {
+	var doc struct {
+		Flags map[string]struct {
+			Rules []struct {
+				Conditions []struct {
+					Flag *struct {
+						Key string `json:"f"`
+					} `json:"p"`
+				} `json:"c"`
+			} `json:"r"`
+		} `json:"f"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return 0 // the SDK will say it
+	}
+	known := map[string]float64{}
+	var visit func(key string) float64
+	visit = func(key string) float64 {
+		n, ok := known[key]
+		if _, exists := doc.Flags[key]; ok || !exists {
+			return n
+		}
+		known[key] = 0 // the SDK stops at a cycle
+		n = 1
+		for _, r := range doc.Flags[key].Rules {
+			for _, c := range r.Conditions {
+				if c.Flag != nil {
+					n += visit(c.Flag.Key)
+				}
+			}
+		}
+		known[key] = n
+		return n
+	}
+	for key := range doc.Flags {
+		visits += visit(key)
+	}
+	return visits
 }
 
 // Close implements prove.Evaluator.

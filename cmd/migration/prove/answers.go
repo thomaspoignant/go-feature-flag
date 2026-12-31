@@ -1,7 +1,9 @@
 package prove
 
 import (
+	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"math"
 	"slices"
@@ -26,7 +28,20 @@ func (rs *reasons) spread(key string, s *flagfile.Split) map[string]bool {
 	if rs.run.en.File.Source.Vendor != vendorFlipt || rs.run.done == 0 {
 		return nil
 	}
-	id := fmt.Sprintf("%s\x00%p", key, s)
+	if out := certainSpread(s); out != nil {
+		return out
+	}
+	// Every place has users in every flag, so two flags with the same split give the same variations.
+	id, ok := rs.splits[s]
+	if !ok {
+		data, err := json.Marshal(s)
+		if err != nil {
+			return nil
+		}
+		rs.work.take(1 + len(s.Buckets))
+		id = string(data)
+		rs.splits[s] = id
+	}
 	out, ok := rs.spreads[id]
 	if !ok {
 		out = map[string]map[string]bool{}
@@ -35,6 +50,9 @@ func (rs *reasons) spread(key string, s *flagfile.Split) map[string]bool {
 				out = nil
 				break
 			}
+		}
+		if out == nil && rs.work.over() {
+			return nil
 		}
 		rs.spreads[id] = out
 	}
@@ -52,6 +70,19 @@ func (rs *reasons) spread(key string, s *flagfile.Split) map[string]bool {
 	return both
 }
 
+// certainSpread is for the splits that give the same answer to every user. Most of them do.
+func certainSpread(s *flagfile.Split) map[string]bool {
+	const all = 100
+	switch shared := slices.DeleteFunc(slices.Clone(s.Buckets), func(b flagfile.Bucket) bool { return b.Weight <= 0 }); {
+	case len(s.Buckets) == 0: // it is not valid
+	case len(shared) == 0:
+		return map[string]bool{noVariation: true}
+	case len(shared) == 1 && shared[0].Weight == all:
+		return map[string]bool{shared[0].Variation: true}
+	}
+	return nil
+}
+
 // The two evaluators of Flipt: the engine inside its SDKs, and its server.
 const (
 	fliptLocal  = "client"
@@ -60,6 +91,13 @@ const (
 
 // onlyLocal tells if every user is compared with the engine of the SDKs.
 func (run *run) onlyLocal() bool {
+	if run.localOf != run.done {
+		run.local, run.localOf = run.allLocal(), run.done
+	}
+	return run.local
+}
+
+func (run *run) allLocal() bool {
 	for n := range min(run.done, len(run.opts.Users)+1) {
 		if run.user(n)[fieldEngine] != fliptLocal {
 			return false
@@ -68,15 +106,19 @@ func (run *run) onlyLocal() bool {
 	return true
 }
 
+// spreadOf tries one identifier for each place.
 func (rs *reasons) spreadOf(key string, s *flagfile.Split, evaluator string) map[string]bool {
 	split, err := rs.run.en.Splitter(s, engine.Scope{Flag: key})
-	if err != nil {
+	if err != nil || !rs.work.take(fliptIdentifiers) {
 		return nil
 	}
-	const identifiers = 15_000 // fifteen for each of the thousand places
+	places, all := fliptPlaces(key, s.Method != methodThreshold)
+	if !all {
+		return nil
+	}
 	out, user := map[string]bool{}, map[string]any{fieldEngine: evaluator}
-	for i := range identifiers {
-		user[fieldEntityID] = strconv.Itoa(i)
+	for _, id := range places {
+		user[fieldEntityID] = id
 		e, err := rs.run.en.Start(key, user, time.Now())
 		if err != nil {
 			return nil
@@ -91,6 +133,29 @@ func (rs *reasons) spreadOf(key string, s *flagfile.Split, evaluator string) map
 		}
 	}
 	return out
+}
+
+const fliptIdentifiers = 15_000 // fifteen for each of the thousand places
+
+// fliptPlaces gives an identifier for each place that Flipt gives to the users of a flag: there are a thousand of them
+// for the variants, and a hundred for a flag that is on or off. all tells if every place has one.
+func fliptPlaces(key string, variants bool) (out []string, all bool) {
+	places := uint32(100)
+	if variants {
+		places = 1000
+	}
+	seen := make([]bool, places)
+	for i := 0; i < fliptIdentifiers && len(out) < len(seen); i++ {
+		id := strconv.Itoa(i)
+		text := id + key
+		if variants {
+			text = key + id
+		}
+		if place := crc32.ChecksumIEEE([]byte(text)) % places; !seen[place] {
+			seen[place], out = true, append(out, id)
+		}
+	}
+	return out, len(out) == len(seen)
 }
 
 func (rs *reasons) serves(key string, s *flagfile.Split, variation string) bool {
@@ -143,27 +208,30 @@ type results struct {
 
 func (r results) has(want bool) bool { return want && r.yes || !want && r.no }
 
-// impossible names the condition that is never true, when there is one alone.
+// brokenGate tells if a flag of Statsig is an error for every user, because of an operator that the SDKs do not know.
 func (rs *reasons) brokenGate(key string) bool {
 	if out, ok := rs.broke[key]; ok {
 		return out
 	}
+	if def := rs.run.en.File.Flags[key]; def == nil || def.Disable || rs.run.en.File.Source.Vendor != vendorStatsig {
+		return false
+	}
+	if slices.Contains(rs.reading, key) || rs.work.over() {
+		rs.cuts++
+		return false
+	}
+	cuts := rs.cuts
 	rs.reading = append(rs.reading, key)
 	defer func() { rs.reading = rs.reading[:len(rs.reading)-1] }()
-	out := rs.broken(key, 0)
-	if len(rs.reading) == 1 && !rs.work.ended { // otherwise it can depend on the gates being looked at
+	out := rs.broken(key)
+	if rs.cuts == cuts && !rs.work.ended {
 		rs.broke[key] = out
 	}
 	return out
 }
 
-// broken tells if a flag of Statsig is an error for every user, because of an operator that the SDKs do not know.
-func (rs *reasons) broken(key string, depth int) bool {
-	const maxDepth = 10
+func (rs *reasons) broken(key string) bool {
 	def := rs.run.en.File.Flags[key]
-	if def == nil || def.Disable || depth > maxDepth || rs.run.en.File.Source.Vendor != vendorStatsig {
-		return false
-	}
 	first := def.DefaultRule
 	if len(def.Targeting) > 0 {
 		first = &def.Targeting[0]
@@ -176,7 +244,7 @@ func (rs *reasons) broken(key string, depth int) bool {
 	if p.possible(never) {
 		return false
 	}
-	return !p.possible(always) || rs.broken(first.Flag, depth+1)
+	return !p.possible(always) || rs.brokenGate(first.Flag)
 }
 
 // flagRead gives the flag whose answer decides alone of a condition, for the conditions that only depend on a flag.
@@ -228,7 +296,7 @@ func (rs *reasons) ofCondition(scope engine.Scope, c *flagfile.Condition) (resul
 	}
 	parent := flagRead(c)
 	switch {
-	case parent != "" && len(rs.reading) < 10 && !slices.Contains(rs.reading, parent) && rs.brokenGate(parent):
+	case parent != "" && rs.brokenGate(parent):
 		return results{}, true
 	case parent != "":
 	case rs.run.en.File.Source.Vendor == vendorStatsig:
@@ -390,6 +458,16 @@ func (rs *reasons) ofRequirement(flag string, q *flagfile.Requirement) (results,
 	return r, ok
 }
 
+// gives tells if a flag gives an answer to a user. An empty label is for any answer.
+func (rs *reasons) gives(key string, user map[string]any, label string) bool {
+	a, evaluated := rs.run.en.EvaluateCounting(key, user, time.Now())
+	if !rs.evaluated(&flagfile.Flag{}, 2*evaluated) { //nolint:mnd // the condition evaluates it again
+		return false
+	}
+	_, outcome := labels(a)
+	return label == "" || outcome == label
+}
+
 // ofFlag gives the results of a condition that only depends on the answer of another flag. It needs a user for each
 // answer that this flag can give, among the ones who were compared.
 func (rs *reasons) ofFlag(flag, parent string, match engine.Matcher) (results, bool) {
@@ -398,7 +476,7 @@ func (rs *reasons) ofFlag(flag, parent string, match engine.Matcher) (results, b
 	try := func(user map[string]any, label string) bool {
 		var first bool
 		for i := range draws {
-			if _, outcome := labels(rs.run.en.Evaluate(parent, user)); label != "" && outcome != label {
+			if !rs.gives(parent, user, label) {
 				return false
 			}
 			e, err := rs.run.en.Start(flag, user, time.Now())
@@ -488,12 +566,12 @@ func (rs *reasons) answers(key string, def *flagfile.Flag) (list []string, ok bo
 		return nil, false // flags that depend on each other
 	}
 	known, found := rs.parents[key]
-	if !found {
+	if cuts := rs.cuts; !found {
 		known.limits = rs.supposing(func() {
 			known.list, known.ok = rs.listAnswers(key, def)
 			known.ok = known.ok && !rs.canFail(def)
 		})
-		if len(rs.reading) == 0 && !rs.work.over() {
+		if rs.cuts == cuts && !rs.work.over() {
 			rs.parents[key] = known
 		}
 	}

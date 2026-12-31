@@ -14,6 +14,30 @@ type condition struct {
 	Operator string  `json:"operator"`
 	Value    *string `json:"value"`
 	Property string  `json:"property_"`
+	list     []any   // the values of "IN", read once
+}
+
+// listIn reads the list of "IN", in JSON or with commas.
+func listIn(text string) []any {
+	var list []any
+	if json.Unmarshal([]byte(text), &list) != nil {
+		for s := range strings.SplitSeq(text, ",") {
+			list = append(list, s)
+		}
+	}
+	return list
+}
+
+// prepare reads the lists of the conditions.
+func prepare(list []rule) {
+	for i := range list {
+		for j := range list[i].Conditions {
+			if c := &list[i].Conditions[j]; c.Operator == "IN" && c.Value != nil {
+				c.list = listIn(*c.Value)
+			}
+		}
+		prepare(list[i].Rules)
+	}
 }
 
 type rule struct {
@@ -45,6 +69,7 @@ func (Reference) Contexts(raw []byte) (func(r *rand.Rand) map[string]any, error)
 	}
 	u := &users{}
 	for _, s := range env.Project.Segments {
+		prepare(s.Rules)
 		u.segments = append(u.segments, s.Rules)
 		u.collect(s.Rules)
 	}
@@ -146,10 +171,10 @@ func (u *users) set(g *generator, ctx, traits obj, c condition, match bool) {
 		delete(traits, name)
 		return
 	}
-	traits[name] = g.close(c.Operator, value, match)
+	traits[name] = g.close(c.Operator, value, c.list, match)
 }
 
-func (g *generator) close(operator, value string, match bool) any {
+func (g *generator) close(operator, value string, list []any, match bool) any {
 	if v, ok := strings.CutSuffix(value, ":semver"); ok {
 		if match && g.chance(2) {
 			return v
@@ -161,12 +186,6 @@ func (g *generator) close(operator, value string, match bool) any {
 	}
 	switch operator {
 	case "IN":
-		var list []any
-		if json.Unmarshal([]byte(value), &list) != nil {
-			for _, s := range strings.Split(value, ",") {
-				list = append(list, s)
-			}
-		}
 		if match && len(list) > 0 {
 			return g.typed(fmt.Sprint(pick(g, list...)))
 		}

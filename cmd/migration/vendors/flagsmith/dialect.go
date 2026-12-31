@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -184,14 +185,14 @@ func compileTargeting(c *flagfile.Condition, scope engine.Scope) (engine.Matcher
 		all = nil
 	}
 	if c.Op == opIdentifier {
-		joined := strings.Join(values, ",")
+		goHas := setOf(func() []string { return goList(strings.Join(values, ",")) })
 		return func(e *engine.Eval) (bool, error) {
 			st := e.Prepared.(*state) //nolint:forcetypeassert // set by Prepare
 			for _, key := range all {
 				st.inSegment(e, key)
 			}
 			if st.goSDK { // it joins the identifiers with commas, so one having a comma is read as several
-				return st.hasIdentity && goIn(joined, st.identifier), nil
+				return st.hasIdentity && goHas(st.identifier), nil
 			}
 			return st.hasIdentity && slices.Contains(values, st.identifier), nil
 		}, nil
@@ -552,10 +553,32 @@ type leaf struct {
 
 	serverPath, goPath   *path
 	serverRegex, goRegex *regexp.Regexp
+	// serverHas and goHas look for a text in the list of the value. The list is read once: some are long.
+	serverHas, goHas func(s string) bool
+}
+
+// setOf reads a list when somebody first looks for something in it.
+func setOf(read func() []string) func(s string) bool {
+	set := sync.OnceValue(func() map[string]struct{} {
+		list := read()
+		out := make(map[string]struct{}, len(list))
+		for _, s := range list {
+			out[s] = struct{}{}
+		}
+		return out
+	})
+	return func(s string) bool {
+		_, ok := set()[s]
+		return ok
+	}
 }
 
 func (l *leaf) prepare() {
 	l.serverPath, l.goPath = parsePath(l.property, false), parsePath(l.property, true)
+	if l.op == opIn {
+		l.serverHas = setOf(func() []string { return serverList(l.value) })
+		l.goHas = setOf(func() []string { return goList(l.value) })
+	}
 	if l.op == opRegex {
 		// An invalid expression matches nothing; the import has warned about it.
 		l.serverRegex, _ = serverRegex(l.value)
@@ -671,7 +694,7 @@ func (l *leaf) matchServer(e *engine.Eval, st *state) bool {
 		return l.within(v.String())
 	case opIn:
 		// A number with decimals, or a boolean, is never equal to a text.
-		return l.hasValue && (v.kind == kindInt || v.kind == kindText) && slices.Contains(serverList(l.value), v.String())
+		return l.hasValue && (v.kind == kindInt || v.kind == kindText) && l.serverHas(v.String())
 	case opNotContains:
 		return v.kind == kindText && !strings.Contains(v.s, l.textValue())
 	case opRegex:
@@ -825,7 +848,7 @@ func (l *leaf) matchGo(e *engine.Eval, st *state) bool {
 	case opIsSet:
 		return true
 	case opIn:
-		return goIn(l.value, trait)
+		return l.goHas(trait)
 	case opRegex:
 		return l.goRegex != nil && l.goRegex.MatchString(trait)
 	case opContains:
@@ -867,12 +890,12 @@ func goCompare(op, trait, condition string) bool {
 	return ordered(op, strings.Compare(trait, condition), 0)
 }
 
-func goIn(list, s string) bool {
+func goList(list string) []string {
 	var values []string
 	if json.Unmarshal([]byte(list), &values) == nil {
-		return slices.Contains(values, s)
+		return values
 	}
-	return slices.Contains(strings.Split(list, ","), s)
+	return strings.Split(list, ",")
 }
 
 func goText(v any) string {

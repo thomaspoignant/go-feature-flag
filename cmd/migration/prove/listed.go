@@ -1,0 +1,555 @@
+package prove
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+)
+
+// This file tries every value of the conditions at least once, and the values beside them. Random users only have a few
+// of the values of a long list: one that is wrong would not be seen. For each condition it takes a user for whom the
+// condition decides of the answer, and writes the values one after the other in this user.
+
+// listed is a condition with values.
+type listed struct {
+	c      *flagfile.Condition // the first one, when several ones with the same operator are joined by "or"
+	owners []owner             // where users meet it
+	values []any
+	beside []any // values that are not in the condition, but close to it
+
+	// What prepare found. at is nil when the condition decides of the answer of no known user.
+	flag string
+	base map[string]any
+	at   place
+	many bool // the value is written in a list
+	cost int64
+}
+
+type owner struct {
+	flag string
+	rule int
+}
+
+const (
+	// listedWork is the least work spent on the values, in the unit of searcher.work. It takes a few seconds.
+	listedWork = 5_000_000
+	// shortList is how many values a condition has at most, to try also the values beside each of them.
+	shortList = 20
+	maxOwners = 3
+)
+
+// tryListed compares the users with the values of the conditions.
+func (run *run) tryListed(known *places, samples []map[string]any, sends func([]string, any) bool) {
+	effort := cmp.Or(run.opts.Aim, 1)
+	budget := int64(effort * max(listedWork, float64(run.opts.Random)*float64(len(run.flags))*answerWork))
+	all := run.listed()
+	for _, l := range all {
+		run.values += int64(len(l.values))
+	}
+	p := &preparation{
+		run: run, places: known, samples: samples, sends: sends, now: time.Now(), size: run.size,
+		users: map[int]map[string]any{},
+	}
+	// The preparation has a third of the work. When it is not enough, only some of the conditions are tried.
+	const part, evaluations = 3, 16
+	need := func(l *listed) int64 { return evaluations * p.size[l.owners[0].flag] }
+	total := int64(0)
+	for _, l := range all {
+		total += need(l)
+	}
+	ready := all
+	if limit := budget / part; total > limit {
+		ready = spaced(all, int(float64(len(all))*float64(limit)/float64(total)))
+	}
+	p.each(ready, need)
+	budget -= p.spent.Load()
+	ready = slices.DeleteFunc(slices.Clone(ready), func(l *listed) bool { return l.at == nil })
+	slices.SortStableFunc(ready, func(a, b *listed) int { return cmp.Compare(len(a.values), len(b.values)) })
+	var users []aimedUser
+	add := func(l *listed, values []any) (tried int) {
+		if n := max(0, budget/l.cost); int64(len(values)) > n {
+			values = spaced(values, int(n))
+		}
+		budget -= int64(len(values)) * l.cost
+		for _, v := range values {
+			if v, ok := p.written(l.at, v, l.many); ok {
+				users = append(users, aimedUser{user: l.base, flag: l.flag, at: l.at, value: v})
+				tried++
+			}
+		}
+		return tried
+	}
+	for _, l := range ready {
+		run.tried += int64(add(l, l.values))
+	}
+	for _, l := range ready {
+		add(l, l.beside)
+	}
+	run.aimed = append(run.aimed, users...)
+	run.compare(len(users), func(n int) (map[string]any, []string) {
+		return users[n].build(), []string{users[n].flag}
+	})
+}
+
+// spaced keeps n elements of a list, at the same distance from each other.
+func spaced[T any](list []T, n int) []T {
+	out := make([]T, 0, n)
+	for i := range n {
+		out = append(out, list[i*len(list)/n])
+	}
+	return out
+}
+
+// valuesPerWork is how many values of a list the evaluators of a vendor look at for one unit of work, when they do not
+// have them in a set. It was measured with a list of 50,000 texts.
+func valuesPerWork(vendor string) float64 {
+	switch vendor {
+	case vendorGrowthBook, vendorLaunchDarkly:
+		return 10_000
+	case vendorConfigCat:
+		return 1_000
+	case vendorUnleash:
+		return 100
+	case vendorStatsig:
+		return 40
+	}
+	return 4 // Flagsmith and Flipt read the text of the list again each time
+}
+
+// sizes measures the work of one answer of each flag, in our engine and in the ones of the vendor.
+func (run *run) sizes() map[string]int64 {
+	const rules = 1 // for each condition
+	file := run.en.File
+	perValue := 1 / valuesPerWork(file.Source.Vendor)
+	segments := map[string]float64{}
+	var walk func(c *flagfile.Condition) float64
+	walk = func(c *flagfile.Condition) float64 {
+		if c == nil {
+			return 0
+		}
+		out := walk(c.Not)
+		if c.Op != "" {
+			out += rules
+		}
+		for _, v := range c.Values {
+			switch v := v.(type) {
+			case []any:
+				out += perValue * float64(len(v))
+			case string:
+				out += perValue * float64(1+strings.Count(v, ","))
+			default:
+				out += perValue
+			}
+		}
+		for _, name := range segmentsOf(file, c) {
+			n, ok := segments[name]
+			if !ok {
+				segments[name] = 0 // for the segments that contain each other
+				for i := range file.Segments[name].Rules {
+					n += walk(file.Segments[name].Rules[i].If)
+				}
+				segments[name] = n
+			}
+			out += n
+		}
+		for _, list := range [][]flagfile.Condition{c.All, c.Any} {
+			for i := range list {
+				out += walk(&list[i])
+			}
+		}
+		return out
+	}
+	const most = 1e12
+	out := make(map[string]int64, len(run.flags))
+	for _, key := range run.flags {
+		n := float64(answerWork)
+		if def := file.Flags[key]; def != nil && !def.Disable {
+			for i := range def.Targeting {
+				n += walk(def.Targeting[i].If)
+			}
+		}
+		out[key] = int64(min(n, most))
+	}
+	return out
+}
+
+// checkedWork is the work of a comparison without aimed users. It takes less than a minute.
+const checkedWork = 15_000_000
+
+// fewer gives the number of generated users that this work allows, for the projects with long lists.
+func (run *run) fewer() int {
+	const least = 20
+	one := int64(0)
+	for _, n := range run.sizes() {
+		one += n
+	}
+	return min(run.opts.Random, max(least, int(checkedWork/max(1, one))))
+}
+
+// segmentsOf lists the segments that a condition names.
+func segmentsOf(file *flagfile.File, c *flagfile.Condition) []string {
+	if !strings.Contains(c.Op, "egment") && c.Op != "savedGroup" {
+		return nil
+	}
+	var out []string
+	for _, v := range c.Values {
+		if name, ok := v.(string); ok && file.Segments[name] != nil {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// listed finds the conditions with values, in the order of the flags. A condition of a segment is there once.
+func (run *run) listed() []*listed {
+	file := run.en.File
+	c := &collector{
+		file: file, lost: newLost(file, run.imported),
+		known: map[*flagfile.Condition]*listed{}, joined: map[string]*listed{},
+	}
+	for _, key := range run.flags {
+		def := file.Flags[key]
+		if def == nil || def.Disable {
+			continue
+		}
+		seen := map[string]bool{}
+		for i := range def.Targeting {
+			c.walk(def.Targeting[i].If, nil, where{owner{key, i}, "flag " + key, seen})
+		}
+	}
+	return c.list
+}
+
+type collector struct {
+	file   *flagfile.File
+	lost   lostValues
+	known  map[*flagfile.Condition]*listed
+	joined map[string]*listed // the first ones of each kind inside an "or"
+	list   []*listed
+}
+
+// where is the place of a condition: the rule that users meet, the flag or the segment that has it, and the segments
+// already seen for this flag.
+type where struct {
+	owner
+	holder string
+	seen   map[string]bool
+}
+
+// walk goes through a condition. or is the list that has it, when one of them is enough.
+func (l *collector) walk(c, or *flagfile.Condition, w where) {
+	if c == nil {
+		return
+	}
+	l.walk(c.Not, nil, w)
+	switch names := segmentsOf(l.file, c); {
+	case c.Op == "":
+		for i := range c.All {
+			l.walk(&c.All[i], nil, w)
+		}
+		if len(c.All) > 0 {
+			return
+		}
+		for i := range c.Any {
+			l.walk(&c.Any[i], c, w)
+		}
+	case strings.Contains(c.Op, "egment") || len(names) > 0:
+		for _, name := range names {
+			if w.seen[name] {
+				continue
+			}
+			w.seen[name] = true
+			inside := where{w.owner, "segment " + name, w.seen}
+			for i := range l.file.Segments[name].Rules {
+				l.walk(l.file.Segments[name].Rules[i].If, nil, inside)
+			}
+		}
+	case c.Split == nil && flagRead(c) == "" && len(c.Values) > 0:
+		l.add(c, or, w)
+	}
+}
+
+func (l *collector) add(c, or *flagfile.Condition, w where) {
+	found := l.known[c]
+	if found == nil {
+		values := append(valuesIn(l.file.Source.Vendor, c), l.lost.of(w.holder, c)...)
+		if len(values) == 0 {
+			return
+		}
+		same := fmt.Sprintf("%p %s %s %s %v", or, c.Op, c.Kind, c.Attribute, c.Negate)
+		if first := l.joined[same]; first != nil && or != nil {
+			first.values, l.known[c] = append(first.values, values...), first
+			return
+		}
+		found = &listed{c: c, values: values}
+		l.joined[same], l.known[c], l.list = found, found, append(l.list, found)
+	}
+	other := func(o owner) bool { return o.flag == w.flag }
+	if len(found.owners) < maxOwners && !slices.ContainsFunc(found.owners, other) {
+		found.owners = append(found.owners, w.owner)
+	}
+}
+
+// valuesIn reads the values of a condition. Some vendors write a list in a text.
+func valuesIn(vendor string, c *flagfile.Condition) []any {
+	var out []any
+	for _, v := range c.Values {
+		switch v := v.(type) {
+		case []any:
+			out = append(out, v...)
+		case string:
+			var list []any
+			switch {
+			case strings.HasPrefix(v, "[") && json.Unmarshal([]byte(v), &list) == nil:
+				out = append(out, list...)
+			case vendor == vendorFlagsmith && c.Op == "IN":
+				for part := range strings.SplitSeq(v, ",") {
+					out = append(out, part)
+				}
+			default:
+				out = append(out, v)
+			}
+		case int:
+			out = append(out, float64(v))
+		default:
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// lostValues has the values that the original has, and that the flag file does not have any more: nobody would try
+// them.
+type lostValues map[string][]any
+
+func newLost(file, imported *flagfile.File) lostValues {
+	if imported == nil {
+		return nil
+	}
+	have := map[string]map[string]bool{}
+	id := func(v any) string { return fmt.Sprintf("%T %v", v, v) }
+	vendor := file.Source.Vendor
+	eachCondition(file, func(holder string, c *flagfile.Condition) {
+		name := holder + "\x00" + c.Attribute
+		if have[name] == nil {
+			have[name] = map[string]bool{}
+		}
+		for _, v := range valuesIn(vendor, c) {
+			have[name][id(v)] = true
+		}
+	})
+	out := lostValues{}
+	eachCondition(imported, func(holder string, c *flagfile.Condition) {
+		name := holder + "\x00" + c.Attribute
+		for _, v := range valuesIn(vendor, c) {
+			if known := have[name]; known != nil && !known[id(v)] {
+				known[id(v)], out[name] = true, append(out[name], v)
+			}
+		}
+	})
+	return out
+}
+
+// of gives the lost values to the first condition that asks for them.
+func (l lostValues) of(holder string, c *flagfile.Condition) []any {
+	name := holder + "\x00" + c.Attribute
+	defer delete(l, name)
+	return l[name]
+}
+
+func eachCondition(file *flagfile.File, do func(holder string, c *flagfile.Condition)) {
+	var walk func(holder string, c *flagfile.Condition)
+	walk = func(holder string, c *flagfile.Condition) {
+		if c == nil {
+			return
+		}
+		if c.Op != "" {
+			do(holder, c)
+		}
+		walk(holder, c.Not)
+		for _, list := range [][]flagfile.Condition{c.All, c.Any} {
+			for i := range list {
+				walk(holder, &list[i])
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
+		for i := range file.Flags[key].Targeting {
+			walk("flag "+key, file.Flags[key].Targeting[i].If)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(file.Segments)) {
+		if file.Segments[key] == nil {
+			continue
+		}
+		for i := range file.Segments[key].Rules {
+			walk("segment "+key, file.Segments[key].Rules[i].If)
+		}
+	}
+}
+
+// preparation finds a user for each condition.
+type preparation struct {
+	run     *run
+	places  *places
+	samples []map[string]any
+	sends   func([]string, any) bool
+	now     time.Time
+	size    map[string]int64
+	spent   atomic.Int64
+
+	mu    sync.Mutex
+	users map[int]map[string]any // the ones already generated again
+}
+
+// each shares the conditions between the workers. What is found for one does not depend on the others.
+func (p *preparation) each(list []*listed, need func(l *listed) int64) {
+	const patience = 5 // most of the conditions need a few evaluations
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range p.run.workers {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(list); i = int(next.Add(1)) - 1 {
+				seed := rand.New(rand.NewPCG(p.run.opts.Seed, uint64(i))) // #nosec G404 G115 -- reproducible on purpose
+				p.spent.Add(p.one(list[i], patience*need(list[i]), seed))
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (p *preparation) one(l *listed, limit int64, r *rand.Rand) (work int64) {
+	l.beside = beside(r, l.values)
+	where := p.where(l.c)
+	const some = 14 // the values of "greater than 2.4.0" and "before today" do not match
+	tests := slices.Concat(
+		[]any{l.values[0], l.values[len(l.values)-1], l.values[len(l.values)/2]},
+		spaced(l.beside, min(len(l.beside), some)),
+	)
+	for _, o := range l.owners {
+		for _, base := range p.bases(o, r) {
+			for _, at := range where {
+				for _, many := range []bool{false, true} {
+					if p.decides(o.flag, base, at, many, tests, &work) {
+						_, repeated := p.run.en.ForUser(base, p.now)(o.flag)
+						l.flag, l.base, l.at, l.many = o.flag, base, at, many
+						l.cost = p.size[o.flag] + int64(min(repeated, float64(maxAimed)))
+						return work
+					}
+					if work > limit {
+						return work
+					}
+				}
+			}
+		}
+	}
+	return work
+}
+
+// where lists the places where the attribute of a condition can be.
+func (p *preparation) where(c *flagfile.Condition) []place {
+	const most = 4
+	out := p.places.of(attributeOf(c), c.Kind)
+	if c.Attribute == "" {
+		out = slices.Concat(p.places.ids, out)
+	}
+	out = slices.DeleteFunc(slices.Clone(out), func(at place) bool { return !p.sends(at, someText) && !p.sends(at, 1.0) })
+	return out[:min(len(out), most)]
+}
+
+// bases lists users who may show what a condition of a rule does: the first one who reached the rule, or a rule after
+// it.
+func (p *preparation) bases(o owner, r *rand.Rand) []map[string]any {
+	var out []map[string]any
+	for _, rule := range []int{o.rule, defaultRule, o.rule + 1} {
+		if n, ok := p.run.reached(o.flag, target{rule: rule}.label()); ok {
+			out = append(out, p.user(n))
+		}
+	}
+	for range 3 {
+		if len(p.samples) > 0 {
+			out = append(out, p.samples[r.IntN(len(p.samples))])
+		}
+	}
+	return out
+}
+
+func (p *preparation) user(n int) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.users[n] == nil {
+		p.users[n] = Clone(p.run.user(n))
+	}
+	return p.users[n]
+}
+
+// decides tells if the answer of a flag changes with the value at a place.
+func (p *preparation) decides(
+	flag string, base map[string]any, at place, many bool, tests []any, work *int64,
+) bool {
+	first := ""
+	for i, v := range append([]any{removed{}}, tests...) {
+		v, ok := p.written(at, v, many)
+		if !ok {
+			continue
+		}
+		*work += p.size[flag]
+		a := p.run.en.EvaluateAt(flag, with(base, at, v), p.now)
+		got := strings.Join(p.run.parts(flag, nil, a, p.now, nil), "\n")
+		if i == 0 || first == "" {
+			first = got
+		} else if got != first {
+			return true
+		}
+	}
+	return false
+}
+
+// written gives a value the form that a user can have.
+func (p *preparation) written(at place, v any, many bool) (any, bool) {
+	if _, gone := v.(removed); gone {
+		return v, true
+	}
+	if n, ok := v.(float64); ok && !many && !p.sends(at, v) {
+		v = formatNumber(n)
+	}
+	if many {
+		v = []any{v}
+	}
+	return v, p.sends(at, v)
+}
+
+// beside lists values close to the ones of a condition: just under, just over, or with another case.
+func beside(r *rand.Rand, values []any) []any {
+	const most, near = 24, 0.001
+	if len(values) > shortList {
+		values = values[:3]
+	}
+	seen := map[string]bool{}
+	id := func(v any) string { return fmt.Sprintf("%T %v", v, v) }
+	for _, v := range values {
+		seen[id(v)] = true
+	}
+	var out []any
+	for _, v := range values {
+		list := around(r, v)
+		if n, ok := v.(float64); ok {
+			list = append([]any{n - near, n + near}, list...)
+		}
+		for _, x := range list[:min(len(list), most)] {
+			if !seen[id(x)] {
+				seen[id(x)], out = true, append(out, x)
+			}
+		}
+	}
+	return out
+}

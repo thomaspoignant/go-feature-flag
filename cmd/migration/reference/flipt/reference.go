@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -24,7 +25,26 @@ import (
 // Reference implements prove.Reference.
 type Reference struct{}
 
-var _ prove.Reference = Reference{}
+var (
+	_ prove.Reference = Reference{}
+	_ prove.Peer      = Reference{}
+	_ prove.Sender    = Reference{}
+)
+
+// Peer implements prove.Peer. The server of Flipt and the engine inside its SDKs do not always agree. By default our
+// engine answers like the server, and here it is compared with the engine of the SDKs.
+func (Reference) Peer(user map[string]any) map[string]any {
+	out := map[string]any{}
+	maps.Copy(out, user)
+	out["engine"] = "client"
+	return out
+}
+
+// Sends implements prove.Sender: Flipt only knows texts.
+func (Reference) Sends(place []string, value any) bool {
+	_, isText := value.(string)
+	return isText && (len(place) == 1 && place[0] == "entityId" || len(place) == 2 && place[0] == "context")
+}
 
 // Vendor implements prove.Reference.
 func (Reference) Vendor() string { return "flipt" }
@@ -86,7 +106,7 @@ type evaluator struct {
 // Evaluate implements prove.Evaluator.
 func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 	if e.cache == nil || reflect.ValueOf(user).Pointer() != reflect.ValueOf(e.user).Pointer() {
-		e.user, e.cache = user, e.evaluate(user)
+		e.user, e.cache = user, e.evaluate(user, e.keys)
 	}
 	if out, ok := e.cache[flag]; ok {
 		return out
@@ -94,12 +114,23 @@ func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 	return prove.Outcome{Reason: reasonNotFound}
 }
 
-func (e *evaluator) evaluate(user map[string]any) map[string]prove.Outcome {
-	out := make(map[string]prove.Outcome, len(e.keys))
+// Alone implements prove.Loner.
+func (*evaluator) Alone() bool { return true }
+
+// EvaluateAlone implements prove.Loner.
+func (e *evaluator) EvaluateAlone(flag string, user map[string]any) prove.Outcome {
+	if !slices.Contains(e.keys, flag) {
+		return prove.Outcome{Reason: reasonNotFound}
+	}
+	return e.evaluate(user, []string{flag})[flag]
+}
+
+func (e *evaluator) evaluate(user map[string]any, keys []string) map[string]prove.Outcome {
+	out := make(map[string]prove.Outcome, len(keys))
 	id, _ := user["entityId"].(string)
 	attributes := attributesOf(user["context"])
-	requests := make([]*client.EvaluationRequest, len(e.keys))
-	for i, key := range e.keys {
+	requests := make([]*client.EvaluationRequest, len(keys))
+	for i, key := range keys {
 		requests[i] = &client.EvaluationRequest{FlagKey: key, EntityID: id, Context: attributes}
 		out[key] = prove.Outcome{Reason: reasonError}
 	}

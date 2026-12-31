@@ -42,9 +42,11 @@ Everything runs on your machine: this command makes no network connection.
 
 Generated users (`--random`) miss some rules: the ones that need several unusual attributes, or an outcome of 0.1%. So
 the command then builds users for each rule and each outcome of a split that nobody reached. It changes one attribute at
-a time until our engine reaches the part, and compares these users like the others, on both paths. This takes at most
-about as long as the generated users; `--aim 5` spends five times more, `--aim 0` nothing. There is none with
-`--random 0`.
+a time until our engine reaches the part, and compares these users like the others, on both paths. It also tries the values
+of the conditions one by one, for a user whose answer depends on them, and values beside them: just under, just over, or
+with another case. This takes at most about as long as the generated users, or a few seconds; `--aim 5` spends five times
+more, `--aim 0` nothing. There is none with `--random 0`. The report says how many of the values were tried: with a very
+long list, a wrong one among the others can be missed.
 
 What is still not reached is in the report, in three lists:
 
@@ -59,8 +61,17 @@ What is still not reached is in the report, in three lists:
 percentage, its coverage or its rollout, or do not have the attribute that it shares: they get the off variation, or the
 answer of a rule after it. A percentage inside the conditions of a segment is not listed, it is a condition like the others.
 
-When the last two are empty, the report says "Every rule and every outcome that a user can reach was exercised." With
-`--json`, see `unreached` for each flag; `certain` is true for the first list.
+The groups of an experiment of Statsig are also parts of the layer that serves it.
+
+When the last two are empty, the report says "Every rule and every outcome that a user can reach was exercised at least
+once." This does not prove that every user gets the same answer: a difference that concerns very few users, such as two
+rules in another order or an operator that changed, can stay unseen when none of the compared users meets it. More users
+(`--random`, `--users`) and a larger `--aim` make this less likely. With `--json`, see `unreached` for each flag;
+`certain` is true for the first list.
+
+The evaluators of some vendors evaluate a required flag, or a nested segment, again each time that another one needs it.
+When each flag needs the next two, their work doubles at each level: `prove` and `check` then compare fewer users, and
+say so. This service evaluates each of them once.
 
 ## 3. Serve
 
@@ -97,7 +108,8 @@ and applications use their own default value.
 Check a file after each edit: the service refuses a whole file for one mistake, and a flag that you wanted to switch off
 would then stay on. A field name that does not exist, like `disabled` instead of `disable`, is a mistake too. `check`
 fails in the same cases, and lists the flags that need an `offVariation`. It also generates users from the file and fails
-when the SDKs, reading the document they would receive, would not give the same answers as the service.
+when the SDKs, reading the document they would receive, would not give the same answers as the service. It generates
+fewer of them for a project with thousands of rules or very long lists.
 
 ```bash
 migration check production.yaml
@@ -201,8 +213,8 @@ OpenFeature providers do not know these fields.
 - Flipt, keys: an application that sends `x-flipt-environment` needs a key written `<environment>/<namespace>/<token>` in
   `serverKeys` or `clientKeys`, and the environments served that share a token, one per
   namespace, need `<namespace>/<token>`.
-- Flipt: its server and the engine inside its SDKs do not always agree. In a file given to `prove --users`, add
-  `"engine": "client"` next to `entityId` and `context`, because the comparison uses the engine of the SDKs. An
+- Flipt: its server and the engine inside its SDKs do not always agree. This service answers like the server, and `prove`
+  compares with the engine of the SDKs: it adds `"engine": "client"` to the users of `--users` itself. An
   environment is one namespace. Write a key `<namespace>/<token>` when a token opens several namespaces, and
   `<namespace>/no-token` when Flipt has no authentication. Browser SDKs that evaluate locally download every rule, so
   their token must be in `serverKeys`. A `<namespace>/no-token` in

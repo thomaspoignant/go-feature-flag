@@ -230,7 +230,7 @@ func TestLeftOut(t *testing.T) {
 	assert.Equal(t, []prove.Unreached{{Part: "rule 1 (left out)", Why: prove.NotFound}, hidden},
 		report.Flags["gate:flag"].Unreached)
 	assert.Contains(t, report.Flags["gate:flag"].NeverServed, "rule 1 (left out)")
-	report = run(t, "statsig", prove.Options{Raw: raw, Random: 300})
+	report = run(t, "statsig", prove.Options{Raw: raw, Random: 300, Aim: 10})
 	assert.True(t, report.Exact())
 	assert.Equal(t, []prove.Unreached{hidden}, report.Flags["gate:flag"].Unreached, "an aimed user is left out")
 }
@@ -267,7 +267,7 @@ func TestAim(t *testing.T) {
 			assert.True(t, report.Exact())
 			assert.False(t, report.AimStopped)
 			assert.Equal(t, tt.aimed, report.Aimed > 0)
-			assert.Equal(t, int64(300)+report.Aimed, report.Users, "the aimed users are compared like the others")
+			assert.Equal(t, int64(300)+report.Aimed+report.Beside, report.Users, "the aimed users are compared like the others")
 			assert.Equal(t, 2*report.Users, report.Answers, "on both paths")
 			assert.Equal(t, tt.want, report.Flags["flag"].NeverServed)
 		})

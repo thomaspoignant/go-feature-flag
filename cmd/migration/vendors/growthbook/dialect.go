@@ -103,6 +103,9 @@ func (*dialect) Nested(op string) bool {
 	return op == opPrerequisite || op == opElemMatch || op == opAll || op == opSize
 }
 
+// Remembers implements engine.Rememberer.
+func (*dialect) Remembers(*flagfile.File) (flags, segments bool) { return true, false }
+
 // Prepare implements engine.Dialect.
 func (*dialect) Prepare(ctx map[string]any) (any, error) { return plain(ctx), nil }
 

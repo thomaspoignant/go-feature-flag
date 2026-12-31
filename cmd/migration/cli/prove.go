@@ -141,6 +141,10 @@ func printReport(w io.Writer, r *prove.Report) {
 	if r.Aimed > 0 {
 		p("  aimed      %d of these users were built for a rule or an outcome that nobody had reached", r.Aimed)
 	}
+	if r.Values > 0 {
+		p("  values     %d of the %d values of the conditions were tried, %d users have one of them or one beside it",
+			r.ValuesTried, r.Values, r.Beside)
+	}
 	if r.NotCompared > 0 {
 		p("  skipped    %d answers could not be compared, they are not proven (see below)", r.NotCompared)
 	}
@@ -213,7 +217,7 @@ func printUnreached(w io.Writer, r *prove.Report) {
 			strings.Join(notCompared, "\n"))
 	}
 	if len(notFound)+len(notCompared) == 0 {
-		p("\nEvery rule and every outcome that a user can reach was exercised.")
+		p("\nEvery rule and every outcome that a user can reach was exercised at least once.")
 	}
 	if len(notFound) > 0 {
 		p("\nNo user was found for these parts, so they are not proven:\n%s", strings.Join(notFound, "\n"))

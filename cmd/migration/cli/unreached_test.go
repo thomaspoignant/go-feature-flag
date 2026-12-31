@@ -9,7 +9,7 @@ import (
 )
 
 func TestPrintUnreached(t *testing.T) {
-	const exercised = "Every rule and every outcome that a user can reach was exercised."
+	const exercised = "Every rule and every outcome that a user can reach was exercised at least once."
 	tests := []struct {
 		name          string
 		parts         []prove.Unreached

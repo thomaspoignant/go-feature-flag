@@ -6,6 +6,7 @@ package flagsmith
 
 import (
 	"bufio"
+	"bytes"
 	_ "embed" // the Python script
 	"encoding/json"
 	"errors"
@@ -15,12 +16,15 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine"
 	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/engine_eval"
 	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/environments"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/features"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/segments"
 	"github.com/Flagsmith/flagsmith-go-client/v5/trait"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -39,7 +43,22 @@ var (
 	_ prove.Reference  = Reference{}
 	_ prove.ReasonText = Reference{}
 	_ prove.Peer       = Reference{}
+	_ prove.Sender     = Reference{}
 )
+
+// Sends implements prove.Sender: a trait is a text, a number or a boolean.
+func (Reference) Sends(place []string, value any) bool {
+	_, isText := value.(string)
+	switch {
+	case len(place) == 1:
+		return isText && place[0] == "identifier" // the SDK has no way to give the key of an identity
+	case len(place) != 2 || place[0] != "traits": //nolint:mnd // "traits" and the name of one
+		return false
+	}
+	_, isNumber := value.(float64)
+	_, isBool := value.(bool)
+	return isText || isNumber || isBool
+}
 
 // Peer implements prove.Peer. The Go SDK and the Python core do not agree on the users whose place is exactly the
 // limit of a percentage, for example. By default our engine answers like the Python core, for the SDKs in remote
@@ -81,9 +100,51 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
 	}
-	context := engine_eval.MapEnvironmentDocumentToEvaluationContext(&env)
+	e := &evaluator{evaluate: evaluateGo(&env)}
+	if canSplit(raw, &env) {
+		alone := map[string]func(user map[string]any) (map[string]prove.Outcome, error){}
+		e.alone = func(flag string, user map[string]any) (map[string]prove.Outcome, error) {
+			if alone[flag] == nil {
+				alone[flag] = evaluateGo(only(&env, flag))
+			}
+			return alone[flag](user)
+		}
+	}
+	return e, nil
+}
+
+// canSplit tells if the answer of a feature only depends on its own states: no segment reads another feature.
+func canSplit(raw []byte, env *environments.EnvironmentModel) bool {
+	if env.Project == nil || bytes.Contains(raw, []byte("$.f")) || bytes.Contains(raw, []byte("$[")) {
+		return false
+	}
+	known := map[int]bool{}
+	for _, s := range env.Project.Segments {
+		if known[s.ID] {
+			return false // the last one with a number wins
+		}
+		known[s.ID] = true
+	}
+	return true
+}
+
+// only keeps what decides of one feature.
+func only(env *environments.EnvironmentModel, flag string) *environments.EnvironmentModel {
+	other := func(fs *features.FeatureStateModel) bool { return fs.Feature == nil || fs.Feature.Name != flag }
+	out, project := *env, *env.Project
+	out.FeatureStates = slices.DeleteFunc(slices.Clone(env.FeatureStates), other)
+	project.Segments = slices.DeleteFunc(slices.Clone(project.Segments), func(s *segments.SegmentModel) bool {
+		return !slices.ContainsFunc(s.FeatureStates, func(fs *features.FeatureStateModel) bool { return !other(fs) })
+	})
+	out.Project = &project
+	return &out
+}
+
+// evaluateGo answers with the Go SDK.
+func evaluateGo(env *environments.EnvironmentModel) func(user map[string]any) (map[string]prove.Outcome, error) {
+	context := engine_eval.MapEnvironmentDocumentToEvaluationContext(env)
 	without := engine_eval.RemoveIdentityFromContext(&context)
-	return &evaluator{evaluate: func(user map[string]any) (map[string]prove.Outcome, error) {
+	return func(user map[string]any) (map[string]prove.Outcome, error) {
 		ec := without
 		if id, ok := user["identifier"].(string); ok {
 			var traits []*trait.Trait //nolint:prealloc // nil without traits, like an application does
@@ -101,16 +162,18 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 			out[name] = outcome(f.Enabled, f.Value, f.Variant, f.Reason)
 		}
 		return out, nil
-	}}, nil
+	}
 }
 
 // evaluator remembers the last user, because both cores evaluate all the flags at once.
 type evaluator struct {
 	evaluate func(user map[string]any) (map[string]prove.Outcome, error)
-	close    func()
-	last     map[string]any
-	answers  map[string]prove.Outcome
-	err      error
+	// alone answers for one flag, and nil when it is not possible.
+	alone   func(flag string, user map[string]any) (map[string]prove.Outcome, error)
+	close   func()
+	last    map[string]any
+	answers map[string]prove.Outcome
+	err     error
 }
 
 // Evaluate implements prove.Evaluator.
@@ -122,11 +185,26 @@ func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 	if e.err != nil {
 		return prove.Outcome{Reason: "ERROR " + e.err.Error()}
 	}
-	out, ok := e.answers[flag]
-	if !ok {
-		return prove.Outcome{Reason: "NOT_FOUND"}
+	return found(e.answers, flag)
+}
+
+func found(answers map[string]prove.Outcome, flag string) prove.Outcome {
+	if out, ok := answers[flag]; ok {
+		return out
 	}
-	return out
+	return prove.Outcome{Reason: "NOT_FOUND"}
+}
+
+// Alone implements prove.Loner.
+func (e *evaluator) Alone() bool { return e.alone != nil }
+
+// EvaluateAlone implements prove.Loner.
+func (e *evaluator) EvaluateAlone(flag string, user map[string]any) prove.Outcome {
+	answers, err := e.alone(flag, user)
+	if err != nil {
+		return prove.Outcome{Reason: "ERROR " + err.Error()}
+	}
+	return found(answers, flag)
 }
 
 // Close implements prove.Evaluator.
