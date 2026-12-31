@@ -200,11 +200,11 @@ OpenFeature providers do not know these fields.
   values, and the conditions added since (dates, starts or ends with, arrays). These flags are left out, so the
   application uses its default value; the import prints a warning with the reason for each of them. The hashed values
   are common in ConfigCat: write them in clear in the flag file (`isOneOf` instead of `isOneOfHashed`) to serve them.
-- Statsig: wait for the independent check before you use it in production. The builders compared the original document
-  with ours in the Go, Node.js and Python SDKs, old and new, and in the browser SDK, without a difference; an earlier
-  version had passed their tests too and was wrong. The SDKs of Statsig do not always agree with each other: the import
-  warns, and each SDK keeps its own answers. A flag that was already disabled in Statsig has `disabledInStatsig` in its
-  extra fields: remove it for `disable: true` to apply to that flag.
+- Statsig: the answers of imported projects were checked independently in the Go, Node.js, Python and browser SDKs, not in
+  the others (Java, .NET, Ruby, PHP, phones). Do not edit a Statsig flag file by hand yet: some edits are accepted and give
+  other answers in some SDKs, and `disable: true` does not switch off a flag that was already disabled in Statsig until you
+  remove `disabledInStatsig` from its extra fields. The SDKs of Statsig do not always agree with each other: the import
+  warns, and each SDK keeps its own answers.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 
