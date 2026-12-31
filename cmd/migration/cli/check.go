@@ -64,6 +64,11 @@ func checkOne(cmd *cobra.Command, path string) error {
 		return err
 	}
 	cmd.Printf("%s: valid, %d flags, %d segments\n", path, len(file.Flags), len(file.Segments))
+	if d, ok := v.(vendors.Disagreer); ok {
+		for _, w := range d.Disagreements(file) {
+			cmd.Printf("  warning %s: %s\n", w.Flag, w.Message)
+		}
+	}
 	printNoOff(cmd, v, file)
 	return nil
 }

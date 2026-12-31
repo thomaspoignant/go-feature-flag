@@ -358,21 +358,15 @@ func (ev *evaluation) eval(flag string) *result {
 	case engine.ReasonOff:
 		r.rule, last = "disabled", -1
 	case engine.ReasonDefault:
-		r.rule = "default"
+		r.rule = ruleDefault
+		if _, ok := everybody(def); ok {
+			if r.passed = def.OffVariation != nil && a.Variation != *def.OffVariation; r.passed {
+				r.value = a.Value
+			}
+		}
 	case engine.ReasonRule:
 		last = a.Rule
-		rule := &def.Targeting[last]
-		r.rule, r.group = text(rule.Extra, "id"), text(rule.Extra, "groupName")
-		if v, ok := rule.Extra["isExperimentGroup"].(bool); ok {
-			r.experiment = &v
-		}
-		// Out of the percentage of the rule, the default value is served.
-		r.passed = def.OffVariation != nil && a.Variation != *def.OffVariation
-		if r.value = a.Value; r.passed {
-			ev.null(r, flag, last)
-		} else {
-			ev.null(r, flag, -1)
-		}
+		ev.matched(r, flag, def, &a)
 	}
 	for i := range last + 1 {
 		found, failed := ev.exposed(&def.Targeting[i])
@@ -397,6 +391,23 @@ func (ev *evaluation) eval(flag string) *result {
 	inner.exposures = unique(append(slices.Clone(r.exposures), inner.exposures...))
 	*r = inner
 	return r
+}
+
+// matched gives the answer of the rule that serves a user.
+func (ev *evaluation) matched(r *result, flag string, def *flagfile.Flag, a *engine.Answer) {
+	rule := &def.Targeting[a.Rule]
+	r.rule, r.group = text(rule.Extra, "id"), text(rule.Extra, "groupName")
+	if v, ok := rule.Extra["isExperimentGroup"].(bool); ok {
+		r.experiment = &v
+	}
+	// Out of the percentage of the rule, the default value is served.
+	gate := strings.HasPrefix(flag, prefixGate)
+	r.passed = def.OffVariation != nil && a.Variation != *def.OffVariation || rule.Split == nil && !gate
+	if r.value = a.Value; r.passed {
+		ev.null(r, flag, a.Rule)
+	} else {
+		ev.null(r, flag, -1)
+	}
 }
 
 // exposed lists the gates read by a rule. failed is true when the SDKs do not support one of its conditions.

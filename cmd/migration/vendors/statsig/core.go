@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
 // The official SDKs do not all give the same answers. The Go SDK has its own evaluation, and this service
@@ -72,6 +74,11 @@ func (im *importer) coreOperator(key, kind, op string, c *nativeCondition) {
 		pattern, isText := c.TargetValue.(string)
 		if _, err := regexp.Compile(pattern); !isText || err != nil || pattern == "" {
 			im.differf(key, "a regular expression that is empty, or that Go cannot read, does not match the same texts")
+			return
+		}
+		one := &flagfile.Condition{Op: op, Kind: kind, Attribute: string(c.Field), Values: []any{pattern}}
+		if err := regexProblem(one, nil); err != nil && err.Error() != "" {
+			im.differf(key, "%s", err)
 		}
 	case opEQ, opNEQ:
 		if kind == kindUserBucket || kind == kindTime {

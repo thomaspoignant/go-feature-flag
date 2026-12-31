@@ -66,7 +66,7 @@ func inline(t *testing.T, d map[string]any) map[string]any {
 // lastOnly keeps the last of the definitions with the same name, in the order of our document.
 func lastOnly(d map[string]any) map[string]any {
 	for _, group := range []string{"feature_gates", "dynamic_configs", "layer_configs"} {
-		list, ok := d[group].([]any)
+		list, ok := d["feature_gates"].([]any)
 		if !ok {
 			continue
 		}
@@ -131,11 +131,11 @@ func withoutNames(d map[string]any) {
 	}
 }
 
-// part finds a flag, its first rule or its condition in the /v1 document.
-func part(t *testing.T, raw []byte, group, where string) map[string]any {
+// part finds the first gate, its first rule or its condition in the /v1 document.
+func part(t *testing.T, raw []byte, where string) map[string]any {
 	t.Helper()
 	d := decode(t, raw)
-	list, _ := d[group].([]any)
+	list, _ := d["feature_gates"].([]any)
 	require.NotEmpty(t, list)
 	spec, _ := list[0].(map[string]any)
 	if where == "flag" {
@@ -207,7 +207,7 @@ func TestEditOriginal(t *testing.T) {
 			raw, err := statsig.Vendor{}.Render(file)
 			require.NoError(t, err)
 			for where, want := range map[string]map[string]any{"flag": tt.flag, "rule": tt.rule, "condition": tt.second} {
-				got := part(t, raw, "feature_gates", where)
+				got := part(t, raw, where)
 				for k, v := range want {
 					if v == absent {
 						assert.NotContains(t, got, k, where)

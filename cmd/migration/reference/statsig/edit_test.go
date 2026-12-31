@@ -173,6 +173,11 @@ func (e *editor) edit(file any) string {
 	for _, k := range []string{"/source", "/source/vendor", "/formatVersion"} {
 		delete(e.places, k)
 	}
+	if e.r.IntN(4) == 0 {
+		if what := e.usual(file); what != "" {
+			return what
+		}
+	}
 	kind := one(e.r, slices.Sorted(maps.Keys(e.places))...)
 	p := one(e.r, e.places[kind]...)
 	field := kind[strings.LastIndex(kind, "/")+1:]
@@ -217,6 +222,87 @@ func (e *editor) edit(file any) string {
 	p.set(v)
 	return did("replaced", v)
 }
+
+// usual does what people do the most: serve a variation to everybody, or write a regular expression.
+func (e *editor) usual(file any) string {
+	flags, _ := file.(object)["flags"].(object)
+	if len(flags) == 0 {
+		return ""
+	}
+	key := one(e.r, slices.Sorted(maps.Keys(flags))...)
+	f, _ := flags[key].(object)
+	variations, _ := f["variations"].(object)
+	if len(variations) == 0 {
+		return ""
+	}
+	name := one(e.r, slices.Sorted(maps.Keys(variations))...)
+	rules, _ := f["targeting"].([]any)
+	n := e.r.IntN(6)
+	if n > 1 && len(rules) == 0 {
+		n = 0
+	}
+	switch n {
+	case 0:
+		f["defaultRule"] = object{"variation": name}
+		return "defaultRule for everybody = " + name + " of " + key
+	case 1:
+		f["defaultRule"] = object{"split": object{"method": "statsig-percentage", "attribute": "userID", "salt": "x",
+			"buckets": []any{object{"variation": name, "weight": 40.0}}}}
+		return "defaultRule for some = " + name + " of " + key
+	}
+	rule, _ := one(e.r, rules...).(object)
+	if n == 2 {
+		delete(rule, "split")
+		delete(rule, "flag")
+		rule["variation"] = name
+		return "rule without split = " + name + " of " + key
+	}
+	c := object{"op": "str_matches", "attribute": one(e.r, "word", "email", "locale"), "values": []any{randomPattern(e.r)}}
+	switch e.r.IntN(8) {
+	case 0:
+		c["attribute"], c["contextKind"] = "tier", "environment_field"
+	case 1:
+		c["attribute"], c["contextKind"] = "stableID", "unit_id"
+	case 2:
+		c["attribute"], c["contextKind"] = "country", "ip_based"
+	}
+	rule["if"] = c
+	if e.r.IntN(3) == 0 {
+		present := object{"op": "str_contains_any", "attribute": c["attribute"], "values": []any{""}}
+		rule["if"] = object{"all": []any{present, c}}
+	}
+	return "regular expression = " + text(rule["if"]) + " of " + key
+}
+
+func randomPattern(r *rand.Rand) string {
+	if r.IntN(2) == 0 {
+		return one(r, patterns...)
+	}
+	out := ""
+	for range 1 + r.IntN(5) {
+		out += one(r, patternParts...)
+	}
+	return out
+}
+
+//nolint:gochecknoglobals
+var (
+	patterns = []string{
+		".", ".*", `^\w+$`, "[^a]", "pro|", `\d+`, `^\S+@\S+$`, `@corp\.com$`, `\bpro\b`, "p{,3}", "[]a]", "[a&&b]", `\<`, `[\d-x]`,
+		`\x{41}`, `(?i)^pro`, `(?i)k|s`, `[[:alpha:]]+`, `\pL`, `\p{Greek}`, "^$", "u", "null", "^und", "l$", `[\w.-]+`, `[^\w]`, `[^\W]`,
+		`^[a-z-9]$`, `\Apro\z`, `(?s)^.$`, "(?m)^a$", `(?P<name>a)\-b`, `a\/b`, `\@`, `\#`, `\ `, "(a|b)*c?", "[😀a]", "😀+", "^.$", "[é-ü]",
+		`^.{1,3}$`, `[\s_]`, `\x00`, "[^&~-]", "a{2}", "(?U)a+", `\Qa.b\E`, `[+--]`, `[\]\[]`, "^(a|ab)$", "(?i)É", "x*", "(|a)b", `\101`,
+	}
+	patternParts = []string{
+		"a", "b", "é", "1", ".", `\w`, `\d`, `\s`, `\W`, `\D`, "[^a]", `[\w-]`, `[\d-x]`, "[a&&b]", "[]a]", "[^]a]", `\-`, `\.`, "{,3}", "{2}",
+		"?", "*", "+", "(?:a|b)", "|", "^", "$", " ", "/", "#", "&", "~", "-", "<", "(?i)k", "[a-c]", "_", "(1)", "[[]", "[~~]", "[a--b]",
+	}
+	words = []string{
+		"abc", "é", "É", "null", "undefined", "pro", "pro plan", "a-b", "1", "\u0661", "\u00a0", "a b", "x", "\u212a", "\u017f", "&", "p{,3}",
+		"]a]", "<", "A", "_", "-", "ab1_é", "user@corp.com", "ppp", "a\tb", "\v", "\r", "a.b", "ab", "aa", "a/b", "#", "[", "~", "K", "k", "α",
+		"😀", "a😀", "a\n", "a\nb", "\n", "\u2028", "None",
+	}
+)
 
 func text(v any) string {
 	data, _ := json.Marshal(v)
@@ -303,6 +389,9 @@ func (c *checker) load(r *rand.Rand, data []byte, contexts ...[]byte) (*version,
 		user := ordinary(next(r))
 		if user == nil {
 			continue
+		}
+		if custom, _ := user["custom"].(object); custom != nil && r.IntN(4) > 0 {
+			custom["word"] = one(r, words...)
 		}
 		var ours []any
 		for _, key := range v.Flags {
@@ -513,7 +602,9 @@ func (v *version) used(flag string, seen map[string]bool, visit func(c *flagfile
 	}
 	seen[flag] = true
 	for _, r := range f.Targeting {
-		visit(&flagfile.Condition{Attribute: r.Split.Attribute, Kind: "unit_id"})
+		if r.Split != nil {
+			visit(&flagfile.Condition{Attribute: r.Split.Attribute, Kind: "unit_id"})
+		}
 		v.used(r.Flag, seen, visit)
 		if r.If == nil {
 			continue
@@ -561,6 +652,10 @@ func (v *version) known(sdk, flag string, user object) string {
 			why = "the attribute compared with a version is not a version"
 		case c.Op == "str_matches" && !isText:
 			why = "the attribute compared with a regular expression is not a text"
+		case c.Op == "str_matches" && sdk == "legacy python" && strings.HasSuffix(s, "\n"):
+			why = "it also finds the end of a text before a last line break"
+		case c.Op == "str_matches" && sdk == "legacy node" && strings.ContainsFunc(s, func(r rune) bool { return r > 0xffff }):
+			why = "an emoji is two characters for its regular expressions"
 		case slices.Contains([]string{"gt", "gte", "lt", "lte"}, c.Op) && !isNumber:
 			why = "the attribute compared with a number is not a number"
 		case slices.Contains([]string{"before", "after", "on"}, c.Op) && !isNumber:
@@ -650,11 +745,8 @@ func plain(t *testing.T, file *flagfile.File) []byte {
 	return data
 }
 
-// TestRandomEdits changes any field of random flag files. The service then gives the same answers as the official SDKs
-// connected to it, or refuses the file. MIGRATION_ENVIRONMENTS is the number of files, MIGRATION_SEED the first one,
-// MIGRATION_EDITS the number of edits of each, and MIGRATION_VERBOSE lists what was refused.
-func TestRandomEdits(t *testing.T) {
-	vendors.Register(statsig.Vendor{})
+func newChecker(t *testing.T) *checker {
+	t.Helper()
 	c := &checker{t: t, count: map[string]int{}, refused: map[string]int{}, kinds: map[string]int{}}
 	if p := os.Getenv(nodeEnv); p != "" {
 		c.sdks = append(c.sdks, startSDK(t, "legacy node", "node", "testdata/sdk.cjs", "legacy", p),
@@ -664,6 +756,29 @@ func TestRandomEdits(t *testing.T) {
 		c.sdks = append(c.sdks, startSDK(t, "legacy python", p, "testdata/sdk.py", "legacy"),
 			startSDK(t, "python core", p, "testdata/sdk.py", "core"))
 	}
+	return c
+}
+
+func (c *checker) print() {
+	for _, k := range slices.Sorted(maps.Keys(c.count)) {
+		c.t.Logf("%9d %s", c.count[k], k)
+	}
+	c.t.Logf("%d reasons to refuse, %d kinds of differences", len(c.refused), len(c.kinds))
+	if os.Getenv("MIGRATION_VERBOSE") != "" {
+		for _, m := range []map[string]int{c.refused, c.kinds} {
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				c.t.Logf("%6d %s", m[k], k)
+			}
+		}
+	}
+}
+
+// TestRandomEdits changes any field of random flag files. The service then gives the same answers as the official SDKs
+// connected to it, or refuses the file. MIGRATION_ENVIRONMENTS is the number of files, MIGRATION_SEED the first one,
+// MIGRATION_EDITS the number of edits of each, and MIGRATION_VERBOSE lists what was refused.
+func TestRandomEdits(t *testing.T) {
+	vendors.Register(statsig.Vendor{})
+	c := newChecker(t)
 	first, files := reference.Size("MIGRATION_SEED", 0), reference.Size("MIGRATION_ENVIRONMENTS", 40)
 	edits := reference.Size("MIGRATION_EDITS", 12)
 	start := time.Now()
@@ -694,20 +809,68 @@ func TestRandomEdits(t *testing.T) {
 		}
 	}
 	c.compare()
-	for _, k := range slices.Sorted(maps.Keys(c.count)) {
-		t.Logf("%9d %s", c.count[k], k)
-	}
-	t.Logf("%d reasons to refuse, %d kinds of differences, %s", len(c.refused), len(c.kinds), time.Since(start).Round(1e9))
-	if os.Getenv("MIGRATION_VERBOSE") != "" {
-		for _, m := range []map[string]int{c.refused, c.kinds} {
-			for _, k := range slices.Sorted(maps.Keys(m)) {
-				t.Logf("%6d %s", m[k], k)
-			}
-		}
-	}
+	c.print()
+	t.Log(time.Since(start).Round(1e9))
 	if !t.Failed() {
 		require.Greater(t, c.count["edits accepted"], files*edits/5, "too few files are compared")
 	}
+}
+
+// TestRegularExpressions compares each random pattern that is accepted on all the words, and without the attribute.
+func TestRegularExpressions(t *testing.T) {
+	vendors.Register(statsig.Vendor{})
+	c := newChecker(t)
+	r := rand.New(rand.NewPCG(uint64(reference.Size("MIGRATION_SEED", 0)), 79))
+	users := append(make([]object, 0, 1+len(words)), object{"userID": "a"})
+	for _, w := range words {
+		users = append(users, object{"userID": "a", "custom": object{"word": w}})
+	}
+	for range reference.Size("MIGRATION_ENVIRONMENTS", 3) {
+		v := &version{Users: users, odd: map[string]bool{}, file: &flagfile.File{FormatVersion: 1, Flags: map[string]*flagfile.Flag{}}}
+		v.file.Source.Vendor = "statsig"
+		for i := range 200 {
+			pattern := flagfile.Condition{Op: "str_matches", Attribute: "word", Values: []any{randomPattern(r)}}
+			present := flagfile.Condition{Op: "str_contains_any", Attribute: "word", Values: []any{""}}
+			condition := &pattern
+			if i%2 == 0 {
+				condition = &flagfile.Condition{All: []flagfile.Condition{present, pattern}}
+			}
+			key := fmt.Sprintf("gate:%d", i)
+			v.file.Flags[key] = &flagfile.Flag{
+				Variations: map[string]any{"on": true, "off": false}, OffVariation: flagfile.Ptr("off"),
+				DefaultRule: &flagfile.Rule{Variation: flagfile.Ptr("off")},
+				Targeting:   []flagfile.Rule{{If: condition, Variation: flagfile.Ptr("on"), Name: text(pattern.Values)}},
+			}
+			c.count["patterns"]++
+			if _, err := (statsig.Vendor{}).Render(v.file); err != nil {
+				c.count["patterns refused"]++
+				c.refused[reason(err)]++
+				delete(v.file.Flags, key)
+				continue
+			}
+			v.Flags = append(v.Flags, key)
+		}
+		document, err := statsig.Vendor{}.Render(v.file)
+		require.NoError(t, err)
+		official, err := reference.Reference{}.New(document)
+		require.NoError(t, err)
+		en, err := vendors.NewEngine(v.file)
+		require.NoError(t, err)
+		for _, u := range users {
+			ours := make([]any, 0, len(v.Flags))
+			for _, key := range v.Flags {
+				a := en.Evaluate(key, u)
+				ours = append(ours, a.Value)
+				require.Equal(t, official.Evaluate(key, u), reference.Reference{}.Normalize(v.file, key, a), "%s for %s",
+					v.file.Flags[key].Targeting[0].Name, text(u))
+			}
+			v.ours = append(v.ours, ours)
+		}
+		official.Close()
+		c.waiting = append(c.waiting, v)
+		c.compare()
+	}
+	c.print()
 }
 
 func (c *checker) edit(r *rand.Rand, i int, data []byte) {

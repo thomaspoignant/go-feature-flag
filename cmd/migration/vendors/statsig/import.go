@@ -40,16 +40,17 @@ const (
 
 // Operators of a Statsig condition that are needed in several places.
 const (
-	opGT         = "gt"
-	opGTE        = "gte"
-	opLT         = "lt"
-	opLTE        = "lte"
-	opEQ         = "eq"
-	opNEQ        = "neq"
-	opStrMatches = "str_matches"
-	opBefore     = "before"
-	opAfter      = "after"
-	opOn         = "on" // the same day
+	opGT             = "gt"
+	opGTE            = "gte"
+	opLT             = "lt"
+	opLTE            = "lte"
+	opEQ             = "eq"
+	opNEQ            = "neq"
+	opStrMatches     = "str_matches"
+	opStrContainsAny = "str_contains_any"
+	opBefore         = "before"
+	opAfter          = "after"
+	opOn             = "on" // the same day
 )
 
 // Texts of the values of a document.

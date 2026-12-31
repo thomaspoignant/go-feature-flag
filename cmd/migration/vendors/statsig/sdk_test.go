@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -319,7 +320,14 @@ func TestInitialize(t *testing.T) {
 		}
 		raw, err := json.Marshal(d)
 		require.NoError(t, err)
-		url, _ := service(t, raw)
+		file, _, err := statsig.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		if seed%2 == 1 {
+			forEverybody(r, file)
+			raw, err = statsig.Vendor{}.Render(file)
+			require.NoError(t, err)
+		}
+		url := serveFile(t, file)
 		want, err := reference.NewClient(raw)
 		require.NoError(t, err)
 		users, err := reference.Reference{}.Contexts(raw)
@@ -379,6 +387,32 @@ func TestInitialize(t *testing.T) {
 	}
 	t.Logf("%d answers compared, %d users skipped", compared, skipped)
 	assert.Greater(t, compared, 10*skipped)
+}
+
+// forEverybody writes rules and default rules that serve a variation, without split. The importer never does. The flags
+// that Statsig wrote in a way that cannot be edited do not change.
+func forEverybody(r *rand.Rand, file *flagfile.File) {
+	for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
+		if strings.HasPrefix(key, "autotune:") {
+			continue
+		}
+		before, edited := file.Flags[key], *file.Flags[key]
+		f := &edited
+		f.Targeting = slices.Clone(f.Targeting)
+		file.Flags[key] = f
+		names := slices.Sorted(maps.Keys(f.Variations))
+		if r.IntN(2) == 0 {
+			f.DefaultRule = &flagfile.Rule{Variation: &names[r.IntN(len(names))]}
+		}
+		for i := range f.Targeting {
+			if rule := &f.Targeting[i]; r.IntN(4) == 0 && rule.Extra["asImported"] == nil && rule.Flag == "" {
+				rule.Variation, rule.Split = &names[r.IntN(len(names))], nil
+			}
+		}
+		if _, err := (statsig.Vendor{}).Render(file); err != nil {
+			file.Flags[key] = before
+		}
+	}
 }
 
 func sdkHash(name string) string {

@@ -261,7 +261,21 @@ func TestEdit(t *testing.T) {
 		{"any", func(f *flagfile.Flag) {
 			f.Targeting[0].If = &flagfile.Condition{Any: []flagfile.Condition{*f.Targeting[0].If}}
 		}, "", `"all"`},
-		{"other default", func(f *flagfile.Flag) { f.DefaultRule.Variation = flagfile.Ptr("Control") }, "", "defaultRule"},
+		{"other default", func(f *flagfile.Flag) {
+			f.Targeting, f.DefaultRule.Variation = nil, flagfile.Ptr("Control")
+		}, "red", ""},
+		{"other default, switched off", func(f *flagfile.Flag) {
+			f.Disable, f.DefaultRule.Variation = true, flagfile.Ptr("Control")
+		}, "grey", ""},
+		{"percentage for the others", func(f *flagfile.Flag) {
+			f.DefaultRule, f.Targeting = &flagfile.Rule{Split: f.Targeting[0].Split}, nil
+		}, "red", ""},
+		{"default with a condition", func(f *flagfile.Flag) {
+			f.DefaultRule = &flagfile.Rule{Variation: flagfile.Ptr("Control"), Name: "x", OnMiss: flagfile.OnMissOff}
+		}, "", "defaultRule only has"},
+		{"no split", func(f *flagfile.Flag) {
+			f.Targeting[0].Split, f.Targeting[0].Variation = nil, flagfile.Ptr("Control")
+		}, "red", ""},
 		{"no salt", func(f *flagfile.Flag) { f.Targeting[0].Split.Salt = "" }, "", "salt"},
 		{"two buckets", func(f *flagfile.Flag) {
 			s := f.Targeting[0].Split

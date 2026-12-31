@@ -94,6 +94,12 @@ type NextRenderer interface {
 	RenderNext(file *flagfile.File, previous []byte) ([]byte, error)
 }
 
+// Disagreer is implemented by the vendors that keep, in a flag edited after the import, parts that their official SDKs
+// do not read alike. The answers did not change with the edit, but the person who edits must know.
+type Disagreer interface {
+	Disagreements(file *flagfile.File) []Warning
+}
+
 // Served is an environment served to SDKs.
 type Served interface {
 	Name() string

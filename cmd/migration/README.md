@@ -225,7 +225,18 @@ OpenFeature providers do not know these fields.
   shared core give different answers; an attribute that is not of the type of its condition (a text compared with a
   number, a number with a version) can match in some SDKs only, or fail the whole flag in the older Python SDK; the older
   Node.js SDK also finds an id or an environment written with other capital letters; two times in the same second are
-  equal for the Go SDK; each SDK has its own table of browsers and countries.
+  equal for the Go SDK; each SDK has its own table of browsers and countries. With a regular expression, the older
+  Python SDK ignores a line break at the end of the attribute, and the older Node.js SDK counts an emoji as two
+  characters and never matches 1,000 characters or more.
+- Statsig, a flag edited after the import keeps the conditions that you do not touch, also those that the SDKs never read
+  alike. The common one is "before DATE" alone: users without the attribute match in the Go SDK only. Add
+  `{op: after, attribute: ..., values: [100000000000]}` to the same `all` to make them agree.
+- Statsig, regular expressions (`str_matches`) edited by hand mean what they mean in Go, and the SDKs receive an equal
+  one that they all read alike: `\w`, `\d` and `\s` are sent as lists of characters. Refused: `\b`, `(?m)`, long lists such
+  as `\pL`, and a pattern that matches an empty text, unless `{op: str_contains_any, attribute: ..., values: [""]}` is in
+  the same `all`, to leave out the users without the attribute.
+- Statsig, `defaultRule` can serve another variation than `offVariation`, and a rule can have a `variation` without
+  `split`: the SDKs receive a last rule for everybody named `default`, and a rule for 100% of the users.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

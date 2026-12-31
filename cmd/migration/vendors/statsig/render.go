@@ -245,14 +245,22 @@ func (d *document) specText(key string, f *flagfile.Flag, wrongType bool) (json.
 		return nil, err
 	}
 	text, err := write(n, f.Extra, knownSpec)
-	if err != nil || len(f.Targeting) == 0 {
+	last, more := everybody(f)
+	if err != nil || len(f.Targeting) == 0 && !more {
 		return text, err
 	}
-	rules := make([]json.RawMessage, len(f.Targeting))
+	rules := make([]json.RawMessage, len(f.Targeting), len(f.Targeting)+1)
 	for i := range f.Targeting {
 		if rules[i], err = d.rule(key, wrongType, f, &f.Targeting[i]); err != nil {
 			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
+	}
+	if more {
+		text, err := d.rule(key, false, f, last)
+		if err != nil {
+			return nil, fmt.Errorf("defaultRule: %w", err)
+		}
+		rules = append(rules, text)
 	}
 	spec := fieldsOf(text)
 	if spec["rules"], err = json.Marshal(rules); err != nil {
@@ -437,13 +445,53 @@ func renderSpec(name string, f *flagfile.Flag, prefix string) (nativeSpec, error
 		return s, err
 	}
 	d := f.DefaultRule
-	if d == nil || d.Split != nil || d.Flag != "" || d.Variation == nil || *d.Variation != *f.OffVariation {
-		return s, errors.New("defaultRule must give the same variation as offVariation, add a last rule instead")
+	if d == nil || d.Variation == nil && d.Split == nil {
+		return s, errors.New("defaultRule needs a variation, or a split")
 	}
-	if d.If != nil || d.Kind != "" || d.OnMiss != "" || len(d.Extra) > 0 {
-		return s, errors.New("defaultRule only has a variation")
+	if d.If != nil || d.Kind != "" || d.OnMiss != "" || d.Flag != "" || len(d.Extra) > 0 {
+		return s, errors.New("defaultRule only has a variation, or a split")
 	}
 	return s, nil
+}
+
+// ruleDefault is the id that the SDKs give when no rule matches.
+const ruleDefault = "default"
+
+// everybody gives the last rule of the document when defaultRule does not serve offVariation: Statsig has nothing else
+// for the users that match no rule. Its id is the one that the SDKs give in this case.
+func everybody(f *flagfile.Flag) (*flagfile.Rule, bool) {
+	d := f.DefaultRule
+	if d == nil || d.Split == nil && (d.Variation == nil || f.OffVariation != nil && *d.Variation == *f.OffVariation) {
+		return nil, false
+	}
+	r := *d
+	r.Extra, r.OnMiss = map[string]any{"id": ruleDefault}, flagfile.OnMissOff
+	if r.Name == "" {
+		r.Name = ruleDefault
+	}
+	return &r, true
+}
+
+// splitOf gives the percentage of a rule. A variation without split is for everybody.
+func splitOf(f *flagfile.Flag, r *flagfile.Rule, gate bool) (*flagfile.Split, error) {
+	if r.Variation != nil && r.Split == nil && (r.OnMiss == "" || r.OnMiss == flagfile.OnMissOff) {
+		s := &flagfile.Split{
+			Method: methodPercentage, Attribute: fieldUserID, Salt: ruleDefault,
+			Buckets: []flagfile.Bucket{{Variation: *r.Variation, Weight: 100}},
+		}
+		if gate && f.Variations[*r.Variation] == false {
+			s.Buckets[0].Weight = 0
+		}
+		return s, nil
+	}
+	if r.Split == nil || r.Split.Method != methodPercentage || len(r.Split.Buckets) != 1 || r.Variation != nil {
+		return nil, fmt.Errorf("a Statsig rule needs a variation, or a split %q with one bucket", methodPercentage)
+	}
+	if r.OnMiss != flagfile.OnMissOff {
+		return nil, fmt.Errorf("a Statsig rule with a split needs onMiss: %q, the next rules are never read after it",
+			flagfile.OnMissOff)
+	}
+	return r.Split, nil
 }
 
 func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, error) {
@@ -451,23 +499,24 @@ func renderRule(f *flagfile.Flag, r *flagfile.Rule, gate bool) (nativeRule, erro
 	if err := fromExtra(r.Extra, &n.nativeRuleSettings); err != nil {
 		return n, fmt.Errorf("extra: %w", err)
 	}
-	if r.Split == nil || r.Split.Method != methodPercentage || len(r.Split.Buckets) != 1 ||
-		r.OnMiss != flagfile.OnMissOff || r.Variation != nil {
-		return n, fmt.Errorf("a Statsig rule needs a split %q with one bucket, and onMiss: %q",
-			methodPercentage, flagfile.OnMissOff)
+	split, err := splitOf(f, r, gate)
+	if err != nil {
+		return n, err
 	}
-	b := r.Split.Buckets[0]
-	if r.Kind != "" || r.Split.Kind != "" || r.Split.Seed != nil || len(r.Split.Extra)+len(b.Extra) > 0 {
+	b := split.Buckets[0]
+	if r.Kind != "" || split.Kind != "" || split.Seed != nil || len(split.Extra)+len(b.Extra) > 0 {
 		return n, errors.New("a Statsig rule has no kind, and its split no contextKind, seed or extra field")
 	}
-	salt := r.Split.Salt
-	n.Salt, n.IDType, n.PassPercentage = &salt, orUserID(r.Split.Attribute), b.Weight
+	salt := split.Salt
+	n.Salt, n.IDType, n.PassPercentage = &salt, orUserID(split.Attribute), b.Weight
 	if salt == "" && n.ID != "" {
 		return n, errors.New("the split needs a salt; Statsig uses the id of the rule when it has none")
 	}
-	var err error
 	if n.ReturnValue, err = variation(f, &b.Variation, gate); err != nil {
 		return n, err
+	}
+	if gate && r.Split == nil {
+		n.ReturnValue = json.RawMessage(jsonTrue) // a rule that gives false is for 0% of the users
 	}
 	if gate && string(n.ReturnValue) != jsonTrue {
 		return n, errors.New("a rule of a gate must give true, use a weight of 0 to give false")
@@ -503,7 +552,7 @@ func (d *document) conditions(key string, c *flagfile.Condition) ([]json.RawMess
 	if len(list) == 0 {
 		return []json.RawMessage{publicCondition()}, nil
 	}
-	out := make([]json.RawMessage, len(list))
+	out := make([]json.RawMessage, 0, len(list))
 	for i, one := range list {
 		ours, err := conditionText(one)
 		if err != nil {
@@ -511,10 +560,24 @@ func (d *document) conditions(key string, c *flagfile.Condition) ([]json.RawMess
 		}
 		word, problem := d.conditionProblem(key, one, list)
 		native, sealed := restore(ours, one.Extra, key, word)
-		if !sealed && problem != nil {
+		var rewrite *rewriteError
+		if !sealed && errors.As(problem, &rewrite) {
+			written := *one
+			written.Values = []any{rewrite.pattern}
+			if native, err = conditionText(&written); err != nil {
+				return nil, err
+			}
+			if rewrite.present {
+				guard, err := conditionText(present(one))
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, guard)
+			}
+		} else if !sealed && problem != nil {
 			return nil, fmt.Errorf("condition %d: %w", i+1, problem)
 		}
-		out[i] = native
+		out = append(out, native)
 	}
 	return out, nil
 }

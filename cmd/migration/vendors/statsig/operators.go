@@ -18,7 +18,7 @@ type operator func(v any, now time.Time) bool
 //nolint:gochecknoglobals
 var listOperators = []string{
 	opAny, opNone, "any_case_sensitive", "none_case_sensitive", "str_starts_with_any", "str_ends_with_any",
-	"str_contains_any", "str_contains_none", "array_contains_any", "array_contains_none", "array_contains_all",
+	opStrContainsAny, "str_contains_none", "array_contains_any", "array_contains_none", "array_contains_all",
 	"not_array_contains_all",
 }
 
@@ -87,7 +87,7 @@ func listOperator(op string, values []any, isList bool) operator {
 		return anyString(values, true, true, strings.HasPrefix)
 	case "str_ends_with_any":
 		return anyString(values, true, true, strings.HasSuffix)
-	case "str_contains_any":
+	case opStrContainsAny:
 		return anyString(values, true, true, strings.Contains)
 	case "str_contains_none":
 		return anyString(values, true, false, strings.Contains)

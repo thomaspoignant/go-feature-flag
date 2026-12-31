@@ -99,3 +99,31 @@ func TestCheckRenamedSegment(t *testing.T) {
 	assert.Contains(t, out, "only the text of the reason differs")
 	assert.Contains(t, out, `(reason "`)
 }
+
+// TestCheckEditedStatsig edits a flag next to a condition that the SDKs of Statsig do not read alike.
+func TestCheckEditedStatsig(t *testing.T) {
+	document := `{"has_updates":true,"time":1,"feature_gates":[{"name":"g","type":"feature_gate","salt":"s","enabled":true,
+		"defaultValue":false,"idType":"userID","entity":"feature_gate","rules":[{"name":"new","id":"r1","salt":"r","groupName":"new",
+		"passPercentage":100,"returnValue":true,"idType":"userID","conditions":[{"type":"user_field","field":"signup",
+		"operator":"before","targetValue":1767225600000,"idType":"userID","additionalValues":{}}]}]}],
+		"dynamic_configs":[],"layer_configs":[]}`
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "production.json")
+	require.NoError(t, os.WriteFile(raw, []byte(document), 0o600))
+	_, err := run(t, "import", "statsig", "--input", raw, "--out", dir)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "production.yaml")
+	const warning = "the SDKs still do not agree on rule 1"
+	out, err := run(t, "check", path)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, warning)
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	edited := strings.Replace(string(data), "weight: 100", "weight: 50", 1)
+	require.NotEqual(t, string(data), edited)
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0o600))
+	out, err = run(t, "check", path)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, warning)
+}

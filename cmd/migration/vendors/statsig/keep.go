@@ -97,6 +97,9 @@ func (d *document) keepSpec(key string, f *flagfile.Flag, s *nativeSpec) error {
 		keep(&f.Extra, s.text, ours)
 	}
 	protect(&f.Extra, ours, key, "", specProblem(f))
+	if f.Extra[extraSeal] == nil && hasSealedPart(f) {
+		set(&f.Extra, extraSeal, sealOf(f.Extra, ours, key, "")) // tells if the flag was edited, see Disagreements
+	}
 	return nil
 }
 

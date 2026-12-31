@@ -149,10 +149,11 @@ func checkOtherSDKs(extra map[string]any) error {
 }
 
 func specProblem(f *flagfile.Flag) error {
+	_, served := everybody(f)
 	switch {
 	case f.Extra[extraNewLayers] == true:
 		return fmt.Errorf("only some SDKs read the extra field %q: remove it", extraNewLayers)
-	case f.Extra[extraDisabled] == true && len(f.Targeting) > 0:
+	case f.Extra[extraDisabled] == true && (len(f.Targeting) > 0 || served):
 		return fmt.Errorf(`it was disabled in Statsig, and some SDKs still serve its rules: write "disable: true" to `+
 			`switch it off in every SDK, or remove the extra field %q to enable it`, extraDisabled)
 	}
@@ -212,8 +213,8 @@ func (d *document) ruleProblem(key string, r *flagfile.Rule) (string, error) {
 			return word, err
 		}
 	}
-	if w := r.Split.Buckets[0].Weight; w < 0 || w > 100 {
-		return "", fmt.Errorf("the weight %v is not between 0 and 100", w)
+	if r.Split != nil && (r.Split.Buckets[0].Weight < 0 || r.Split.Buckets[0].Weight > 100) {
+		return "", fmt.Errorf("the weight %v is not between 0 and 100", r.Split.Buckets[0].Weight)
 	}
 	return "", countProblem(r.Extra, "samplingRate", math.MaxInt32)
 }
@@ -246,6 +247,17 @@ func (d *document) conditionProblem(key string, c *flagfile.Condition, all []*fl
 	if err := sourceProblem(c); err != nil {
 		return "", err
 	}
+	if c.Kind == kindTime || c.Kind == kindUserBucket {
+		return "", valuesProblem(c)
+	}
+	if c.Op == opStrMatches {
+		return "", regexProblem(c, all)
+	}
+	if isPresent(c) && slices.ContainsFunc(all, func(x *flagfile.Condition) bool {
+		return x.Op == opStrMatches && sameSource(x, c)
+	}) {
+		return "", nil
+	}
 	return "", valuesProblem(c)
 }
 
@@ -260,7 +272,6 @@ var (
 	agentFields = []string{
 		"os_name", "osname", "os_version", "osversion", "browser_name", "browsername", "browser_version", "browserversion",
 	}
-	onlyGo      = regexp.MustCompile(`\(\?[^:]|\[\[:|\\[AzZQEpPCa]`)
 	versionText = regexp.MustCompile(`^\d{1,9}(\.\d{1,9})*(-.*)?$`)
 )
 
@@ -296,10 +307,18 @@ func sourceProblem(c *flagfile.Condition) error {
 	return nil
 }
 
-func appProblem(c *flagfile.Condition) error {
+// missingProblem refuses the text that the older Node SDK finds when there is no value.
+func missingProblem(c *flagfile.Condition) error {
+	if c.Op != opAny && c.Op != opNone && !strings.HasSuffix(c.Op, "_case_sensitive") {
+		return nil
+	}
+	missing := "undefined"
+	if c.Kind == kindTargetApp || c.Kind == kindUA || c.Kind == kindIP {
+		missing = jsonNull
+	}
 	for _, v := range c.Values {
-		if app, _ := v.(string); slices.Contains([]string{jsonNull, "undefined", "none"}, strings.ToLower(app)) {
-			return fmt.Errorf("%q is not the id of an app: older SDKs read it as no app", app)
+		if s, _ := v.(string); strings.EqualFold(s, missing) {
+			return fmt.Errorf("the text %q in a list also means no value at all in the older Node SDK: remove it", s)
 		}
 	}
 	return nil
@@ -314,10 +333,9 @@ func valuesProblem(c *flagfile.Condition) error {
 		}
 	case kindUserBucket:
 		return bucketProblem(c)
-	case kindTargetApp:
-		if err := appProblem(c); err != nil {
-			return err
-		}
+	}
+	if err := missingProblem(c); err != nil {
+		return err
 	}
 	if slices.Contains(listOperators, c.Op) {
 		return listProblem(c)
@@ -339,13 +357,6 @@ func valuesProblem(c *flagfile.Condition) error {
 		_, err := strconv.ParseFloat(text, 64)
 		if !isNumber && (!isText || text == "" || err == nil || text == jsonTrue || text == jsonFalse) {
 			return fmt.Errorf("%q needs a number, or a text that is not a number; use %q for the others", c.Op, opAny)
-		}
-	case opStrMatches:
-		if _, err := regexp.Compile(text); text == "" || err != nil {
-			return fmt.Errorf("%q needs a regular expression that is valid in Go", c.Op)
-		}
-		if part := onlyGo.FindString(text); part != "" {
-			return fmt.Errorf("not all languages have %q in their regular expressions", part)
 		}
 	default:
 		if !strings.HasPrefix(c.Op, "version_") || !slices.Contains(knownOperators, c.Op) {

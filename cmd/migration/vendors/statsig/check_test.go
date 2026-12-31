@@ -76,7 +76,11 @@ func TestHandWritten(t *testing.T) {
 		{"unknown operator", `{op: contains, attribute: a, values: [x]}`, `operator "contains" does not exist`},
 		{"other name", `{op: any, attribute: user_id, values: [x]}`, `write the attribute "userID"`},
 		{"other letters", `{op: version_gt, attribute: appversion, values: ["1"]}`, `write the attribute "appVersion"`},
-		{"no app", `{op: none, contextKind: target_app, values: ["null"]}`, "not the id of an app"},
+		{"no app", `{op: none, contextKind: target_app, values: ["null"]}`, "no value at all"},
+		{"undefined", `{op: any, attribute: a, values: [Undefined]}`, "no value at all"},
+		{"null is a text", `{op: any, attribute: a, values: ["null"]}`, ""},
+		{"no browser", `{op: any, contextKind: ua_based, attribute: browser_name, values: ["null"]}`, "no value at all"},
+		{"empty text", `{op: str_contains_any, attribute: a, values: [""]}`, "empty"},
 		{"number in a list", `{op: any, attribute: a, values: [42]}`, "add quotes"},
 		{"version", `{op: version_gt, attribute: appVersion, values: ["1.2"]}`, ""},
 		{"version as a number", `{op: version_gt, attribute: appVersion, values: [1.2]}`, "between quotes"},
@@ -94,7 +98,7 @@ func TestHandWritten(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, "feature_gate", part(t, raw, "feature_gates", "flag")["entity"])
+			assert.Equal(t, "feature_gate", part(t, raw, "flag")["entity"])
 		})
 	}
 
@@ -122,7 +126,105 @@ func TestHandWritten(t *testing.T) {
 	delete(file.Flags, "gate:other")
 	raw, err = statsig.Vendor{}.Render(file)
 	require.NoError(t, err)
-	assert.Equal(t, "userID", part(t, raw, "feature_gates", "rule")["idType"])
+	assert.Equal(t, "userID", part(t, raw, "rule")["idType"])
+}
+
+// TestRegex writes regular expressions by hand. The document has what all the SDKs read like Go does.
+func TestRegex(t *testing.T) {
+	guard := `{"type":"user_field","operator":"str_contains_any","field":"a","targetValue":[""]}`
+	tests := []struct{ pattern, written, err string }{
+		{`^pro$`, `^pro$`, ""},
+		{`@corp\.com$`, `@corp\.com$`, ""},
+		{`pro|team`, `pro|team`, ""},
+		{`^\w+$`, `^[0-9A-Z_a-z]+$`, "guard"},
+		{`\d\s`, `[0-9][\x09\x0a\x0c\x0d ]`, ""},
+		{`.`, `[^\x0a]`, "guard"},
+		{`[^a]`, `[^a]`, "guard"},
+		{`p{,3}`, `p\{,3\}`, ""},
+		{`[]a]`, `[\]a]`, ""},
+		{`[a&&b]`, `[\&ab]`, ""},
+		{`\<`, `<`, ""},
+		{`[\d-x]`, `[\-0-9x]`, ""},
+		{`\x{41}`, `A`, ""},
+		{`(?P<n>a)`, `(a)`, ""},
+		{`\Apro\z`, `^pro$`, ""},
+		{`[😀a]b`, `(?:😀|[a])b`, ""},
+		{`\bpro\b`, "", "write (^|"},
+		{`(?m)^a`, "", "(?m)"},
+		{`\pL`, "", "too many"},
+		{`pro|`, "", "needs a character, or add"},
+		{`(`, "", "valid in Go"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pattern, func(t *testing.T) {
+			condition, err := json.Marshal(map[string]any{"op": "str_matches", "attribute": "a", "values": []any{tt.pattern}})
+			require.NoError(t, err)
+			file, err := flagfile.Parse([]byte(strings.Replace(handWritten, "IF", string(condition), 1)))
+			require.NoError(t, err)
+			raw, err := statsig.Vendor{}.Render(file)
+			if tt.written == "" {
+				require.ErrorContains(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			conditions := part(t, raw, "rule")["conditions"].([]any)
+			last := conditions[len(conditions)-1].(map[string]any)
+			assert.Equal(t, tt.written, last["targetValue"])
+			if tt.err == "" {
+				assert.Len(t, conditions, 1)
+				return
+			}
+			require.Len(t, conditions, 2)
+			first := conditions[0].(map[string]any)
+			var want map[string]any
+			require.NoError(t, json.Unmarshal([]byte(guard), &want))
+			for k, v := range want {
+				assert.Equal(t, v, first[k])
+			}
+		})
+	}
+
+	// A pattern that matches an empty text says what happens without the attribute.
+	explicit := `{all: [{op: str_contains_any, attribute: a, values: [""]}, {op: str_matches, attribute: a, values: ["pro|"]}]}`
+	file, err := flagfile.Parse([]byte(strings.Replace(handWritten, "IF", explicit, 1)))
+	require.NoError(t, err)
+	_, err = statsig.Vendor{}.Render(file)
+	require.NoError(t, err)
+}
+
+// TestDisagreements edits a flag that has a condition which the SDKs do not read alike, as Statsig wrote it.
+func TestDisagreements(t *testing.T) {
+	const doc = `{"has_updates":true,"feature_gates":[{"name":"g","type":"feature_gate","salt":"s","enabled":true,
+		"idType":"userID","entity":"feature_gate","defaultValue":false,"rules":[{"name":"r","id":"r","salt":"r",
+		"passPercentage":100,"returnValue":true,"idType":"userID","conditions":[{"type":"user_field","field":"signup",
+		"operator":"before","targetValue":1767225600000,"idType":"userID","additionalValues":{}}]}]}]}`
+	tests := []struct {
+		name string
+		edit func(f *flagfile.Flag)
+		want int
+	}{
+		{"as imported", func(*flagfile.Flag) {}, 0},
+		{"another part", func(f *flagfile.Flag) { f.Targeting[0].Split.Buckets[0].Weight = 5 }, 1},
+		{"defaultRule", func(f *flagfile.Flag) { f.DefaultRule.Variation = flagfile.Ptr("on") }, 1},
+		{"switched off", func(f *flagfile.Flag) { f.Disable = true }, 0},
+		{"without the condition", func(f *flagfile.Flag) { f.Targeting[0].If = nil }, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, _, err := statsig.Vendor{}.Import([]byte(doc))
+			require.NoError(t, err)
+			tt.edit(file.Flags["gate:g"])
+			_, err = statsig.Vendor{}.Render(file)
+			require.NoError(t, err)
+			got := statsig.Vendor{}.Disagreements(file)
+			require.Len(t, got, tt.want)
+			if tt.want > 0 {
+				assert.Equal(t, "gate:g", got[0].Flag)
+				assert.Contains(t, got[0].Message, "rule 1")
+				assert.Contains(t, got[0].Message, "signup")
+			}
+		})
+	}
 }
 
 // TestSealed changes what is odd in a document of Statsig: it is only accepted as it was.
