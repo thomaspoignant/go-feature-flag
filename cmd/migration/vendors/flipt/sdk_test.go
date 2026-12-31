@@ -2,6 +2,7 @@ package flipt_test
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -289,6 +290,71 @@ func authorized(t *testing.T, url, body string) *http.Request {
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer "+serverKey)
 	return req
+}
+
+// TestOFREPKeys checks that OFREP takes the credentials of the evaluation API, and nothing more.
+func TestOFREPKeys(t *testing.T) {
+	doc := func(namespace, flag string) string {
+		return save(t, []byte(`{"namespace":{"key":"`+namespace+`"},"flags":[{"key":"`+flag+`","name":"n",
+			"enabled":true,"type":"BOOLEAN_FLAG_TYPE"}]}`))
+	}
+	environment := func(name, keys, file string) string {
+		return "\n  - {name: " + name + ", vendor: flipt, " + keys + ", file: " + file + "}"
+	}
+	closed := environment("a", "serverKeys: [default/secret], clientKeys: [default/public]", doc("default", "a")) +
+		environment("b", "serverKeys: [mobile/secret]", doc("mobile", "b")) +
+		environment("c", "serverKeys: [staging/default/secret]", doc("default", "c")) +
+		environment("d", "serverKeys: [plain]", doc("default", "d"))
+	urls := map[bool]string{
+		false: start(t, closed),
+		true:  start(t, closed+environment("e", "clientKeys: [web/no-token]", doc("web", "e"))),
+	}
+	const authorization, apiKey = "Authorization", "X-API-Key"
+	tests := []struct {
+		name, header, key, namespace, environment string
+		open                                      bool
+		want                                      string // the flag, or nothing when it is refused
+	}{
+		{"token", authorization, "Bearer secret", "", "", false, "a"},
+		{"token and namespace", authorization, "Bearer secret", "default", "", false, "a"},
+		{"JWT", authorization, "JWT secret", "", "", false, "a"},
+		{"API key", apiKey, "secret", "", "", false, "a"},
+		{"client key", authorization, "Bearer public", "", "", false, "a"},
+		{"plain key", authorization, "Bearer plain", "", "", false, "d"},
+		{"other namespace", authorization, "Bearer secret", "mobile", "", false, "b"},
+		{"other environment", authorization, "Bearer secret", "", "staging", false, "c"},
+		{"whole key", authorization, "Bearer mobile/secret", "", "", false, "b"},
+		{"client key of another namespace", authorization, "Bearer public", "mobile", "", false, ""},
+		{"plain key, another namespace", authorization, "Bearer plain", "mobile", "", false, ""},
+		{"whole key of another namespace", authorization, "Bearer default/secret", "mobile", "", false, ""},
+		{"unknown environment", authorization, "Bearer secret", "", "nope", false, ""},
+		{"unknown token", authorization, "Bearer nope", "", "", false, ""},
+		{"no token", authorization, "", "web", "", false, ""},
+		{"no token, open", authorization, "", "web", "", true, "e"},
+		{"any token, open", authorization, "Bearer nope", "web", "", true, "e"},
+		{"no token, closed namespace", authorization, "", "mobile", "", true, ""},
+		{"no token, closed default namespace", authorization, "", "", "", true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := call(t, "POST", urls[tt.open]+"/ofrep/v1/evaluate/flags", "", "{}", tt.header, tt.key,
+				"X-Flipt-Namespace", tt.namespace, "X-Flipt-Environment", tt.environment)
+			if tt.want == "" {
+				assert.Equal(t, 401, status, body)
+				return
+			}
+			assert.Equal(t, 200, status, body)
+			assert.Contains(t, body, `{"flags":[{"key":"`+tt.want+`"`)
+			// The evaluation API of Flipt says the same.
+			if strings.Contains(tt.key, "/") || tt.header == apiKey {
+				return
+			}
+			question := `{"flagKey":"` + tt.want + `","namespaceKey":"` + cmp.Or(tt.namespace, "default") + `"}`
+			status, body = call(t, "POST", urls[tt.open]+"/evaluate/v1/boolean", tt.key, question, "X-Flipt-Environment",
+				tt.environment)
+			assert.Equal(t, 200, status, body)
+		})
+	}
 }
 
 // TestSharedToken serves two namespaces to SDKs which have one token, or none.

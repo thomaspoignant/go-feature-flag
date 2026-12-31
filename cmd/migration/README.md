@@ -117,6 +117,8 @@ the meantime.
 
 An application that uses OpenFeature can run its current provider and this service side by side before it switches. The
 service speaks OFREP, the protocol of OpenFeature, with the same server key (`X-API-Key` or `Authorization: Bearer`).
+For Flipt it takes the same credentials as the evaluation API: the token, with `X-Flipt-Namespace` and
+`X-Flipt-Environment` when they are not the default ones.
 
 In Go, [`sidebyside`](sidebyside/sidebyside.go) is a strategy for the multi-provider:
 

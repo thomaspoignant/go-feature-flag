@@ -20,7 +20,7 @@ func (Vendor) Render(file *flagfile.File) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(env)
+	return json.Marshal(env) // #nosec G117 -- the document has the client-side key of the environment, which is public
 }
 
 func render(file *flagfile.File) (*nativeEnvironment, error) {
@@ -85,7 +85,7 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 			identities[id].Traits = append(identities[id].Traits, nativeTrait{Key: key, Value: nativeValue{v: traits[key]}})
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(identities)) {
+	for _, id := range identityOrder(file, slices.Sorted(maps.Keys(identities))) {
 		env.IdentityOverrides = append(env.IdentityOverrides, *identities[id])
 	}
 	return env, nil
@@ -107,6 +107,40 @@ func segmentOrder(file *flagfile.File) []string {
 		y, _ := strconv.Atoi(b)
 		return cmp.Or(cmp.Compare(x, y), strings.Compare(a, b))
 	}))
+}
+
+// isList tells if the Go and Node SDKs can read an identifier as several: they put the ones having the same override in
+// one text, with commas or as a JSON list, and the first text with the user wins.
+func isList(id any) bool {
+	s, _ := id.(string)
+	return strings.HasPrefix(strings.TrimSpace(s), "[") || strings.Contains(s, ",")
+}
+
+// identityOrder keeps the order of the identities when it changes the answers of these SDKs: the one of the list of the
+// file, then the one of the rules.
+func identityOrder(file *flagfile.File, ids []string) []string {
+	if !slices.ContainsFunc(ids, func(id string) bool { return isList(id) }) {
+		return ids
+	}
+	var order []any
+	seen := map[any]bool{}
+	add := func(list []any) {
+		for _, id := range list {
+			if _, ok := id.(string); ok && !seen[id] {
+				seen[id], order = true, append(order, id)
+			}
+		}
+	}
+	kept, _ := file.Extra[extraIdentityOrder].([]any)
+	add(kept)
+	for _, name := range flagOrder(file) {
+		for _, r := range file.Flags[name].Targeting {
+			if targetsIdentities(&r) {
+				add(r.If.Values)
+			}
+		}
+	}
+	return listed(order, ids)
 }
 
 // listed puts the names of a list first.
@@ -232,7 +266,7 @@ func (r *renderer) variation(name string) (enabled bool, value nativeValue, err 
 	if !ok {
 		return false, value, fmt.Errorf(`variation %q must exist and have the fields "enabled" and "value"`, name)
 	}
-	enabled, ok = v["enabled"].(bool)
+	enabled, ok = v[fieldEnabled].(bool)
 	if !ok {
 		return false, value, fmt.Errorf(`"enabled" of variation %q must be true or false`, name)
 	}
@@ -261,7 +295,11 @@ func stateKey(feature string, rule *flagfile.Rule) string {
 
 func (r *renderer) state(rule *flagfile.Rule) (*nativeState, error) {
 	fs := &nativeState{Feature: r.feature, Options: []nativeOption{}}
-	if e, ok := rule.Extra[extraExperiment].(map[string]any); ok {
+	if v := rule.Extra[extraExperiment]; v != nil {
+		e, err := checkExperiment(v)
+		if err != nil {
+			return nil, err
+		}
 		fs.Metadata = map[string]any{extraExperiment: e}
 	}
 	var err error
@@ -330,10 +368,13 @@ func renderSegment(key string, s *flagfile.Segment) (*nativeSegment, error) {
 		n.Rules = append(n.Rules, r)
 	}
 	if len(n.Rules) > 1 { // one matching rule is enough in the flag file, Flagsmith wants all of them
-		n.Rules = []nativeRule{{Type: "ANY", Rules: n.Rules, Conditions: []nativeCondition{}}}
+		n.Rules = []nativeRule{{Type: ruleAny, Rules: n.Rules, Conditions: []nativeCondition{}}}
 	}
 	return n, nil
 }
+
+// ruleAny is the type of a rule that needs one of its conditions.
+const ruleAny = "ANY"
 
 func renderRule(c *flagfile.Condition) (nativeRule, error) {
 	switch {
@@ -348,7 +389,7 @@ func renderRule(c *flagfile.Condition) (nativeRule, error) {
 	case len(c.All) > 0:
 		return listRule("ALL", c.All)
 	}
-	return listRule("ANY", c.Any)
+	return listRule(ruleAny, c.Any)
 }
 
 func listRule(kind string, list []flagfile.Condition) (nativeRule, error) {
@@ -360,7 +401,7 @@ func listRule(kind string, list []flagfile.Condition) (nativeRule, error) {
 		}
 	}
 	// Flagsmith wants one condition AND one sub-rule of an ANY rule to be true: use only one of the two lists.
-	nested := kind == "ANY" && leaves < len(list)
+	nested := kind == ruleAny && leaves < len(list)
 	for i := range list {
 		c := &list[i]
 		if c.Op == "" || nested {
@@ -373,6 +414,9 @@ func listRule(kind string, list []flagfile.Condition) (nativeRule, error) {
 		}
 		if c.Negate || c.Split != nil || c.Op == opSegment || c.Op == opIdentifier || len(c.Values) > 1 {
 			return out, fmt.Errorf("the condition %q cannot be used in a segment", c.Op)
+		}
+		if len(c.Values) == 0 && needsValue(c.Op) {
+			return out, errNoValue(c.Op)
 		}
 		n := nativeCondition{Operator: c.Op, Property: c.Attribute}
 		if len(c.Values) == 1 {

@@ -422,7 +422,9 @@ func TestSameDocument(t *testing.T) {
 	require.NoError(t, err)
 	ours, err := flipt.Vendor{}.Render(file)
 	require.NoError(t, err)
-	var doc struct{ Flags []map[string]any }
+	var doc struct {
+		Flags []map[string]any `json:"flags"`
+	}
 	require.NoError(t, json.Unmarshal(ours, &doc))
 	require.Len(t, doc.Flags, 2)
 	assert.Equal(t, map[string]any{"id": "7f3c", "key": "on", "attachment": ""}, doc.Flags[0]["defaultVariant"])

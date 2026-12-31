@@ -1,9 +1,11 @@
 package flagsmith
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -95,7 +97,7 @@ type weight float64
 // MarshalJSON implements json.Marshaler.
 func (w weight) MarshalJSON() ([]byte, error) {
 	data, err := json.Marshal(float64(w))
-	if err == nil && !strings.ContainsAny(string(data), ".e") {
+	if err == nil && !bytes.ContainsAny(data, ".e") {
 		data = append(data, ".0"...)
 	}
 	return data, err
@@ -120,14 +122,14 @@ func (n *nativeValue) UnmarshalJSON(data []byte) (err error) {
 		return err
 	}
 	f, ok := n.v.(float64)
-	n.decimals = ok && f == math.Trunc(f) && math.Abs(f) < 1e21 && strings.ContainsAny(string(data), ".eE")
+	n.decimals = ok && f == math.Trunc(f) && math.Abs(f) < 1e21 && bytes.ContainsAny(data, ".eE")
 	return nil
 }
 
 // MarshalJSON implements json.Marshaler.
 func (n nativeValue) MarshalJSON() ([]byte, error) {
 	data, err := json.Marshal(n.v)
-	if _, ok := n.v.(float64); ok && n.decimals && err == nil && !strings.ContainsAny(string(data), ".e") {
+	if _, ok := n.v.(float64); ok && n.decimals && err == nil && !bytes.ContainsAny(data, ".e") {
 		data = append(data, ".0"...)
 	}
 	return data, err
@@ -230,6 +232,56 @@ func (s *nativeState) hashKey() string {
 func (s *nativeState) experiment() map[string]any {
 	e, _ := s.Metadata[extraExperiment].(map[string]any)
 	return e
+}
+
+const fieldInExperiment = "in_experiment"
+
+// completeExperiment gives the fields that every SDK needs. An empty experiment is none for them.
+func completeExperiment(e map[string]any) map[string]any {
+	if len(e) == 0 {
+		return e
+	}
+	e = maps.Clone(e)
+	for field, empty := range map[string]any{fieldID: 0.0, fieldName: "", fieldInExperiment: false} {
+		if !experimentField(field, e[field]) {
+			e[field] = empty
+		}
+	}
+	return e
+}
+
+func checkExperiment(v any) (map[string]any, error) {
+	e, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("extra.experiment needs the fields id, name and in_experiment")
+	}
+	if len(e) == 0 {
+		return e, nil
+	}
+	for _, field := range []string{fieldID, fieldName, fieldInExperiment} {
+		if !experimentField(field, e[field]) {
+			return nil, fmt.Errorf("extra.experiment.%s is missing or invalid, the SDKs of Flagsmith would fail for every "+
+				"user: id is a whole number, name a text and in_experiment true or false", field)
+		}
+	}
+	return e, nil
+}
+
+func experimentField(field string, v any) (ok bool) {
+	switch field {
+	case fieldName:
+		_, ok = v.(string)
+	case fieldInExperiment:
+		_, ok = v.(bool)
+	default:
+		switch n := v.(type) {
+		case int:
+			return true
+		case float64:
+			return n == math.Trunc(n) && math.Abs(n) <= maxWhole
+		}
+	}
+	return ok
 }
 
 func isHex(s string) bool { return strings.Trim(s, "0123456789abcdefABCDEF") == "" }

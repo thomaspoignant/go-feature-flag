@@ -138,6 +138,7 @@ func parseNative(raw []byte) (*nativeSnapshot, error) {
 	return doc, nil
 }
 
+//nolint:gocognit // a flat list of checks
 func (f *nativeFlag) check() error {
 	if d := f.Default; d != nil && (d.ID == nil || d.Key == nil) {
 		return errors.New("the default variant has no id or key")

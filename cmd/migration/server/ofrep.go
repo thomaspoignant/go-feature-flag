@@ -27,6 +27,12 @@ type AnswerConverter interface {
 	ToOpenFeature(a engine.Answer) (value any, variant string)
 }
 
+// RequestFinder is implemented by vendors whose requests say more than a key to choose an environment.
+type RequestFinder interface {
+	// FindRequest gives the environment that a request can evaluate on the vendor's own routes, or nil.
+	FindRequest(r *http.Request, envs vendors.Environments) vendors.Served
+}
+
 type ofrepAnswer struct {
 	Key          string         `json:"key"`
 	Value        any            `json:"value,omitempty"`
@@ -44,14 +50,27 @@ func (s *Server) ofrepRoutes() {
 	s.mux.HandleFunc("POST /ofrep/v1/evaluate/flags", s.ofrepAll)
 }
 
-// findServer finds the environment of a server key, whatever the vendor.
+// findServer finds the environment of a request, whatever the vendor. The keys that are exactly the one of an
+// environment come first, because a RequestFinder can have an environment open to everybody.
 func (s *Server) findServer(r *http.Request) *environment {
 	key := r.Header.Get("X-API-Key")
 	if rest, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && key == "" {
 		key = rest
 	}
+	var finders []RequestFinder
 	for _, name := range vendors.Names() {
+		if v, err := vendors.Get(name); err == nil {
+			if f, ok := v.(RequestFinder); ok {
+				finders = append(finders, f)
+				continue
+			}
+		}
 		if e, ok := s.Find(name, vendors.ServerKey, key).(*environment); ok {
+			return e
+		}
+	}
+	for _, f := range finders {
+		if e, ok := f.FindRequest(r, s).(*environment); ok {
 			return e
 		}
 	}

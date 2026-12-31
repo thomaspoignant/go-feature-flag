@@ -78,7 +78,7 @@ func sdkFlags(t *testing.T, c *client.Client, user map[string]any) map[string]cl
 	var flags client.Flags
 	var err error
 	if id, ok := user["identifier"].(string); ok {
-		var traits []*client.Trait
+		var traits []*client.Trait //nolint:prealloc // a test
 		for k, v := range user["traits"].(map[string]any) {
 			traits = append(traits, &client.Trait{TraitKey: k, TraitValue: v})
 		}
@@ -218,9 +218,9 @@ func TestKeys(t *testing.T) {
 func TestIdentityAnswer(t *testing.T) {
 	url, path := service(t, oneCondition("GREATER_THAN", "age", "17"))
 	type answer struct {
-		Identifier string
-		Flags      []map[string]any
-		Traits     []map[string]any
+		Identifier string           `json:"identifier"`
+		Flags      []map[string]any `json:"flags"`
+		Traits     []map[string]any `json:"traits"`
 	}
 	ask := func(body string) answer {
 		status, data := call(t, "POST", url+"/api/v1/identities/", clientKey, body)

@@ -44,7 +44,7 @@ const maxWhole = 1 << 53
 func isExperiment(v any) bool {
 	e, _ := v.(map[string]any)
 	_, name := e["name"].(string)
-	_, in := e["in_experiment"].(bool)
+	_, in := e[fieldInExperiment].(bool)
 	return isWhole(e[fieldID]) && name && in
 }
 
@@ -83,6 +83,7 @@ func halfCharacter(raw []byte) bool {
 	return false
 }
 
+//nolint:goconst // the fields of the document, as Flagsmith writes them; the constants name other things
 func documentShape() *shape {
 	feature := &shape{name: "feature", filled: []string{"id", "name"}, whole: []string{"id"}}
 	value := &shape{name: "multivariate option", present: []string{"value"}}
@@ -155,6 +156,7 @@ func malformed(raw []byte) []string {
 // wholeWeight finds the percentages like 30, that Flagsmith writes 30.0.
 var wholeWeight = regexp.MustCompile(`"percentage_allocation"\s*:\s*\d+\s*[,}]`) //nolint:gochecknoglobals
 
+//nolint:gocognit,gocyclo // one loop per kind of field
 func (s *shape) check(object map[string]any, missing map[string]int) {
 	add := func(field string) { missing[fmt.Sprintf("%s without %q", s.name, field)]++ }
 	if s.uuid != "" && (object[s.id] == nil || object[s.id] == json.Number("0")) {

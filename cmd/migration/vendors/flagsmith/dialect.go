@@ -146,6 +146,9 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 		}
 		l.value, l.hasValue = s, true
 	}
+	if !l.hasValue && needsValue(c.Op) {
+		return nil, errNoValue(c.Op)
+	}
 	l.prepare()
 	return func(e *engine.Eval) (bool, error) {
 		st := e.Prepared.(*state) //nolint:forcetypeassert // set by Prepare
@@ -156,6 +159,7 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 	}, nil
 }
 
+//nolint:gocognit // the matcher shares what was compiled; its order is the one of Flagsmith
 func compileTargeting(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
 	values, err := conditionValues(c)
 	if err != nil {
@@ -282,9 +286,9 @@ func (st *state) lookup(e *engine.Eval, p *path) any {
 	switch st.field(names[0]) {
 	case "environment":
 		switch st.field(names[1]) {
-		case "key":
+		case fieldKey:
 			v = text(file.Extra, extraAPIKey)
-		case "name":
+		case fieldName:
 			v = file.Source.Environment
 		}
 		names = names[2:]
@@ -293,9 +297,9 @@ func (st *state) lookup(e *engine.Eval, p *path) any {
 			return nil
 		}
 		switch st.field(names[1]) {
-		case "identifier":
+		case contextIdentifier:
 			v = st.identifier
-		case "key":
+		case fieldKey:
 			v = st.identityKey(file)
 		case contextTraits:
 			v = st.traits
@@ -365,13 +369,13 @@ func (st *state) featureField(file *flagfile.File, name, field string) any {
 		return nil
 	}
 	switch field {
-	case "enabled":
+	case fieldEnabled:
 		return defaultState(f)[field]
 	case fieldValue:
 		return st.value(defaultState(f))
-	case "name":
+	case fieldName:
 		return name
-	case "key":
+	case fieldKey:
 		return stateKey(name, f.DefaultRule)
 	case fieldMetadata:
 		return st.metadata(file, name, f.DefaultRule)
@@ -379,7 +383,13 @@ func (st *state) featureField(file *flagfile.File, name, field string) any {
 	return nil
 }
 
-const fieldValue = "value"
+// Names at the end of a path like $.features.<name>.enabled. The first two are also the fields of a variation.
+const (
+	fieldValue   = "value"
+	fieldEnabled = "enabled"
+	fieldName    = "name"
+	fieldKey     = "key"
+)
 
 // value reads the value of a state. For the Python core, 5.0 is not a whole number.
 func (st *state) value(v map[string]any) any {
@@ -404,9 +414,9 @@ func (st *state) metadata(file *flagfile.File, name string, rule *flagfile.Rule)
 	}
 	out := map[string]any{"feature_id": id, "featureid": id}
 	if experiment != nil {
-		in, label := flagged(experiment, "in_experiment"), text(experiment, "name")
+		in, label := flagged(experiment, fieldInExperiment), text(experiment, fieldName)
 		out[extraExperiment] = map[string]any{
-			fieldID: integer(experiment, fieldID), "name": label, "in_experiment": in, "inexperiment": in,
+			fieldID: integer(experiment, fieldID), fieldName: label, fieldInExperiment: in, "inexperiment": in,
 		}
 	}
 	return out
@@ -432,9 +442,9 @@ func (st *state) flagField(file *flagfile.File, name, field string, a engine.Ans
 	switch field {
 	case fieldValue:
 		return st.value(v)
-	case "enabled":
+	case fieldEnabled:
 		return v[field]
-	case "name":
+	case fieldName:
 		return name
 	case "reason":
 		reason, _ := st.describe(file, name, a)
@@ -471,7 +481,7 @@ func (dialect) Finish(e *engine.Eval, a engine.Answer) engine.Answer {
 	if a.Reason == engine.ReasonRule && targetsIdentities(&e.FlagDef(e.FlagKey).Targeting[a.Rule]) {
 		value = goOverride(value)
 	}
-	a.Value = map[string]any{"enabled": v["enabled"], fieldValue: value}
+	a.Value = map[string]any{fieldEnabled: v[fieldEnabled], fieldValue: value}
 	return a
 }
 
@@ -596,7 +606,7 @@ func checkCondition(c *flagfile.Condition) []string {
 		}
 		// The SDKs in local evaluation get the same path, but the order of the segments and of the options is ours.
 		if root == "segments" || root == "targetedfeaturenames" || root == "features" &&
-			slices.Contains([]string{"variants", "priority"}, field) {
+			slices.Contains([]string{"variants", "priority"}, field) { //nolint:goconst // not a field of the document
 			add("the path %q is not supported: it is seen as missing", c.Attribute)
 			break
 		}
@@ -670,6 +680,13 @@ func (l *leaf) matchServer(e *engine.Eval, st *state) bool {
 		return l.serverModulo(v)
 	}
 	return l.serverCompare(v)
+}
+
+// needsValue tells if the Python core fails for every flag when a condition has no value.
+func needsValue(op string) bool { return op == opIn || op == opPercentage }
+
+func errNoValue(op string) error {
+	return fmt.Errorf("condition %q: values is missing, Flagsmith would fail for every flag; give one text", op)
 }
 
 func (l *leaf) within(id string) bool {

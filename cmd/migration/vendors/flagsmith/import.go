@@ -42,6 +42,8 @@ const (
 	// The order in which SDKs list the flags and the segments of a user, when it is not the one of the ids.
 	extraFlagOrder    = "flagOrder"
 	extraSegmentOrder = "segmentOrder"
+	// The order of the identities, when one of them can be read as a list by the Go and Node SDKs.
+	extraIdentityOrder = "identityOrder"
 	// The traits of the document, by identity. Only the Node.js SDK reads them: it adds the ones of the application.
 	extraIdentityTraits = "identityTraits"
 	// On a segment rule: its priority in Flagsmith is the one of the rule before. The Python core and the Go SDK then use
@@ -184,7 +186,8 @@ func (im *importer) sameSegments() {
 
 // keepOrder remembers the order of the document.
 func (im *importer) keepOrder() {
-	var flags, segments []string
+	var flags []string
+	segments := make([]string, 0, len(im.env.Project.Segments))
 	seen := map[string]bool{}
 	for _, fs := range im.env.FeatureStates {
 		if !seen[fs.Feature.Name] {
@@ -235,6 +238,7 @@ func (im *importer) identities() map[string][]override {
 	}
 	out := map[string][]override{}
 	groups, known := map[string]int{}, map[string]any{}
+	var order []any
 	for i, id := range im.env.IdentityOverrides {
 		if last[id.Identifier] != i {
 			continue
@@ -246,6 +250,7 @@ func (im *importer) identities() map[string][]override {
 			}
 			known[id.Identifier] = traits
 		}
+		order = append(order, id.Identifier)
 		seen := map[string]bool{}
 		for _, fs := range id.Features {
 			name := fs.Feature.Name
@@ -270,6 +275,9 @@ func (im *importer) identities() map[string][]override {
 	}
 	if len(known) > 0 {
 		im.file.Extra[extraIdentityTraits] = known
+	}
+	if slices.ContainsFunc(order, isList) {
+		im.file.Extra[extraIdentityOrder] = order
 	}
 	return out
 }
@@ -361,7 +369,7 @@ func (im *importer) add(flag string, f *flagfile.Flag, name string, enabled bool
 		}
 		unique = fmt.Sprintf("%s-%d", name, i)
 	}
-	state := map[string]any{"enabled": enabled, fieldValue: value.v}
+	state := map[string]any{fieldEnabled: enabled, fieldValue: value.v}
 	if value.decimals {
 		state[fieldDecimals] = true
 	}
@@ -375,7 +383,7 @@ func (im *importer) serve(
 ) (flagfile.Rule, error) {
 	r := flagfile.Rule{}
 	if e := fs.experiment(); e != nil {
-		r.Extra = map[string]any{extraExperiment: e}
+		r.Extra = map[string]any{extraExperiment: completeExperiment(e)}
 	}
 	control := im.add(flag, f, name, fs.Enabled, fs.Value)
 	if len(fs.Options) == 0 {
@@ -473,7 +481,8 @@ func (im *importer) segment(key string, n *nativeSegment) *flagfile.Segment {
 
 // rule converts a rule: its type applies to its conditions, then to its sub-rules, and both must be true.
 func (im *importer) rule(segment string, n *nativeRule) flagfile.Condition {
-	var conditions, rules []flagfile.Condition
+	conditions := make([]flagfile.Condition, 0, len(n.Conditions))
+	rules := make([]flagfile.Condition, 0, len(n.Rules))
 	for _, c := range n.Conditions {
 		conditions = append(conditions, im.condition(segment, c))
 	}
@@ -487,7 +496,7 @@ func (im *importer) rule(segment string, n *nativeRule) flagfile.Condition {
 	switch n.Type {
 	case "ALL":
 		return flagfile.Condition{All: both}
-	case "ANY":
+	case ruleAny:
 		if len(conditions) > 0 && len(rules) > 0 {
 			return flagfile.Condition{All: []flagfile.Condition{{Any: conditions}, {Any: rules}}}
 		}
@@ -507,6 +516,11 @@ func (im *importer) condition(segment string, n nativeCondition) flagfile.Condit
 	}
 	switch v := n.Value.(type) {
 	case nil:
+		if needsValue(c.Op) {
+			c.Values = []any{""}
+			im.warn("", segment, fmt.Sprintf("malformed document: a condition %q has no value, so some SDKs fail for every "+
+				"flag; here the value is an empty text", c.Op))
+		}
 	case string:
 		c.Values = []any{v}
 	default:
@@ -527,7 +541,7 @@ func (im *importer) condition(segment string, n nativeCondition) flagfile.Condit
 	}
 	if c.Op != opPercentage || c.Attribute != "" {
 		p := parsePath(c.Attribute, false)
-		if p == nil || p.names[0] == "identity" && p.names[1] == "traits" {
+		if p == nil || p.names[0] == "identity" && p.names[1] == contextTraits {
 			im.usesTraits = true
 		}
 	}

@@ -90,7 +90,10 @@ func TestOfficialServer(t *testing.T) {
 			next, err := reference.Reference{}.Contexts(raw)
 			require.NoError(t, err)
 			var doc struct {
-				Flags []struct{ Key, Type string } `json:"flags"`
+				Flags []struct {
+					Key  string `json:"key"`
+					Type string `json:"type"`
+				} `json:"flags"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &doc))
 			require.Len(t, doc.Flags, 8)
@@ -451,7 +454,7 @@ func (o official) features(t *testing.T, raw []byte) (
 }
 
 func nativeSegment(s object) object {
-	constraints := []any{}
+	constraints := []any{} //nolint:prealloc // a test
 	for _, c := range s["constraints"].([]any) {
 		c := maps.Clone(c.(object))
 		c["type"] = strings.Replace(c["type"].(string), "_COMPARISON", "_CONSTRAINT_COMPARISON", 1)
@@ -473,7 +476,7 @@ func (o official) constraint(c object) object {
 		"NUMBER":    {"eq", "neq", "lte", "gt", "gte", "present", "notpresent", "isoneof"},
 	}
 	if !o.first {
-		text := append(allowed["STRING"], "contains", "notcontains")
+		text := slices.Concat(allowed["STRING"], []string{"contains", "notcontains"})
 		allowed["STRING"], allowed["ENTITY_ID"] = text, text
 		allowed["DATETIME"] = append(allowed["DATETIME"], "lt")
 		allowed["NUMBER"] = append(allowed["NUMBER"], "lt", "isnotoneof")

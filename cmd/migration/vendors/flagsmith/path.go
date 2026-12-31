@@ -105,7 +105,7 @@ func escaped(s string, quote byte, goSDK bool) (string, int) {
 		}
 	case 'x':
 		if n, ok := hexadecimal(s[1:], 2); ok && goSDK {
-			return string([]byte{byte(n)}), 3
+			return string([]byte{byte(n)}), 3 // #nosec G115 -- two digits fit in a byte
 		}
 	case 'u', 'U':
 		if c == 'U' && !goSDK {
@@ -135,7 +135,7 @@ func hexadecimal(s string, size int) (rune, bool) {
 		return 0, false
 	}
 	n, err := strconv.ParseUint(s[:size], 16, 32)
-	return rune(n), err == nil
+	return rune(n), err == nil // #nosec G115 -- four digits at most
 }
 
 // leaves calls visit for each condition having an operator.

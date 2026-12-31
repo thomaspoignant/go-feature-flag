@@ -5,13 +5,17 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	client "github.com/Flagsmith/flagsmith-go-client/v5"
+	"github.com/Flagsmith/flagsmith-go-client/v5/flagengine/environments"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
@@ -368,23 +372,28 @@ func TestSameDocument(t *testing.T) {
 		"feature_states":[` + feature("2", "b") + `,` + feature("3", "a") + `,` + feature("1", "c") + `],
 		"identity_overrides":[{"identifier":"x","identity_features":[],"identity_traits":[
 		{"trait_key":"n","trait_value":5}]}]}`)
+	type id struct {
+		ID int `json:"id"`
+	}
 	var env struct {
 		Project struct {
-			Segments []struct{ ID int }
-		}
+			Segments []id `json:"segments"`
+		} `json:"project"`
 		Features []struct {
-			Feature struct{ Name string }
+			Feature struct {
+				Name string `json:"name"`
+			} `json:"feature"`
 			Options []struct {
 				Option map[string]any `json:"multivariate_feature_option"`
 			} `json:"multivariate_feature_state_values"`
 		} `json:"feature_states"`
 		Identities []struct {
-			Identifier string
+			Identifier string          `json:"identifier"`
 			Traits     json.RawMessage `json:"identity_traits"`
 		} `json:"identity_overrides"`
 	}
 	require.NoError(t, json.Unmarshal(roundTrip(t, raw), &env))
-	assert.Equal(t, []struct{ ID int }{{10}, {9}, {11}}, env.Project.Segments)
+	assert.Equal(t, []id{{10}, {9}, {11}}, env.Project.Segments)
 	require.Len(t, env.Features, 3)
 	assert.Equal(t, "bac", env.Features[0].Feature.Name+env.Features[1].Feature.Name+env.Features[2].Feature.Name)
 	assert.Contains(t, env.Features[0].Options[0].Option, "key")
@@ -480,4 +489,154 @@ func TestUnusualDocuments(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, strings.Count(string(ours), `"priority":0`))
 	})
+}
+
+// TestCompleteDocuments checks what makes the Python core fail for every flag: an import completes it, with a warning,
+// and an edited file is refused.
+func TestCompleteDocuments(t *testing.T) {
+	raw := oneCondition("IN", "x", "a")
+	edit := func(change func(f *flagfile.File)) error {
+		file, _, err := flagsmith.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		change(file)
+		_, err = flagsmith.Vendor{}.Render(file)
+		return err
+	}
+	for _, op := range []string{"IN", "PERCENTAGE_SPLIT"} {
+		empty := func(f *flagfile.File) {
+			f.Segments["7"].Rules[0].If = &flagfile.Condition{Op: op, Attribute: "x"}
+		}
+		require.ErrorContains(t, edit(empty), `values is missing`, op)
+		file, _, err := flagsmith.Vendor{}.Import(raw)
+		require.NoError(t, err)
+		empty(file)
+		_, err = engine.New(file, flagsmith.Vendor{}.Dialect())
+		require.ErrorContains(t, err, `values is missing`, op)
+
+		without := bytes.Replace(oneCondition(op, "x", "NONE"), []byte(`"NONE"`), []byte("null"), 1)
+		_, warnings, err := flagsmith.Vendor{}.Import(without)
+		require.NoError(t, err)
+		assert.Contains(t, fmt.Sprint(warnings), "has no value")
+		assert.Contains(t, string(roundTrip(t, without)), `"operator":"`+op+`","value":""`)
+	}
+	require.NoError(t, edit(func(f *flagfile.File) { // the other operators need none
+		f.Segments["7"].Rules[0].If = &flagfile.Condition{Op: "IS_SET", Attribute: "x"}
+	}))
+
+	experiments := []struct {
+		name       string
+		experiment any
+		want       string // the error, nothing when it is accepted
+		imported   string // nothing when it is not possible in a document
+	}{
+		{"complete", map[string]any{"id": 4, "name": "exp", "in_experiment": true}, "",
+			`{"id":4,"in_experiment":true,"name":"exp"}`},
+		{"empty", map[string]any{}, "", `{}`},
+		{"only a name", map[string]any{"name": "exp"}, "experiment.id is missing",
+			`{"id":0,"in_experiment":false,"name":"exp"}`},
+		{"no name", map[string]any{"id": 4.0, "in_experiment": true}, "experiment.name is missing",
+			`{"id":4,"in_experiment":true,"name":""}`},
+		{"no in_experiment", map[string]any{"id": 4.0, "name": "exp"}, "experiment.in_experiment is missing",
+			`{"id":4,"in_experiment":false,"name":"exp"}`},
+		{"text as id", map[string]any{"id": "4", "name": "exp", "in_experiment": true}, "experiment.id is missing or",
+			`{"id":0,"in_experiment":true,"name":"exp"}`},
+		{"not an object", "exp", "needs the fields", ""},
+	}
+	for _, tt := range experiments {
+		t.Run(tt.name, func(t *testing.T) {
+			err := edit(func(f *flagfile.File) {
+				for _, flag := range f.Flags {
+					flag.DefaultRule.Extra = map[string]any{"experiment": tt.experiment}
+				}
+			})
+			if tt.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.want)
+			}
+			if tt.imported == "" {
+				return
+			}
+			data, err := json.Marshal(tt.experiment)
+			require.NoError(t, err)
+			document := `{"id":1,"name":"e","api_key":"k","updated_at":"2024-01-01T00:00:00Z","project":{"id":1,"name":"p",
+				"organisation":{"id":1,"name":"o"},"segments":[]},"feature_states":[{"feature":{"id":1,"name":"f"},
+				"enabled":true,"feature_state_value":1,"django_id":1,"metadata":{"experiment":` + string(data) + `}}]}`
+			assert.Contains(t, string(roundTrip(t, []byte(document))), `"metadata":{"experiment":`+tt.imported+`}`)
+			_, warnings, err := flagsmith.Vendor{}.Import([]byte(document))
+			require.NoError(t, err)
+			assert.Equal(t, tt.name != "complete", strings.Contains(fmt.Sprint(warnings), "experiment without a valid"))
+		})
+	}
+}
+
+// TestIdentityOrder keeps the order that decides the answers of the Go and Node SDKs when an identifier looks like a
+// list.
+func TestIdentityOrder(t *testing.T) {
+	const list = `["u1"]`
+	document := func(ids ...string) []byte {
+		overrides := make([]string, len(ids))
+		for i, id := range ids {
+			overrides[i] = `{"identifier":` + strconv.Quote(id) + `,"identity_features":[{"feature":{"id":1,"name":"f"},
+				"enabled":true,"feature_state_value":` + strconv.Quote("of "+id) + `}]}`
+		}
+		return []byte(`{"id":1,"name":"e","api_key":"k","updated_at":"2024-01-01T00:00:00Z","project":{"id":1,"name":"p",
+			"organisation":{"id":1,"name":"o"},"segments":[]},"feature_states":[{"feature":{"id":1,"name":"f"},
+			"enabled":true,"feature_state_value":"x","django_id":1}],"identity_overrides":[` +
+			strings.Join(overrides, ",") + `]}`)
+	}
+	order := func(t *testing.T, ours []byte) (ids []string) {
+		t.Helper()
+		var env struct {
+			Overrides []struct {
+				Identifier string `json:"identifier"`
+			} `json:"identity_overrides"`
+		}
+		require.NoError(t, json.Unmarshal(ours, &env))
+		for _, o := range env.Overrides {
+			ids = append(ids, o.Identifier)
+		}
+		return ids
+	}
+	for _, tt := range []struct{ ids, want []string }{
+		{[]string{"u1", list}, []string{"u1", list}},
+		{[]string{list, "u1"}, []string{list, "u1"}},
+		{[]string{"b", "b,a", "a"}, []string{"b", "b,a", "a"}},
+		{[]string{"b", "a"}, []string{"a", "b"}},
+	} {
+		raw := document(tt.ids...)
+		ours := roundTrip(t, raw)
+		assert.Equal(t, tt.want, order(t, ours))
+		assert.Equal(t, goValue(t, raw, "u1"), goValue(t, ours, "u1"), tt.ids)
+	}
+	// In a file written by hand, the order is the one of the rules.
+	file, _, err := flagsmith.Vendor{}.Import(document("u1", list))
+	require.NoError(t, err)
+	delete(file.Extra, "identityOrder")
+	ours, err := flagsmith.Vendor{}.Render(file)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u1", list}, order(t, ours))
+	assert.Equal(t, "of u1", goValue(t, ours, "u1"))
+	slices.Reverse(file.Flags["f"].Targeting)
+	ours, err = flagsmith.Vendor{}.Render(file)
+	require.NoError(t, err)
+	assert.Equal(t, []string{list, "u1"}, order(t, ours))
+}
+
+type offline struct{ env environments.EnvironmentModel }
+
+func (o *offline) GetEnvironment() *environments.EnvironmentModel { return &o.env }
+
+// goValue is the answer of the official Go SDK for the flag "f".
+func goValue(t *testing.T, raw []byte, user string) any {
+	t.Helper()
+	var o offline
+	require.NoError(t, json.Unmarshal(raw, &o.env))
+	c := client.NewClient("", client.WithOfflineMode(), client.WithOfflineHandler(&o),
+		client.WithSlogLogger(slog.New(slog.DiscardHandler)))
+	flags, err := c.GetIdentityFlags(t.Context(), user, nil)
+	require.NoError(t, err)
+	value, err := flags.GetFeatureValue("f")
+	require.NoError(t, err)
+	return value
 }

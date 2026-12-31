@@ -22,7 +22,9 @@ import (
 const versionField = "serverVersion"
 
 // versionPattern accepts 2, 1.62, v1.62.2 and 2.14.3-rc.1.
-var versionPattern = regexp.MustCompile(`^v?(\d{1,6})(?:\.(\d{1,6}))?(?:\.(\d{1,6}))?(?:\.\d+)*(?:[-+].*)?$`) //nolint:gochecknoglobals
+//
+//nolint:gochecknoglobals
+var versionPattern = regexp.MustCompile(`^v?(\d{1,6})(?:\.(\d{1,6}))?(?:\.(\d{1,6}))?(?:\.\d+)*(?:[-+].*)?$`)
 
 // First versions 1.x with a behaviour, found by asking the servers: 1.39.2 is 39_002.
 const (
@@ -89,7 +91,7 @@ func withVersion(raw []byte, version string) ([]byte, error) {
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
-		return raw, nil // Import explains what is wrong
+		return raw, nil //nolint:nilerr // Import explains what is wrong
 	}
 	if doc[versionField] != nil {
 		doc[versionField], _ = json.Marshal(version) // a text
@@ -257,8 +259,8 @@ func (im *importer) checkVersion(known bool) {
 	}
 	followed := cmp.Or(file.Source.Version, "2")
 	im.warn("", "", fmt.Sprintf("the version of the Flipt server is not known, the answers are those of the last Flipt "+
-		"%s. The evaluation API changed with the versions for: %s. Import again with the version of your server, or write it in "+
-		"source.version. The SDKs that evaluate locally do not depend on it", followed, strings.Join(changes, "; ")))
+		"%s. The evaluation API changed with the versions for: %s. Import again with the version of your server, or write "+
+		"it in source.version. The SDKs that evaluate locally do not depend on it", followed, strings.Join(changes, "; ")))
 }
 
 // maxNamed bounds the names written in a warning.
@@ -295,8 +297,8 @@ const maxRepeat = 1000
 
 // share is a bucket that can be compared.
 type share struct {
-	variant string
-	weight  float64
+	variant string  //nolint:unused // compared with ==
+	weight  float64 //nolint:unused // compared with ==
 }
 
 // repeated tells if a list is the same part written n times.

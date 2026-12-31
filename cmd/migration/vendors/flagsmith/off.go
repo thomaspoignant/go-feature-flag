@@ -30,13 +30,13 @@ func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
 		off := ""
 		for _, name := range slices.Sorted(maps.Keys(f.Variations)) {
 			v, ok := f.Variations[name].(map[string]any)
-			if ok && v["enabled"] == false && reflect.DeepEqual(valueOf(v), value) &&
+			if ok && v[fieldEnabled] == false && reflect.DeepEqual(valueOf(v), value) &&
 				(off == "" || f.OffVariation != nil && name == *f.OffVariation) {
 				off = name
 			}
 		}
 		if off == "" {
-			disabled := map[string]any{"enabled": false, fieldValue: value.v}
+			disabled := map[string]any{fieldEnabled: false, fieldValue: value.v}
 			if value.decimals {
 				disabled[fieldDecimals] = true
 			}

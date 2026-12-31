@@ -72,6 +72,7 @@ func (t *regexTranslator) run() error {
 	return nil
 }
 
+//nolint:funlen // a flat list of escapes
 func (t *regexTranslator) escape(inClass bool) error {
 	c := t.peek(1)
 	t.i += 2

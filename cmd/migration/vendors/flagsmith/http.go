@@ -52,6 +52,7 @@ func (Vendor) Routes(mux *http.ServeMux, envs vendors.Environments) {
 	route(http.MethodPost, "bulk-identities", false, ignoredTraits)
 	route(http.MethodPost, "analytics/flags", false, analytics)
 
+	//nolint:goconst // the paths of the API, listed as they are above
 	for _, path := range []string{"flags", "identities", "traits", "traits/bulk", "bulk-identities", "analytics/flags"} {
 		mux.HandleFunc("OPTIONS "+prefix+path, preflight)
 		mux.HandleFunc("OPTIONS "+prefix+path+"/{$}", preflight)
@@ -186,7 +187,7 @@ func (q *request) flags(ctx map[string]any) ([]sentFlag, error) {
 		if !ok {
 			return nil, fmt.Errorf("flag %q: invalid variation %q", name, a.Variation)
 		}
-		enabled, _ := v["enabled"].(bool)
+		enabled, _ := v[fieldEnabled].(bool)
 		if hide && !enabled {
 			continue
 		}
@@ -252,8 +253,8 @@ func identityFlags(q *request) {
 		if len(in.Traits) > 0 && q.env.HasUpstream() {
 			q.env.Forward(prefix+"identities/", q.r.Header, data)
 		}
-	} else if v := q.r.URL.Query(); v.Has("identifier") {
-		id := v.Get("identifier")
+	} else if v := q.r.URL.Query(); v.Has(contextIdentifier) {
+		id := v.Get(contextIdentifier)
 		in.Identifier = &id
 	}
 	ctx := map[string]any{contextTraits: map[string]any{}}
@@ -284,7 +285,7 @@ func identityFlags(q *request) {
 		return
 	}
 	q.w.Header().Set(noticeHeader, notice)
-	q.json(http.StatusOK, map[string]any{"identifier": ctx[contextIdentifier], "flags": flags, "traits": kept})
+	q.json(http.StatusOK, map[string]any{contextIdentifier: ctx[contextIdentifier], "flags": flags, contextTraits: kept})
 }
 
 // anonymous gives a stable identifier to a user known by its traits only.

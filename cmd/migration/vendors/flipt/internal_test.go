@@ -119,7 +119,7 @@ func TestClientLimits(t *testing.T) {
 		key, rule := "flag-"+strconv.Itoa(len(doc.Flags)), nativeRule{
 			ID: "1", Operator: flagfile.Ptr(operatorAnd), Segments: []nativeSegment{},
 		}
-		var weights []float32
+		var weights []float32 //nolint:prealloc // a test
 		for v := range 2 + r.IntN(6) {
 			w := float64(1+r.IntN(1000)) / 10
 			weights = append(weights, float32(w))
