@@ -16,6 +16,8 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/engine"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/flagfile"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/guard/plan"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const flags = `# the flags of the shop
@@ -319,7 +321,11 @@ func TestController_Statuses(t *testing.T) {
 `)}
 	svc, c := &service{store: store}, &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ctl := newTestController(store, svc, c, nil)
+	core, logs := observer.New(zap.ErrorLevel)
+	ctl.opts.Logger = zap.New(core)
 	ctl.load(context.Background())
+	ctl.load(context.Background())
+	assert.Equal(t, 1, logs.Len(), "the error is not repeated each time the file is read")
 	all := ctl.Statuses()
 	require.Len(t, all, 2)
 	assert.Equal(t, "broken", all[0].Flag)

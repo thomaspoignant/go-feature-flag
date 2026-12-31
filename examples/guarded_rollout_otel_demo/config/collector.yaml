@@ -1,0 +1,53 @@
+# The traces of all the services go to the relay proxy in batches of 200 ms at most. The metrics and the logs of the
+# services are accepted and dropped: nothing here uses them.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins: ["http://*", "https://*"]
+          allowed_headers: ["content-type", "traceparent", "baggage"]
+
+processors:
+  batch:
+    timeout: 200ms
+    send_batch_size: 512
+
+exporters:
+  otlp_http/relay:
+    endpoint: http://relay:1031
+    compression: gzip
+    # Old telemetry does not help to decide: drop what the relay proxy does not take.
+    retry_on_failure:
+      enabled: false
+    sending_queue:
+      num_consumers: 2
+      queue_size: 200
+  # One JSON document per batch, in .run/traces/traces.json: `make traces` reads it.
+  file/traces:
+    path: /traces/traces.json
+    rotation:
+      max_megabytes: 200
+      max_backups: 1
+  nop:
+
+service:
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: ${env:TRACE_EXPORTERS}
+    metrics:
+      receivers: [otlp]
+      exporters: [nop]
+    logs:
+      receivers: [otlp]
+      exporters: [nop]

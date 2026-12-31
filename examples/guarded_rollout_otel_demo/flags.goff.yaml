@@ -1,0 +1,142 @@
+# The failures of the OpenTelemetry Demo as releases of GO Feature Flag: "off" is the version in production, "on" is the
+# new version, which is broken. The flags that take a rate or a delay have other variations with a smaller fault.
+#
+# Everything is off at the start. `make flag FLAG=paymentFailure PERCENT=50` changes the copy in .run/flags, not this file.
+# The quotes matter: without them, YAML 1.1 reads off and on as booleans.
+
+# ---- One variation per user: the bridge knows the user of the request ----
+
+paymentFailure: # payment: the charge throws an error, the checkout fails (value: probability)
+  variations:
+    "off": 0
+    "on": 1
+    half: 0.5
+    tenth: 0.1
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+paymentUnreachable: # checkout: the charge goes to an address that does not exist
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+productCatalogFailure: # product-catalog: GetProduct fails, here for one product as in the demo
+  variations:
+    "off": false
+    "on": true
+  targeting:
+    - name: other-products
+      query: product_id ne "OLJCESPC7Z"
+      variation: "off"
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+cartFailure: # cart: EmptyCart uses a store that does not exist (value: probability)
+  variations:
+    "off": 0
+    "on": 1
+    half: 0.5
+    tenth: 0.1
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+adFailure: # ad: 1 call in 10 fails
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+imageSlowLoad: # browser: the pictures of the products are late (value: delay in ms, added by Envoy)
+  variations:
+    "off": 0
+    "on": 5000
+    slight: 300
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+intlShippingSlowdown: # shipping: the orders sent out of the United States take longer (value: delay in seconds)
+  variations:
+    "off": 0
+    "on": 5
+    slight: 1
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+# ---- One variation per user, but the harm goes to everybody: the fault is in the memory or the CPU of the service ----
+
+recommendationCacheFailure: # recommendation: a cache that grows
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+emailMemoryLeak: # email: the messages stay in memory (value: size factor)
+  variations:
+    "off": 0
+    "on": 100
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+adHighCpu: # ad: threads that use the CPU
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+adManualGc: # ad: full garbage collections
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+# ---- No user: evaluated by a background task. Use 0 or 100 % only ----
+
+productCatalogLockContention: # product-catalog: locks the table of the products for 30 s
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+valkeyMemoryPressure: # cart: the store of the carts refuses the writes
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+failedReadinessProbe: # cart: the health check fails (no effect with Docker Compose)
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    percentage: { "off": 100, "on": 0 }
+
+# ---- Not a failure: read by the services, stays off ----
+
+emitRawPii:
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    variation: "off"
+
+cartMetricCardinalityOverflow:
+  variations:
+    "off": false
+    "on": true
+  defaultRule:
+    variation: "off"
+
+webInteractionSlowdown:
+  variations:
+    "off": 0
+    "on": 600000
+  defaultRule:
+    variation: "off"

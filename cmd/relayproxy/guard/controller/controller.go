@@ -205,7 +205,6 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 		if r, ok := c.releases[k]; ok && r.decided > since {
 			continue
 		}
-		delete(c.invalid, k)
 		if f.Err == nil && f.Disabled {
 			c.pause(k, t, f)
 			continue
@@ -216,7 +215,9 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 		}
 		if err := c.follow(k, t, f); err != nil {
 			c.invalidate(k, t, f, err)
+			continue
 		}
+		delete(c.invalid, k)
 	}
 	for k, r := range c.releases {
 		if r.target == t && !present[k] {
@@ -232,8 +233,12 @@ func (c *Controller) reconcile(t *Target, found []flagfile.Release, since uint64
 
 func (c *Controller) invalidate(k string, t *Target, f flagfile.Release, err error) {
 	c.drop(k)
+	known := c.invalid[k].Error == err.Error()
 	c.invalid[k] = Status{Flagset: t.Flagset, Flag: f.FlagKey, Rule: f.Rule, From: f.Plan.From, To: f.Plan.To,
 		Error: err.Error()}
+	if known {
+		return // logged once, not each time the file is read
+	}
 	c.opts.Logger.Error("guarded rollout: the release cannot be watched, it does not start",
 		zap.String("flag", f.FlagKey), zap.String("rule", f.Rule), zap.Error(err))
 }

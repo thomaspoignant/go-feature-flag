@@ -1,0 +1,342 @@
+# The OpenTelemetry Demo 3.2.0 (https://github.com/open-telemetry/opentelemetry-demo, Apache-2.0) reduced to the journey
+# of a buyer, with GO Feature Flag in place of flagd. The images of the services are the published ones, unmodified.
+# Use the Makefile: it builds the binaries that are mounted from .run/bin and copies the flag file to .run/flags.
+name: goff-otel-demo
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 5m, max-file: "2" }
+
+# Variables of the services of the demo. OTEL_BSP_SCHEDULE_DELAY is a standard variable of the OpenTelemetry SDKs: a
+# span leaves the service after 500 ms and not 5 s, or a guard could not see a failure within seconds.
+x-env: &env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: cumulative
+  OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION: explicit_bucket_histogram
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=opentelemetry-demo,service.version=3.2.0
+  OTEL_BSP_SCHEDULE_DELAY: "500"
+  OTEL_METRIC_EXPORT_INTERVAL: "60000"
+  FLAGD_HOST: flag-bridge
+  FLAGD_PORT: "8013"
+  FLAGD_OFREP_PORT: "8016"
+  FLAGD_PROTOCOL: grpc
+  FLAGD_DEADLINE_MS: "2000" # the default of 500 ms makes the services start without flags on a busy machine
+  IPV6_ENABLED: "false"
+
+x-service: &service
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    flag-bridge: { condition: service_healthy }
+    otel-collector: { condition: service_started }
+
+services:
+  # ---- GO Feature Flag ----
+  relay:
+    image: alpine:3.22
+    command: ["/goff/bin/relay", "--config=/goff/goff-proxy.yaml"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 300m
+    ports: ["${RELAY_PORT:-11031}:1031"]
+    volumes:
+      - ./.run/bin:/goff/bin:ro
+      - ${RELAY_CONFIG:-./config/goff-proxy.yaml}:/goff/goff-proxy.yaml:ro
+      - ./.run/flags:/goff/flags # a directory: a file replaced by a rename stays visible, and a guard can write
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:1031/health"]
+      start_period: 10s
+      start_interval: 500ms
+      interval: 5s
+
+  flag-bridge:
+    image: alpine:3.22
+    command: ["/tools/bridge"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 100m
+    ports: ["${BRIDGE_PORT:-18013}:8013"]
+    environment:
+      RELAY_URL: http://relay:1031
+      BRIDGE_TRACES: ${BRIDGE_TRACES:-true}
+      BRIDGE_KEY_SOURCES: ${BRIDGE_KEY_SOURCES:-}
+      OTEL_SERVICE_NAME: flag-bridge
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes: ["./.run/bin:/tools:ro"]
+    depends_on:
+      relay: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/tools/bridge", "healthcheck"]
+      start_period: 10s
+      start_interval: 500ms
+      interval: 10s
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    user: "0:0"
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 300m
+    environment:
+      GOMEMLIMIT: 200MiB
+      TRACE_EXPORTERS: ${TRACE_EXPORTERS:-[otlp_http/relay]}
+    volumes:
+      - ./config/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ./.run/traces:/traces
+
+  # ---- Traffic ----
+  load-generator:
+    image: alpine:3.22
+    command: ["/tools/loadgen"]
+    profiles: [load]
+    restart: "no"
+    logging: *logging
+    mem_limit: 200m
+    ports: ["${LOAD_PORT:-18089}:8089"]
+    environment:
+      LOAD_URL: http://frontend-proxy:8080
+      LOAD_USERS: ${USERS:-1000}
+      LOAD_RATE: ${RATE:-2}
+      LOAD_SWING: ${SWING:-0.3}
+      LOAD_SWING_PERIOD: ${SWING_PERIOD:-5m}
+      LOAD_CHECKOUT: ${CHECKOUT:-0.7}
+      LOAD_THINK: ${THINK:-300ms}
+      LOAD_DURATION: ${DURATION:-0}
+      OTEL_SERVICE_NAME: frontend-web
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes: ["./.run/bin:/tools:ro"]
+
+  # ---- OpenTelemetry Demo ----
+  frontend-proxy:
+    <<: *service
+    image: otel/demo:3.2.0-frontend-proxy
+    mem_limit: 90m
+    ports: ["${SHOP_PORT:-18080}:8080"]
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: frontend-proxy
+      OTEL_SERVICE_NAMESPACE: opentelemetry-demo
+      ENVOY_ADDR: 0.0.0.0
+      ENVOY_PORT: "8080"
+      ENVOY_ADMIN_PORT: "10000"
+      FRONTEND_HOST: frontend
+      FRONTEND_PORT: "8080"
+      IMAGE_PROVIDER_HOST: image-provider
+      IMAGE_PROVIDER_PORT: "8081"
+      OTEL_COLLECTOR_HOST: otel-collector
+      OTEL_COLLECTOR_PORT_GRPC: "4317"
+      OTEL_COLLECTOR_PORT_HTTP: "4318"
+      # Routes of the full demo to services that are not here: Envoy only needs the names.
+      LOCUST_WEB_HOST: absent
+      LOCUST_WEB_PORT: "80"
+      GRAFANA_HOST: absent
+      GRAFANA_PORT: "80"
+      JAEGER_HOST: absent
+      JAEGER_UI_PORT: "80"
+      OPAMP_SERVER_HOST: absent
+      OPAMP_SERVER_UI_PORT: "80"
+      FIREPIT_HOST: absent
+      FIREPIT_PORT: "80"
+      FLAGD_UI_HOST: absent
+      FLAGD_UI_PORT: "80"
+      TELEMETRY_DOCS_HOST: absent
+      TELEMETRY_DOCS_PORT: "80"
+      CHATBOT_HOST: absent
+      CHATBOT_PORT: "80"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8080"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10s
+
+  frontend:
+    <<: *service
+    image: otel/demo:3.2.0-frontend
+    mem_limit: 350m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: frontend
+      PORT: "8080"
+      FRONTEND_ADDR: frontend:8080
+      AD_ADDR: ad:9555
+      CART_ADDR: cart:7070
+      CHECKOUT_ADDR: checkout:5050
+      CURRENCY_ADDR: currency:7001
+      PRODUCT_CATALOG_ADDR: product-catalog:3550
+      RECOMMENDATION_ADDR: recommendation:9001
+      SHIPPING_ADDR: http://shipping:50050
+      ENV_PLATFORM: local
+      WEB_OTEL_SERVICE_NAME: frontend-web
+      OTEL_COLLECTOR_HOST: otel-collector
+      PUBLIC_OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://localhost:${SHOP_PORT:-18080}/otlp-http/v1/traces
+      PUBLIC_OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://localhost:${SHOP_PORT:-18080}/otlp-http/v1/logs
+
+  image-provider:
+    <<: *service
+    image: otel/demo:3.2.0-image-provider
+    mem_limit: 120m
+    # The command of the image, without the IPv6 socket: nginx does not start on a host that has no IPv6.
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        sed '/listen \[::\]/d' /nginx.conf.template
+        | envsubst '$$OTEL_COLLECTOR_HOST $$IMAGE_PROVIDER_PORT $$OTEL_COLLECTOR_PORT_GRPC $$OTEL_SERVICE_NAME'
+        > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: image-provider
+      IMAGE_PROVIDER_PORT: "8081"
+      OTEL_COLLECTOR_HOST: otel-collector
+      OTEL_COLLECTOR_PORT_GRPC: "4317"
+
+  ad:
+    <<: *service
+    image: otel/demo:3.2.0-ad
+    mem_limit: 350m
+    cpus: 1 # adHighCpu takes all the CPU it can get
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: ad
+      AD_PORT: "9555"
+      AD_PROMETHEUS_PORT: "9465"
+      OTEL_CONFIG_FILE: /otel-config.yml
+    volumes: ["./config/otel-java.yaml:/otel-config.yml:ro"]
+
+  cart:
+    <<: *service
+    image: otel/demo:3.2.0-cart
+    mem_limit: 200m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: cart
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      CART_PORT: "7070"
+      ASPNETCORE_HTTP_PORTS: "7070"
+      VALKEY_ADDR: valkey-cart:6379
+    depends_on:
+      flag-bridge: { condition: service_healthy }
+      valkey-cart: { condition: service_healthy }
+
+  checkout:
+    <<: *service
+    image: otel/demo:3.2.0-checkout
+    mem_limit: 60m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: checkout
+      FLAGD_PROTOCOL: ofrep # its flagd client sends neither the trace nor the user, its HTTP client does
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      CHECKOUT_PORT: "5050"
+      GOMEMLIMIT: 40MiB
+      CART_ADDR: cart:7070
+      CURRENCY_ADDR: currency:7001
+      EMAIL_ADDR: http://email:6060
+      PAYMENT_ADDR: payment:50051
+      PRODUCT_CATALOG_ADDR: product-catalog:3550
+      SHIPPING_ADDR: http://shipping:50050
+      # No KAFKA_ADDR: the orders stop here, without the accounting and the fraud detection.
+
+  currency:
+    <<: *service
+    image: otel/demo:3.2.0-currency
+    mem_limit: 40m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: currency
+      CURRENCY_PORT: "7001"
+      VERSION: 3.2.0
+
+  email:
+    <<: *service
+    image: otel/demo:3.2.0-email
+    mem_limit: 200m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: email
+      APP_ENV: production
+      EMAIL_PORT: "6060"
+
+  payment:
+    <<: *service
+    image: otel/demo:3.2.0-payment
+    mem_limit: 200m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: payment
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      PAYMENT_PORT: "50051"
+
+  product-catalog:
+    <<: *service
+    image: otel/demo:3.2.0-product-catalog
+    mem_limit: 60m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: product-catalog
+      OTEL_SEMCONV_STABILITY_OPT_IN: database
+      PRODUCT_CATALOG_PORT: "3550"
+      GOMEMLIMIT: 40MiB
+      DB_CONNECTION_STRING: postgres://astronomy_user@astronomy-db/astronomy_db?sslmode=disable
+    depends_on:
+      flag-bridge: { condition: service_healthy }
+      astronomy-db: { condition: service_healthy }
+
+  quote:
+    <<: *service
+    image: otel/demo:3.2.0-quote
+    mem_limit: 80m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: quote
+      OTEL_PHP_AUTOLOAD_ENABLED: "true"
+      QUOTE_PORT: "8090"
+
+  recommendation:
+    <<: *service
+    image: otel/demo:3.2.0-recommendation
+    mem_limit: 500m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: recommendation
+      RECOMMENDATION_PORT: "9001"
+      PRODUCT_CATALOG_ADDR: product-catalog:3550
+
+  shipping:
+    <<: *service
+    image: otel/demo:3.2.0-shipping
+    mem_limit: 40m
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: shipping
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      SHIPPING_PORT: "50050"
+      QUOTE_ADDR: http://quote:8090
+
+  # ---- Stores ----
+  astronomy-db:
+    image: postgres:19.0
+    command: postgres -c shared_preload_libraries=pg_stat_statements -c max_connections=300
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 300m
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust # only the containers of this test bed can reach it
+    volumes: ["./config/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck:
+      # The server of the initialisation has no TCP port: this waits for the real one.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d astronomy_db"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10s
+
+  valkey-cart:
+    image: valkey/valkey:9-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 40m
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping"]
+      start_period: 5s
+      start_interval: 500ms
+      interval: 10s
