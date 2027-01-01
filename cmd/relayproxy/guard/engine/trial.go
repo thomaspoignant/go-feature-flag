@@ -129,6 +129,9 @@ func (r *Release) judge(at time.Time, d *Decision) {
 		convinced, doubt = trialErrors, 0
 	}
 	support := m.ledger.support(t.claim, t.with, without, t.column)
+	if r.charges[t.monitor].known {
+		doubt += math.Log(math.Max(float64(r.trials[t.monitor]), 1)) // they all had their chance
+	}
 	acquitted := max(support, m.ledger.support(t.claim*smallerClaim, t.with, without, t.column)) <= -trialAcquits
 	over := r.inState >= r.trialTime(m)+m.delayed()
 	if m.paired(t.evidence.detector) {

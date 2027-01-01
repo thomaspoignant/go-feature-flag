@@ -265,6 +265,7 @@ With traces, the relay proxy also compares the users and not only the requests, 
 
 **Too few users to tell.**
 With traces, a release can look worse and have too few users to prove it or to rule it out. It is then **held, without a time limit**: nobody else gets the new variation, which is withdrawn from time to time to compare the same users with and without it. `GET /admin/v1/guard/releases` says what it is waiting for. You can [stop or finish the release](#after-the-release) yourself at any moment.
+The `reason` in the `state` of the file then ends with a mark such as `[in doubt: conversion]`. A relay proxy that restarts reads it and keeps holding the release, so do not edit it. If the traces stop saying who the users are for longer than `maxStepDuration`, the relay proxy compares the whole service with and without the new variation. If that is not enough, a person must decide.
 
 **A silent variation is a problem.**
 A variation that crashes may not report any error. If it stops reporting while the old one still does, it is rolled back.
@@ -293,7 +294,7 @@ A finished release does not move anymore, you can remove `guardedRollout` from t
 | Prometheus or the traces stop during the release                | The percentage is held after `blindAfter`. It is rolled back after `rollbackWhenBlind`, if you set it.                                     |
 | One metric cannot be read but the others can                    | The percentage does not move until every metric gives data again. A rollback is still possible with the others.                           |
 | The relay proxy stops                                           | The flag stays on the last approved percentage. **Nobody watches the release** until a relay proxy with `guard` enabled runs again.         |
-| The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again. What made a release look suspicious is forgotten.                                                                              |
+| The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again. A doubt that is [written in the `reason`](#how-it-decides) is kept, any other suspicion is forgotten.                                                              |
 | The flag file cannot be written                                 | The percentage does not move. A rollback is retried every second, but **the new variation is still served** until it is written.            |
 | Somebody edits the file at the same time                        | The decision is applied to the new content. With the `file` retriever, an edit saved within the same microseconds as a decision can be lost. |
 | Somebody changes `guardedRollout` during the release            | It continues from the same step with the new settings, and measures again.                                                                 |

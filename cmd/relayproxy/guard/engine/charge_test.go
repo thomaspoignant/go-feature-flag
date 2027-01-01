@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -146,4 +149,164 @@ func TestHowWellAnIncidentIsDated(t *testing.T) {
 	assert.Equal(t, time.Second, h.blur(0.9))
 	assert.Equal(t, healthWindow, h.blur(0.03))
 	assert.Greater(t, h.blur(0.1), h.blur(0.3))
+}
+
+// doubtful is a release with a latency that has an odd name, and a conversion.
+func doubtful(state State) *Release {
+	return NewRelease(Plan{Steps: []float64{5, 25, 50}, PerUser: true, Metrics: []MetricPlan{
+		{Name: "errors", Kind: KindErrors},
+		{Name: "latency\tof [in doubt: the\u00a0cart]", Kind: KindLatency},
+		{Name: "conversion", Kind: KindConversion},
+		{Name: "rebuy conversion", Kind: KindConversion},
+	}}, state, time.Second)
+}
+
+// A controller that starts again, or another one, finds the open charges in the reason of the state.
+func TestAChargeSurvivesARestart(t *testing.T) {
+	ramping := State{Status: StatusRamping, Step: 1, Percentage: 25}
+	for i, detectors := range []int{0, 3, 1, 1} {
+		for detector := range detectors {
+			for _, status := range []Status{StatusRamping, StatusProbing} {
+				t.Run(fmt.Sprintf("%d %d %s", i, detector, status), func(t *testing.T) {
+					r := doubtful(ramping)
+					r.accuse(i, Evidence{detector: detector}, 0)
+					r.accuse(2, Evidence{}, 0)
+					d := Decision{}
+					r.change(&d, epoch, status, 1, "a reason")
+					// as the flag file gives it back
+					d.Next.Reason = strings.TrimSpace(strings.Map(func(r rune) rune {
+						if !unicode.IsPrint(r) {
+							return ' '
+						}
+						return r
+					}, d.Next.Reason))
+					other := doubtful(ramping)
+					other.Commit(d.Next)
+					for _, got := range []*Release{doubtful(d.Next), other} {
+						for j := range r.monitors {
+							assert.Equal(t, r.charges[j].known, got.charges[j].known, "%d: %s", j, d.Next.Reason)
+							assert.Equal(t, r.charges[j].evidence.detector, got.charges[j].evidence.detector)
+						}
+						held := Decision{Next: d.Next}
+						assert.True(t, got.charged(epoch, &held))
+						assert.Contains(t, held.Waiting, "was in doubt before this controller started")
+					}
+					r.change(&d, epoch, StatusRamping, 2, "the next step")
+					assert.Equal(t, "the next step", d.Next.Reason)
+				})
+			}
+		}
+	}
+}
+
+// Anybody can edit the reason: it only opens a charge when it ends with exactly a mark.
+func TestReasonsThatAreNoCharge(t *testing.T) {
+	mark := doubtOf(MetricPlan{Name: "conversion", Kind: KindConversion}, 0)
+	tests := []struct {
+		name, reason string
+		status       Status
+		open         int
+	}{
+		{"none", "", StatusRamping, 0},
+		{"an older version", "the service is not known well enough to blame the release or a few users", StatusRamping, 0},
+		{"a mark", "x" + mark, StatusRamping, 1},
+		{"only a mark", mark, StatusRamping, 1},
+		{"many times", strings.Repeat(mark, 10_000), StatusRamping, 1},
+		{"in the middle", "x" + mark + " but I checked", StatusRamping, 0},
+		{"cut", "x" + mark[:len(mark)-1], StatusRamping, 0},
+		{"another metric", strings.Replace(mark, "conversion", "version", 1), StatusRamping, 0},
+		{"no name", strings.Replace(mark, "conversion", "", 1), StatusRamping, 0},
+		{"the errors", strings.Replace(mark, "conversion", "errors", 1), StatusRamping, 0},
+		{"a format", "%s %d %!" + doubtMark, StatusRamping, 0},
+		{"bytes", "\xff\x00\n" + strings.Repeat("[in doubt: ", 1000), StatusRamping, 0},
+		{"the release is over", "x" + mark, StatusRolledBack, 0},
+		{"it did not begin", "x" + mark, StatusWatching, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			open := 0
+			for _, c := range doubtful(State{Status: tt.status, Step: 1, Percentage: 25, Reason: tt.reason}).charges {
+				if c.known {
+					open++
+				}
+			}
+			assert.Equal(t, tt.open, open)
+		})
+	}
+}
+
+// The check of the step opens a charge: it is written at once, without serving the new variation to anybody else.
+func TestTheCheckWritesItsCharge(t *testing.T) {
+	r := chargedRelease()
+	r.checks[0].observe(epoch, Sample{Control: Arm{Total: 1000, Bad: 300}, Treatment: Arm{Total: 300, Bad: 30}}, r.plan)
+	r.inState, r.trials[0] = time.Second, trialsPerStep
+	d := Decision{Evidence: []Evidence{{Metric: "conversion", Kind: KindConversion}}}
+	r.change(&d, epoch, StatusRamping, 2, "no harm")
+	r.checkLast(epoch, &d)
+	assert.True(t, d.Change)
+	assert.Equal(t, 25.0, d.Next.Percentage)
+	assert.Equal(t, 1, d.Next.Step)
+	assert.Contains(t, d.Next.Reason, doubtOf(r.monitors[0].metric, 0))
+	assert.False(t, r.charges[0].known, "not before it is written")
+	r.Commit(d.Next)
+	assert.True(t, r.charges[0].known)
+}
+
+// Without the users, only the whole service can tell, after a while. If it cannot, a person has to.
+func TestAChargeWithoutTheUsers(t *testing.T) {
+	tests := []struct {
+		name    string
+		unnamed float64 // in number of MaxStepDuration
+		traffic float64 // outcomes of each variation per second
+		waiting string  // or a trial
+	}{
+		{"for a tick", 0, 200, "to compare them with and without it again"},
+		{"for a while", 0.5, 200, "waiting for it"},
+		{"for good", 2.5, 200, ""},
+		{"for good, and there is little traffic", 2.5, 0.5, "a person must finish or undo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := chargedRelease()
+			m := r.monitors[0]
+			r.accuse(0, Evidence{Metric: "conversion", Kind: KindConversion, Counts: Counts{1000, 300, 1000, 100}}, 0)
+			s := Sample{Control: Arm{Total: tt.traffic, Bad: tt.traffic * 0.3},
+				Treatment: Arm{Total: tt.traffic, Bad: tt.traffic * 0.1}}
+			d, at := Decision{}, epoch
+			named := s
+			named.Users = []Outcome{}
+			m.luck.check(at, named, r.plan.MaxStepDuration)
+			for second := range int(tt.unnamed*r.plan.MaxStepDuration.Seconds()) + 1 {
+				at = epoch.Add(time.Duration(second+1) * time.Second)
+				m.observe(at, s, phase{percentage: 25, sinceStep: time.Hour})
+				m.remember(at, s)
+				m.crowd.observe(s, phase{percentage: 25}, false)
+				r.checks[0].observe(at, s, r.plan)
+				r.inState = time.Duration(second) * time.Second
+				d = Decision{Next: r.state}
+				if assert.True(t, r.charged(at, &d)); d.Change {
+					break
+				}
+			}
+			if tt.waiting == "" {
+				assert.Equal(t, StatusProbing, d.Next.Status, d.Waiting)
+				return
+			}
+			assert.False(t, d.Change)
+			assert.Contains(t, d.Waiting, tt.waiting)
+		})
+	}
+}
+
+// An unsettled trial of the whole service does not close a charge.
+func TestATrialWithoutTheUsersKeepsTheCharge(t *testing.T) {
+	r := chargedRelease()
+	r.monitors[0].luck.known = false
+	r.accuse(0, Evidence{}, 0)
+	probing, ramping := r.state, r.state
+	probing.Status, probing.Percentage, probing.Resume = StatusProbing, 0, 25
+	r.proposed.trial = &trial{}
+	r.Commit(probing)
+	r.Commit(ramping)
+	assert.True(t, r.charges[0].known)
 }

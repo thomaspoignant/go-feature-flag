@@ -118,6 +118,7 @@ type Release struct {
 // proposal is what a decision changes besides the state. It only happens once the decision is written.
 type proposal struct {
 	trial     *trial
+	accused   *trial  // the check of the step opens a charge
 	excess    float64 // the incident that a probe starts from
 	innocent  bool    // the incident goes on without the new variation
 	acquitted bool    // the trial acquits its metric
@@ -162,6 +163,7 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 	r.largest = make([]float64, len(metrics))
 	r.charges = make([]charge, len(metrics))
 	r.unrelated, r.suspects = make([]bool, len(metrics)), make([]suspect, len(metrics))
+	r.resume(r.state)
 	r.served = r.servedBy(r.state)
 	if r.served > plan.Percentage(0) {
 		// Nobody knows if new users were already asked, and what the first ones showed.
@@ -224,6 +226,7 @@ func (r *Release) Commit(next State) {
 		r.inState, r.entered = 0, r.last
 	}
 	r.enter(next)
+	r.resume(next)
 	if next.Percentage != r.state.Percentage {
 		r.rose = next.Percentage > r.state.Percentage
 		for _, m := range r.monitors {
@@ -354,7 +357,7 @@ func (r *Release) observe(o Observation) bool {
 		}
 		due := s
 		if m.metric.Kind == KindConversion {
-			due = m.lag.due(s, m.visits.long, max(m.metric.Delay, shortVisit), r.tick)
+			due = m.lag.due(s, r.tick)
 		}
 		if r.state.Percentage > 0 && (m.metric.Kind != KindConversion || r.inState > r.settled(m)) {
 			r.checks[i].observe(o.At, due, r.plan)
@@ -399,9 +402,14 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 			return
 		}
 		if t := r.trialOf(i, worse, d.Evidence[i]); r.undecided(t) {
-			r.accuse(i, t.evidence, t.column)
-			d.Change, d.Next = false, r.state
-			r.charged(at, d)
+			r.proposed.accused = t
+			if r.inState >= r.trialTime(r.monitors[i])+r.monitors[i].delayed() && r.withdrawFor(at, d, t) {
+				return
+			}
+			percentage := r.state.Percentage
+			r.change(d, at, StatusRamping, r.state.Step,
+				"held, too few users can tell if the new variation is the cause: "+t.evidence.String())
+			d.Next.Percentage = percentage
 			return
 		}
 		if percentage := r.moreUsers(c.metric.Kind); worse.serious() && percentage > 0 && !r.otherErrors(i) {
@@ -473,6 +481,7 @@ func (r *Release) change(d *Decision, at time.Time, status Status, step int, rea
 	case StatusCompleted:
 		d.Next.Percentage = 100
 	}
+	d.Next.Reason += r.doubts(d.Next)
 }
 
 func (r *Release) watch(at time.Time, d *Decision) {

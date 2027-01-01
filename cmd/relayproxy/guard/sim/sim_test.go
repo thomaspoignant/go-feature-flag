@@ -2,6 +2,7 @@ package sim_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -311,4 +312,64 @@ func TestLateConversionsAfterAnIncident(t *testing.T) {
 		}
 	}
 	assert.GreaterOrEqual(t, done, 7)
+}
+
+// The conversions come after a second, and an unrelated incident withdraws the new variation once: that must not hide
+// what it does to the conversions later.
+func TestLostConversionsAfterAnIncident(t *testing.T) {
+	for _, perUser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("per user: %t", perUser), func(t *testing.T) {
+			setup, undone := fast(), 0
+			setup.PerUser = perUser
+			s := sim.Scenario{Harmful: true, Service: shop(), Effects: []sim.Effect{
+				{Both: true, At: sim.Duration(170 * time.Second), Duration: sim.Duration(75 * time.Second), Errors: 0.4},
+				{FromLoad: 50, Conversion: 0.5},
+			}}
+			s.Service.RPS, s.Service.ConversionDelay = 1500, sim.Duration(time.Second)
+			for i := range uint64(3) {
+				if r := sim.Run(s, setup, sim.NewGuarded(setup), i, time.Hour, nil); r.RolledBack && r.Probes > 0 {
+					undone++
+				}
+			}
+			assert.Equal(t, 3, undone)
+		})
+	}
+}
+
+// What is known of a doubtful release is not lost when the traces do not say who the users are for a second, nor when
+// the controller starts again.
+func TestDoubtsAreNotForgotten(t *testing.T) {
+	tests := []struct {
+		name         string
+		setup        sim.Setup
+		loss         float64
+		undone, done int // out of 12: at least, at most
+	}{
+		{"no name for a second", sim.Setup{Unnamed: time.Second, UnnamedEvery: 3 * time.Minute}, 0.7, 8, 2},
+		{"a restart", sim.Setup{RestartEvery: 7 * time.Minute}, 0.7, 5, 2},
+		{"a restart of a healthy release", sim.Setup{RestartEvery: 7 * time.Minute}, 0, 0, 12},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			setup, undone, done := tt.setup, 0, 0
+			setup.StepDuration, setup.PerUser = time.Minute, true
+			s := sim.Scenario{Service: shop(), Harmful: tt.loss > 0, Effects: []sim.Effect{{Conversion: tt.loss}}}
+			s.Service.Users, s.Service.Buyers, s.Service.Churn, s.Service.RPS = 300, 2.5, 0.002, 40
+			for i := range uint64(12) {
+				switch r := sim.Run(s, setup, sim.NewRelays(setup), i, time.Hour, nil); {
+				case r.RolledBack:
+					undone++
+				case r.Completed:
+					done++
+				}
+			}
+			assert.LessOrEqual(t, done, tt.done)
+			if tt.loss == 0 {
+				assert.Zero(t, undone)
+				return
+			}
+			assert.GreaterOrEqual(t, undone, tt.undone)
+		})
+	}
 }

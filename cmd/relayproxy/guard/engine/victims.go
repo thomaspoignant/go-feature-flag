@@ -9,6 +9,8 @@ type victims struct {
 	known map[uint64]victim
 	// strangers are the outcomes without a user. Nobody knows how many users they are.
 	strangers Counts
+	// unnamed are the outcomes since the source stopped to know the users, if it did.
+	unnamed Counts
 	// proven is the evidence of the previous steps. The users who get the new variation on each step are not the same, so
 	// what they show adds up.
 	proven float64
@@ -33,7 +35,7 @@ const (
 
 // step starts to count again, and remembers what the users saw.
 func (v *victims) step(proof float64) {
-	v.proven, v.strangers = v.proven+proof, Counts{}
+	v.proven, v.strangers, v.unnamed = v.proven+proof, Counts{}, Counts{}
 	for id, u := range v.known {
 		if u.after.total == 0 {
 			u.past = u.past.add(u.before)
@@ -50,6 +52,9 @@ func (v *victims) observe(users []Outcome, served bool) {
 		v.known = map[uint64]victim{}
 	}
 	v.hit = false
+	if users != nil {
+		v.unnamed = Counts{}
+	}
 	for _, o := range users {
 		v.hit = v.hit || (o.Treatment && o.Bad > 0)
 		if o.User == 0 {
@@ -115,7 +120,7 @@ func (v *victims) tally() tally {
 
 // few is true when so few users saw the failures of the new variation that they may be users who always fail.
 func (v *victims) few() bool {
-	if v.strangers.TreatmentBad > 0 {
+	if v.strangers.TreatmentBad+v.unnamed.TreatmentBad > 0 {
 		return false
 	}
 	hit := 0

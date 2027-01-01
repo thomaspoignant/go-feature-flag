@@ -172,13 +172,16 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 		m.fresh = at
 	}
 	m.last = at
-	m.luck.check(s)
+	m.luck.check(at, s, m.plan.MaxStepDuration)
 	m.crowd.observe(s, ph, ph.sinceStep >= m.plan.Settle && !m.plan.IgnoreTraffic)
 	switch m.metric.Kind {
 	case KindErrors:
 		m.detectors[0].observe(at, counts(s), 1+m.metric.Tolerance)
 		if m.luck.known && ph.sinceStep >= m.plan.Settle {
 			m.victims.observe(s.Users, ph.percentage > 0)
+			if s.Users == nil {
+				m.victims.unnamed = m.victims.unnamed.add(counts(s))
+			}
 		}
 	case KindLatency:
 		m.observeLatency(at, s, ph)
@@ -524,11 +527,8 @@ func (m *monitor) strangers(i int) *Counts {
 	if m.metric.Kind == KindConversion {
 		measure = 0
 	}
-	if measure >= len(m.luck.strangers) {
-		return nil
-	}
 	check := lastCheck{metric: m.metric}
-	for _, c := range []Counts{m.luck.strangers[measure], m.luck.recentStrangers[measure]} {
+	for _, c := range m.luck.others(measure, m.last) {
 		if check.beyondTolerance(c) && (check.chance(c) < lastCheckChance || check.score(c) > lastCheckScore) {
 			return &c
 		}

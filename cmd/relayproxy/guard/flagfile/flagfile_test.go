@@ -370,6 +370,7 @@ func TestApply_Reason(t *testing.T) {
 			"line 1\nline 2\x00\x7f\u2028":   "line 1 line 2",
 			"bad \xff utf-8 😀 <b> & \\":      "bad ? utf-8 😀 <b> & \\",
 			"true":                           "true",
+			"held: [in doubt: sales: eu]":    "held: [in doubt: sales: eu]",
 			"- 'a': \"b\" # c":               "- 'a': \"b\" # c",
 			strings.Repeat("long text ", 90): strings.TrimSpace(strings.Repeat("long text ", 90)),
 		} {

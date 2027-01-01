@@ -30,7 +30,7 @@ func TestStrangers(t *testing.T) {
 			p := Plan{Metrics: []MetricPlan{conversion}}.WithDefaults()
 			m := newMonitor(p, p.Metrics[0], time.Second, 1)
 			s := sample(tt.bad)
-			m.luck.check(s)
+			m.luck.check(epoch, s, time.Minute)
 			m.luck.observe(s.Users, []Counts{counts(s)}, func(o Outcome, _ int) float64 { return o.Bad }, false)
 			assert.Equal(t, Counts{200, 40, 200, tt.bad}, m.luck.strangers[0])
 			assert.Equal(t, tt.worse, m.strangers(0) != nil)

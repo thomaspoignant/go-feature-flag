@@ -40,6 +40,9 @@ func (r *Relays) Tick(at time.Time, t Tick, ok bool) (done, rolledBack bool, rea
 		r.engines[0] = engine.NewRelease(r.setup.Plan(), r.file, r.setup.Tick)
 		r.setup.Restart = 0
 	}
+	if every := r.setup.RestartEvery; every > 0 && at.After(Epoch) && at.Sub(Epoch)%every == 0 {
+		r.engines[0] = engine.NewRelease(r.setup.Plan(), r.file, r.setup.Tick)
+	}
 	for i, e := range r.engines {
 		if i == 0 && r.setup.Dies > 0 && !r.probed.IsZero() && at.Sub(r.probed) >= r.setup.Dies {
 			continue

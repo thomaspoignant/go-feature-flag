@@ -287,6 +287,9 @@ func (r *Release) longestProbe() time.Duration {
 // same telemetry and draw the same conclusions.
 func (r *Release) adopt(next State) {
 	in, p := r.incident, r.proposed
+	if a := p.accused; a != nil && next.Step == r.state.Step {
+		r.accuse(a.monitor, a.evidence, a.column)
+	}
 	if next.Status == StatusProbing {
 		r.adoptProbe(next)
 		return
@@ -298,11 +301,11 @@ func (r *Release) adopt(next State) {
 	}
 	switch {
 	case t != nil:
-		r.charges[t.monitor] = charge{}
 		if !p.acquitted && r.monitors[t.monitor].paired(t.evidence.detector) {
 			r.accuse(t.monitor, t.evidence, t.column)
 		}
 		if p.acquitted {
+			r.charges[t.monitor] = charge{}
 			c := t.evidence.Counts
 			r.acquitted[t.monitor], r.gaps[t.monitor] = true, math.Abs(c.TreatmentRate()-c.ControlRate())
 		}

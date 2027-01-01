@@ -97,7 +97,9 @@ type service struct {
 	broken bool
 	silent bool
 	panics bool
-	opened int
+	// latency adds the metric slow, the same for both variations.
+	latency bool
+	opened  int
 	// openErr prevents the next sources from being opened.
 	openErr error
 }
@@ -118,7 +120,14 @@ func (s *service) Poll(context.Context, time.Time) (engine.Observation, error) {
 	if s.broken {
 		sample.Treatment.Bad = p
 	}
-	return engine.Observation{Samples: map[string]engine.Sample{"errors": sample}}, nil
+	samples := map[string]engine.Sample{"errors": sample}
+	if s.latency {
+		slow := func(total float64) engine.Arm {
+			return engine.Arm{Total: total, Buckets: []float64{0.5 * total, 0.9 * total, total}}
+		}
+		samples["slow"] = engine.Sample{Bounds: []float64{0.1, 0.5, 1}, Control: slow(200 - 2*p), Treatment: slow(2 * p)}
+	}
+	return engine.Observation{Samples: samples}, nil
 }
 
 type clock struct{ at time.Time }
@@ -306,6 +315,43 @@ func TestController_RestartForgetsTheEvidence(t *testing.T) {
 	store.content = []byte(flags)
 	advance(c, 200, ctl)
 	assert.Equal(t, engine.StatusCompleted, store.state(t).Status, store.state(t).Reason)
+}
+
+// The flag file says what a release was held for, so a relay that starts again does not let it climb.
+func TestController_RestartKeepsTheDoubt(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		held   bool
+	}{
+		{name: "in doubt", reason: "held [in doubt: slow, slowest 50%]", held: true},
+		{name: "not in doubt", reason: "no harm so far"},
+		{name: "another metric", reason: "held [in doubt: gone]"},
+		{name: "edited by a person", reason: "held [in doubt: slow, slowest 50%] I looked, it is fine"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &clock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			content := flags + "        - name: slow\n          type: latency\n          histogram: duration_seconds\n"
+			held, err := flagfile.Apply([]byte(content), "yaml", "checkout", "", engine.State{
+				Status: engine.StatusRamping, Percentage: 10, Started: c.at, Since: c.at, Reason: tt.reason})
+			require.NoError(t, err)
+			store := &memory{content: held}
+			ctl := newTestController(store, &service{store: store, latency: true}, c, nil)
+			for range 100 {
+				advance(c, 1, ctl)
+				if tt.held {
+					require.LessOrEqual(t, store.state(t).Percentage, 10.0, store.state(t).Reason)
+				}
+			}
+			if tt.held {
+				assert.Contains(t, store.state(t).Reason, "[in doubt: slow, slowest 50%]")
+				assert.Contains(t, ctl.Statuses()[0].Waiting, "slow was in doubt before this controller started")
+				return
+			}
+			assert.Greater(t, store.state(t).Percentage, 10.0)
+		})
+	}
 }
 
 // The first controller restarts the release, the other one must not judge it with what it saw before.

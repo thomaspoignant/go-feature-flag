@@ -149,6 +149,12 @@ func (p *pipeline) read(at time.Time, t Tick) (seen Tick, ok bool) {
 	if at.Sub(Epoch)%max(p.setup.Scrape, p.setup.Tick) == 0 {
 		seen, p.scraping = p.scraping, Tick{}
 	}
+	if every := p.setup.UnnamedEvery; every > 0 && at.Sub(Epoch)%every >= every-p.setup.Unnamed {
+		for name, s := range seen.Samples {
+			s.Users = nil
+			seen.Samples[name] = s
+		}
+	}
 	return seen, true
 }
 
