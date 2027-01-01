@@ -83,11 +83,10 @@ func EvaluateWithParents[T model.JSONType](
 			convertedValue = value
 		}
 	case int64:
-		_, floatExpected := any(sdkDefaultValue).(float64)
 		switch {
-		case expectedType == "int" && int64(int(value)) == value:
+		case q.ExpectedType == "int" && int64(int(value)) == value:
 			convertedValue = int(value)
-		case floatExpected:
+		case q.ExpectedType == "float64":
 			convertedValue = float64(value)
 		default:
 			convertedValue = value

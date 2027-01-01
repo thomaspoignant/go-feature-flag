@@ -292,10 +292,35 @@ func Test_evaluate_int64Variation(t *testing.T) {
 			assert.Equal(t, "on", gotInt.VariationType)
 			assert.Equal(t, flag.ReasonStatic, gotInt.Reason)
 
-			gotFloat, err := evaluation.Evaluate[float64](f, "my-flag", evalCtx, flag.Context{}, "float", 42.5)
+			gotFloat, err := evaluation.Evaluate[float64](f, "my-flag", evalCtx, flag.Context{}, "float64", 42.5)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.wantFloat, gotFloat.Value)
 			assert.Equal(t, "on", gotFloat.VariationType)
+		})
+	}
+}
+
+func Test_evaluate_int64RawVariationIsNotConverted(t *testing.T) {
+	const large = int64(9007199254740993)
+	f := &flag.InternalFlag{
+		Variations:  &map[string]*any{"on": testconvert.Interface(large)},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+	}
+	evalCtx := ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7")
+
+	tests := []struct {
+		name     string
+		fallback any
+	}{
+		{name: "float fallback", fallback: 42.5},
+		{name: "nil fallback", fallback: nil},
+		{name: "int fallback", fallback: 42},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := evaluation.Evaluate[any](f, "my-flag", evalCtx, flag.Context{}, "interface{}", tt.fallback)
+			assert.NoError(t, err)
+			assert.Equal(t, large, got.Value)
 		})
 	}
 }
