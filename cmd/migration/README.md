@@ -74,33 +74,39 @@ When each flag needs the next two, their work doubles at each level. This servic
 and `check` can then compare these flags for a part of the users only, or not at all. They name them, and the exit code
 is 2. `prove` can compare a larger part with a smaller `--random`.
 
-`prove` compares a flag with many rules or segments for every user, and takes longer with more users. Only two cases are
-compared for a part of the users: flags or segments that need each other so that the work doubles at each level, and
-projects where one user needs more than about 5,000 reads of required flags and segments over all the flags (1,000 for
-Statsig, whose SDK is slower).
+Flags with many rules or segments, without this repetition, are compared for every user, and take longer with more users.
+In `prove`, they are only compared for a part of the users when this saves minutes: above about 2 billion reads of required
+flags and segments for all the users (400 million for Statsig, whose SDK is slower). `check` generates fewer users instead.
 
 | Exit code | `prove` and `check` |
 |---|---|
 | 0 | no difference was found; read the report for the parts and the values that no user reached |
-| 1 | an answer differs, the file is not valid, or the command failed |
-| 2 | no difference was found, but some flags are not proven: they were not compared; or not for every user, because the evaluator of the vendor would take too long; or some of their answers could not be compared, and their definition is not the one of the original |
+| 1 | an answer differs, browsers or phones would not receive the same flags (`prove`), the file is not valid, or the command failed |
+| 2 | no difference was found, but some flags are not proven: they were not compared; or not for every user, because the evaluator of the vendor would take too long; or a part of them was compared for no user, and their definition is not the one of the original |
 
 Answers that the vendor draws at random at each evaluation cannot be compared, and neither can the ones that its evaluator
-is the only one to give. No user can then show a mistake in them. So when an answer of a flag was not compared, `prove`
-imports the original again, in memory, and compares the definition of this flag, and of the flags, the segments and the
-settings that it needs, with the ones of the file. The order of the names, the comments, the `metadata` and the way to
-write a number do not count.
+is the only one to give. And no user was found for some parts. No user can then show a mistake in them. So when an answer
+of a flag was not compared, or when no compared user reached a part of it, in the file or in the original, `prove` imports
+the original again, in memory, and compares the definition of this flag, and of the flags, the segments and the settings
+that it needs, with the ones of the file. The order of the names, the comments, the `metadata` and the way to write a
+number do not count. Nor do the names of the variations for LaunchDarkly, Statsig and Unleash, which the import chooses,
+and for Unleash everything that gives the same answers, like the order of the conditions of a rule.
 
-- The definition is the same: the report says so, and random answers do not change the exit code.
+- The definition is the same: the report says so, and neither random answers nor these parts change the exit code.
 - It is not: the exit code is 2, or 1 when a difference was also seen, and the report names what changed (`changed` with
-  `--json`).
+  `--json`), and the parts of the original that nobody reached (`unreachedBefore`). Your edit can be right: look at it.
 
 This does not prove the import itself: a mistake that it makes in an answer that was not compared is in both definitions.
 A file that was imported by another version of this command can also have another definition; import it again to know.
 
+Servers receive every flag, but browsers and phones only the ones that you chose. `prove` also compares these settings,
+and a change is a difference, with the exit code 1: the client-side availability of LaunchDarkly, the server-side only
+flags of Flagsmith, and the target applications of Statsig, with the applications and the entities of its keys. They are
+`visibility` with `--json`.
+
 `check` does not know the original: an edit is there to change the answers, and is not a mistake. It follows the same rule
-with the document that the SDKs receive in place of the original, so the exit code is 2 when this document does not keep
-what you wrote in such a flag. Use `prove` to compare an edited file with the original.
+for the answers that were not compared, with the document that the SDKs receive in place of the original: the exit code is 2
+when this document does not keep what you wrote in such a flag. Use `prove` to compare an edited file with the original.
 
 ## 3. Serve
 
@@ -212,6 +218,9 @@ needed to be exact: ordered buckets, the vendor's bucketing method, typed condit
 `segments`. See [flagfile](flagfile/flagfile.go). **Only this service evaluates it for now**: the relay proxy and the
 OpenFeature providers do not know these fields.
 
+In YAML, keep the quotes around texts that look like a number, a date or a boolean, like `"7941503e10"` or `"12:30:45"`.
+The import writes them. If another tool saves the file, check that it kept them, or use JSON.
+
 ## Limits
 
 - LaunchDarkly, all SDKs: the answers follow the Go SDK. The other SDKs of LaunchDarkly do not always agree with it (dates,
@@ -222,8 +231,9 @@ OpenFeature providers do not know these fields.
 - LaunchDarkly, unusual contexts: the Go SDK misreads whole numbers of more than 64 bits written with all their digits,
   and emojis written as `\ud83d\ude00`; this service reads them right. When an old user has the same attribute at the
   top and in `custom`, the SDK keeps the last one of the text; this service does not know the order.
-- LaunchDarkly, numbers of a definition beyond 64 bits with all their digits: `prove` counts the answers that depend on
-  them as not compared, because the Go SDK misreads them.
+- LaunchDarkly, whole numbers of a definition that do not fit in a signed 64-bit integer: the SDKs receive every digit, in
+  YAML and in JSON, and each one reads them as it did with LaunchDarkly. The Go SDK gives another number, the Python and
+  Ruby ones give every digit, the others round it. `prove` counts the answers that depend on them as not compared.
 - LaunchDarkly, browsers and phones: put the environment id and the mobile key in `clientKeys`. `secureMode: true` requires
   the hash of the context. The SDKs for edge platforms read a key-value store filled by LaunchDarkly: changing a URL is
   not enough for them.

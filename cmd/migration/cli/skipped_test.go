@@ -130,7 +130,7 @@ func TestSkippedAnswers(t *testing.T) {
 			f.Flags["flag"].Metadata = map[string]any{"owner": "me"}
 		}, 0, 0, same + "flag"},
 		{"unleash, part that the SDKs cannot receive", "unleash", random, func(_ *testing.T, f *flagfile.File) {
-			f.Flags["flag"].DefaultRule = &flagfile.Rule{Variation: f.Flags["flag"].Targeting[0].Variation}
+			f.Flags["flag"].Targeting[0].If.Split.Seed = flagfile.Ptr(int64(3)) // Unleash has none
 		}, 2, 2, changed},
 		{"unleash, name of a variation, for check", "unleash", variants, func(_ *testing.T, f *flagfile.File) {
 			def := f.Flags["flag"]
@@ -142,7 +142,7 @@ func TestSkippedAnswers(t *testing.T) {
 					def.VariationOrder[i] = "z"
 				}
 			}
-		}, 0, 2, changed},
+		}, 0, 0, same + "flag"},
 		{"unleash, only random flags", "unleash", onlyRandom, nil, 0, 0, same + "flag"},
 		{"unleash, only random flags, share", "unleash", onlyRandom, share("flag"), 0, 2, changed},
 		{"unleash, weight of a variant", "unleash", variants, func(_ *testing.T, f *flagfile.File) {
@@ -190,6 +190,17 @@ func TestSkippedAnswers(t *testing.T) {
 			def.Targeting[0].Variation = flagfile.Ptr(def.VariationOrder[2])
 		}, 0, 2, changed},
 		{"launchdarkly, unedited", "launchdarkly", bigNumber, nil, 0, 0, same},
+		{"launchdarkly, name of a variation", "launchdarkly", bigNumber, func(_ *testing.T, f *flagfile.File) {
+			def := f.Flags["flag"]
+			old := def.VariationOrder[1]
+			def.Variations["renamed"], def.VariationOrder[1] = def.Variations[old], "renamed"
+			delete(def.Variations, old)
+			def.Targeting[0].Variation = flagfile.Ptr("renamed")
+		}, 0, 0, same},
+		{"launchdarkly, order of the variations", "launchdarkly", bigNumber, func(_ *testing.T, f *flagfile.File) {
+			order := f.Flags["flag"].VariationOrder
+			order[1], order[2] = order[2], order[1] // the SDKs receive the number
+		}, 0, 2, changed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

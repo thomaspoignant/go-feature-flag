@@ -12,7 +12,7 @@ import (
 
 // The evaluators of the vendors remember nothing: when each flag requires the next two, their work doubles at each
 // level. This file limits it, and says for which flags. A flag that only needs many others, without this repetition, is
-// not limited: its work is the one of a long flag, and it grows with the document only.
+// not limited before it takes minutes: its work is the one of a long flag, and it grows with the document only.
 
 // TooLong is why some answers are not compared.
 const TooLong = "the evaluator of the vendor evaluates the same required flags or segments too many times"
@@ -27,12 +27,17 @@ const (
 	// plainTimes is how many times an evaluator can follow each reference between flags and segments for a plain answer.
 	// One is a tree, two leaves room for what is needed twice. The work that doubles is above it after a few levels.
 	plainTimes = 2
-	// plainEach is how many flags and segments the plain answers of one user can read, on average. It was measured with
-	// the Go SDK of LaunchDarkly: 0.1 to 0.2 microsecond for each, so about a millisecond for a user.
-	plainEach = 5_000
+	// plainWork is how many flags and segments the plain answers of all the users can read. It was measured with the Go
+	// SDK of LaunchDarkly: 0.1 to 0.2 microsecond for each, so several minutes of one processor.
+	plainWork = 2e9
+	// plainCheck is the same for Options.OnlyDifferences, a few seconds: fewer users are then generated, see fewer.
+	plainCheck = 3e7
 	// slowerStatsig is for its SDK, which also gathers the gates read at each level. Above 50 gates for an answer,
 	// reference/statsig makes it skip that for most users.
 	slowerStatsig = 5
+	// cycleCost is what an answer costs when flags need each other in a circle, in flags read: the SDK of Statsig goes
+	// down 300 levels, then walks the stack for the error, 0.4 millisecond. It only makes check generate fewer users.
+	cycleCost = 200
 )
 
 // nestedWork is how many required flags and segments the evaluators of the vendors can evaluate for all the users.
@@ -90,15 +95,21 @@ func referencesOf(file *flagfile.File) map[string]float64 {
 }
 
 // nestedSample gives what the evaluators evaluate for each flag, for some of the users. The plain answers are apart.
-func (run *run) nestedSample(users int) (list, plain []float64, sampled int) {
+// cycles is how many answers are an error because flags need each other in a circle.
+func (run *run) nestedSample(users int) (list, plain []float64, cycles, sampled int) {
 	if !run.remembers() {
-		return nil, nil, 1 // no flag requires another one
+		return nil, nil, 0, 1 // no flag requires another one
 	}
+	run.countReferences()
 	sampled = max(1, min(users, fewUsers))
 	for i := range min(users, sampled) {
 		evaluate := run.forUser(run.user(i*users/sampled), time.Now())
 		for _, key := range run.flags {
-			switch _, n := evaluate(key); {
+			a, n := evaluate(key)
+			if a.Error == engine.ErrCycle.Error() {
+				cycles++
+			}
+			switch {
 			case n == 0:
 			case run.isPlain(key, n):
 				plain = append(plain, n)
@@ -107,7 +118,7 @@ func (run *run) nestedSample(users int) (list, plain []float64, sampled int) {
 			}
 		}
 	}
-	return list, plain, sampled
+	return list, plain, cycles, sampled
 }
 
 // nestedCost is the work for one user, with a limit for each answer. See tooLong.
@@ -122,21 +133,14 @@ func nestedCost(list []float64, sampled int, limit float64) (work float64) {
 
 // limitNested chooses how much the evaluators can evaluate for one answer. There is no limit below mostNested when the
 // work for all the users is reasonable, so nothing is left out in most of the projects. The plain answers have their
-// own limit, which allows the same work for each user whatever the number of users: like a flag with many conditions,
-// they take longer with more users, and that is what was asked.
+// own limit, for the work that takes minutes: like a flag with many conditions, they take longer with more users, and
+// that is what was asked.
 func (run *run) limitNested(users int) {
 	least := 10.0 // a lower limit compares fewer users, and every flag that loses some is named in the report
 	if run.opts.OnlyDifferences {
 		least = 3 // there are few users already
-	} else if run.remembers() {
-		run.references = referencesOf(run.en.File)
-		if run.original != nil {
-			for key, n := range referencesOf(run.imported) {
-				run.references[key] = max(run.references[key], n)
-			}
-		}
 	}
-	list, plain, sampled := run.nestedSample(users)
+	list, plain, _, sampled := run.nestedSample(users)
 	choose := func(list []float64, work float64) (limit float64) {
 		limit = mostNested
 		for limit > least && float64(users)*nestedCost(list, sampled, limit) > work {
@@ -145,19 +149,35 @@ func (run *run) limitNested(users int) {
 		return limit
 	}
 	run.nested = choose(list, run.nestedWork())
-	run.plain = choose(plain, max(run.nestedWork(), float64(users)*plainEach/run.slower()))
+	run.plain = mostNested
+	if !run.opts.OnlyDifferences { // there are fewer users instead
+		run.plain = choose(plain, plainWork/run.slower())
+	}
+}
+
+// countReferences prepares isPlain.
+func (run *run) countReferences() {
+	if run.references != nil {
+		return
+	}
+	run.references = referencesOf(run.en.File)
+	if run.original != nil {
+		for key, n := range referencesOf(run.imported) {
+			run.references[key] = max(run.references[key], n)
+		}
+	}
 }
 
 // tooLong tells if the evaluators of the vendor would work too long for an answer. Some of the users are still
 // compared: the ones that take twice the limit for one user in two. It only depends on the user, not on the workers.
 func (run *run) tooLong(key string, number int, nested float64) bool {
-	limit := run.nested
+	limit, aimed := run.nested, float64(maxAimed)
 	if run.isPlain(key, nested) {
-		limit = run.plain
+		limit, aimed = run.plain, run.plain
 	}
 	switch {
 	case number >= len(run.opts.Users)+run.opts.Random:
-		return nested > maxAimed
+		return nested > aimed
 	case nested <= limit:
 		return false
 	}
@@ -188,8 +208,7 @@ func (run *run) costOfOriginal() error {
 	if err != nil || !en.Remembers() {
 		return err
 	}
-	all, err := newDefinitions(run.imported, run.file, true)
-	if err != nil || !all.anyChanged() {
+	if all, err := run.definitions(); err != nil || !all.anyChanged() {
 		return err
 	}
 	run.original = &nestedCounter{en: en, needs: needsOf(run.imported)}

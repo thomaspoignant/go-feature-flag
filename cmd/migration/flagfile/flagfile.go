@@ -157,8 +157,8 @@ func Parse(data []byte) (*File, error) {
 			return nil, fmt.Errorf("invalid flag file: %w", err)
 		}
 	} else {
-		var tree any
-		if err := yaml.Unmarshal(data, &tree); err != nil {
+		tree, err := fromYAML(data)
+		if err != nil {
 			return nil, fmt.Errorf("invalid flag file: %w", err)
 		}
 		// Going through JSON gives YAML and JSON files exactly the same types.

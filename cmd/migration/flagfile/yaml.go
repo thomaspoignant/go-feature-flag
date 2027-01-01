@@ -1,6 +1,7 @@
 package flagfile
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -60,14 +61,75 @@ func toYAML(dec *json.Decoder) (*yaml.Node, error) {
 
 func notScalar(n *yaml.Node) bool { return n.Kind != yaml.ScalarNode }
 
-// otherMeaning matches the texts that some YAML readers take for a boolean or a number.
-var otherMeaning = regexp.MustCompile(`^(?i:y|n|yes|no|on|off|[-+]?[0-9][0-9_:.]*)$`)
+// otherMeaning matches the texts that some YAML readers take for something else, like 7941503e6867 (infinity),
+// 12:30:45 (a number in base 60), 2026-01-01, 1,000, .inf or :symbol. The readers do not agree on the numbers, so every
+// text that starts like one is there, and e12 too.
+var otherMeaning = regexp.MustCompile(`^(?:[-+.0-9:=~]|` +
+	`(?i:y|n|yes|no|on|off|true|false|null|nan|inf|infinity|e[-+]?[0-9_]+|<<)$)`)
 
 func textNode(s string) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
 	special := func(r rune) bool { return !unicode.IsPrint(r) }
-	if s == "<<" || otherMeaning.MatchString(s) || strings.ContainsFunc(s, special) {
+	if otherMeaning.MatchString(s) || strings.ContainsFunc(s, special) {
 		n.Style = yaml.DoubleQuotedStyle
 	}
 	return n
+}
+
+// wholeNumber matches the whole numbers that JSON writes in the same way, with an optional +.
+var wholeNumber = regexp.MustCompile(`^[-+]?[1-9][0-9]*$`)
+
+// fromYAML reads a YAML text. The library makes a float64 of the whole numbers that do not fit in 64 bits: here they
+// stay a json.Number with all their digits, as in a JSON file.
+func fromYAML(data []byte) (any, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	// The library only gives back texts, so the numbers go through it as a text that the file does not have.
+	mark := "number:"
+	for bytes.Contains(data, []byte(mark)) {
+		mark = "_" + mark
+	}
+	found := false
+	var visit func(n *yaml.Node)
+	visit = func(n *yaml.Node) {
+		for i, child := range n.Content {
+			key := n.Kind == yaml.MappingNode && i%2 == 0
+			if !key && child.ShortTag() == "!!float" && wholeNumber.MatchString(child.Value) {
+				child.SetString(mark + strings.TrimPrefix(child.Value, "+"))
+				found = true
+			}
+			visit(child)
+		}
+	}
+	visit(&document)
+	var tree any
+	if err := document.Decode(&tree); err != nil || !found {
+		return tree, err
+	}
+	return unmark(tree, mark), nil
+}
+
+// unmark replaces the texts that start with mark by the number that follows.
+func unmark(v any, mark string) any {
+	switch t := v.(type) {
+	case string:
+		if digits, ok := strings.CutPrefix(t, mark); ok {
+			return json.Number(digits)
+		}
+	case map[string]any:
+		for k := range t {
+			t[k] = unmark(t[k], mark)
+		}
+	case map[any]any:
+		for k := range t {
+			t[k] = unmark(t[k], mark)
+		}
+	case []any:
+		for i := range t {
+			t[i] = unmark(t[i], mark)
+		}
+	}
+	return v
 }

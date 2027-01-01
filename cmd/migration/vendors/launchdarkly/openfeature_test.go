@@ -1,11 +1,16 @@
 package launchdarkly_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +80,47 @@ func TestOFREP(t *testing.T) {
 			if tt.code == http.StatusOK {
 				assert.Len(t, out.Flags, 10)
 			}
+		})
+	}
+}
+
+// TestEveryDigit checks that every endpoint sends a big whole number of a file in YAML with all its digits.
+func TestEveryDigit(t *testing.T) {
+	const number = "123456789012345678901"
+	url, _ := service(t, []byte(`{"flags":{"f":{"key":"f","version":1,"on":true,"salt":"s","clientSide":true,
+		"variations":[`+number+`],"fallthrough":{"variation":0}}},"segments":{}}`))
+	user := base64.URLEncoding.EncodeToString([]byte(`{"kind":"user","key":"a"}`))
+	tests := []struct{ name, method, path, key, body string }{
+		{"stream", http.MethodGet, "/all", sdkKey, ""},
+		{"polling", http.MethodGet, "/sdk/latest-all", sdkKey, ""},
+		{"stream, second version", http.MethodGet, "/sdk/stream", sdkKey, ""},
+		{"polling, second version", http.MethodGet, "/sdk/poll", sdkKey, ""},
+		{"browser", http.MethodGet, "/sdk/evalx/client-side-id/contexts/" + user, "", ""},
+		{"stream of a browser", http.MethodGet, "/eval/client-side-id/" + user, "", ""},
+		{"phone", http.MethodGet, "/msdk/evalx/contexts/" + user, "mob-key", ""},
+		{"OFREP", http.MethodPost, "/ofrep/v1/evaluate/flags/f", "Bearer " + sdkKey, `{"context":{"targetingKey":"a"}}`},
+		{"OFREP, every flag", http.MethodPost, "/ofrep/v1/evaluate/flags", "Bearer " + sdkKey,
+			`{"context":{"targetingKey":"a"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, tt.method, url+tt.path, strings.NewReader(tt.body))
+			require.NoError(t, err)
+			if tt.key != "" {
+				req.Header.Set("Authorization", tt.key)
+			}
+			res, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer func() { _ = res.Body.Close() }()
+			require.Equal(t, http.StatusOK, res.StatusCode)
+			var got strings.Builder
+			for lines := bufio.NewScanner(res.Body); !strings.Contains(got.String(), number) && lines.Scan(); {
+				got.WriteString(lines.Text())
+			}
+			assert.Contains(t, got.String(), number)
+			assert.NotContains(t, got.String(), "12345678901234568")
 		})
 	}
 }

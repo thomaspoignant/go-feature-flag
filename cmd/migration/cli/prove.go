@@ -42,11 +42,11 @@ another one, conditions that contradict each other. For the others no user was f
 
 Exit codes:
   0  no difference was found
-  1  some answers differ, or the command failed
+  1  some answers differ, browsers or phones would not receive the same flags, or the command failed
   2  no difference was found, but some flags are not proven: they were not compared, or not for every user, because the
-     evaluator of the vendor would take too long, or some of their answers could not be compared and the flag is not
-     the one that the import makes from the original. Answers that the vendor draws at random do not count when the
-     flag is the same.`,
+     evaluator of the vendor would take too long, or a part of them was compared for no user and the flag is not the
+     one that the import makes from the original. Answers that the vendor draws at random do not count when the flag is
+     the same.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,
@@ -109,7 +109,7 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 		printReport(cmd.OutOrStdout(), report)
 	}
 	switch {
-	case report.Answers != report.Identical:
+	case report.Answers != report.Identical || len(report.Visibility) > 0:
 		return ErrDifferent
 	case len(report.Incomplete) > 0:
 		return incomplete(report)
@@ -176,7 +176,6 @@ func printReport(w io.Writer, r *prove.Report) {
 				tooLong = tooLong || why == prove.TooLong
 			}
 		}
-		printDefinitions(w, r)
 		if tooLong {
 			p("  With fewer users (--random), a larger part of them can be compared.")
 		}
@@ -184,9 +183,11 @@ func printReport(w io.Writer, r *prove.Report) {
 	if r.Answers+r.NotCompared > 0 {
 		printUnreached(w, r)
 	}
+	printDefinitions(w, r)
 	for _, warning := range r.Warnings {
 		p("\nWarning %s%s: %s", warning.Flag, warning.Segment, warning.Message)
 	}
+	printVisibility(w, r)
 	if len(r.Differences) > 0 {
 		p("\nDifferences:")
 	}
@@ -196,21 +197,44 @@ func printReport(w io.Writer, r *prove.Report) {
 	}
 }
 
-// printDefinitions says what is known about the flags with answers that were not compared.
+// printVisibility lists the flags that browsers and phones would begin or stop to receive.
+func printVisibility(w io.Writer, r *prove.Report) {
+	if len(r.Visibility) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nBrowsers and phones would not receive the same flags:\n")
+	for _, v := range r.Visibility {
+		if v.Flag == "" {
+			_, _ = fmt.Fprintf(w, "  %s, a setting of the environment, is not the same\n", v.Setting)
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "  %s: %s: %v expected, got %v\n", v.Flag, v.Setting, v.Expected, v.Got)
+	}
+}
+
+// printDefinitions says what is known about the flags with answers that were not compared, or with a part that no
+// compared user reached.
 func printDefinitions(w io.Writer, r *prove.Report) {
 	var same []string
+	title := "\nThe definition of the flags with answers that were not compared, or parts that no user reached:\n"
+	p := func(format string, args ...any) {
+		_, _ = fmt.Fprintf(w, title+format, args...)
+		title = ""
+	}
 	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
 		switch f := r.Flags[key]; {
-		case len(f.NotCompared) == 0:
-		case len(f.Changed) == 0:
+		case len(f.Changed) > 0:
+			p("  %s: a mistake can be there without any difference above, and this is not as the import makes it from the "+
+				"original: %s\n", key, strings.Join(f.Changed, ", "))
+			if len(f.UnreachedBefore) > 0 {
+				p("    parts of the original that no compared user reached: %s\n", strings.Join(f.UnreachedBefore, ", "))
+			}
+		case len(f.NotCompared) > 0:
 			same = append(same, key)
-		default:
-			_, _ = fmt.Fprintf(w, "  %s: no user can show a mistake in these answers, and this is not as the import makes it "+
-				"from the original: %s\n", key, strings.Join(f.Changed, ", "))
 		}
 	}
 	if len(same) > 0 {
-		_, _ = fmt.Fprintf(w, "  The definition of these flags is the one that the import makes from the original: %s\n",
+		p("  The definition of these flags is the one that the import makes from the original: %s\n",
 			strings.Join(same, ", "))
 	}
 }

@@ -100,6 +100,13 @@ type Disagreer interface {
 	Disagreements(file *flagfile.File) []Warning
 }
 
+// Simplifier is implemented by the vendors whose flags can be written in several ways that give the same answers.
+// Simplify writes them in one way, to compare two files: the result is not a valid file. It must not change the file it
+// receives.
+type Simplifier interface {
+	Simplify(file *flagfile.File) *flagfile.File
+}
+
 // Served is an environment served to SDKs.
 type Served interface {
 	Name() string

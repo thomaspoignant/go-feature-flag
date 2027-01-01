@@ -362,12 +362,6 @@ func (im *importer) add(flag string, f *flagfile.Flag, name string, enabled bool
 	case map[string]any, []any:
 		im.warn(flag, "", "malformed document: a value is an object or a list, the order of its keys is not kept")
 	}
-	if n, ok := value.v.(json.Number); ok {
-		if i, ok := new(big.Int).SetString(n.String(), 10); !ok || !i.IsInt64() && !i.IsUint64() {
-			im.warn(flag, "", fmt.Sprintf("the value %s needs more than 64 bits: only a flag file in JSON keeps its "+
-				"last digits, one in YAML loses them", n))
-		}
-	}
 	unique := name
 	for i := 2; ; i++ {
 		if _, ok := f.Variations[unique]; !ok {

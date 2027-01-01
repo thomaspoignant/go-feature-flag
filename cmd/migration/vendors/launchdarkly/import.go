@@ -192,8 +192,10 @@ func (im *importer) numbers(w vendors.Warning, item []byte, extra map[string]any
 	if !digits {
 		return
 	}
-	warn("it contains a whole number of more than 64 bits: the Go SDK of LaunchDarkly misreads it, its other SDKs " +
-		"and this service do not")
+	// Measured with the SDKs for Go, Python, Ruby, Node, Java, .NET, PHP and Rust.
+	warn("it contains a whole number that does not fit in a signed 64-bit integer. Each SDK of LaunchDarkly still gets " +
+		"its digits, and reads it as it did: the Go one gives another number, the Python and Ruby ones give every digit, " +
+		"the other ones round it. The client-side and OpenFeature answers of this service have every digit")
 	members(item, func(name string, values []byte) bool {
 		if name != "variations" {
 			return true

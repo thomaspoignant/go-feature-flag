@@ -65,9 +65,9 @@ func TestChanged(t *testing.T) {
 			file := project()
 			tt.change(file)
 			for _, strict := range []bool{true, false} {
-				d, err := newDefinitions(project(), file, strict)
+				d, err := newDefinitions(nil, project(), file, strict)
 				require.NoError(t, err)
-				assert.ElementsMatch(t, tt.want, d.changed("flag"))
+				assert.ElementsMatch(t, tt.want, d.changed("flag", nil))
 			}
 		})
 	}

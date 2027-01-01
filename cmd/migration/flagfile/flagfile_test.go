@@ -1,6 +1,7 @@
 package flagfile_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/rand/v2"
 	"os"
@@ -114,8 +115,7 @@ func TestAnyText(t *testing.T) {
 	}
 }
 
-// TestAnyNumber checks that whole numbers are read back from the YAML, without losing a digit when they fit
-// in 64 bits, and as decimals beyond.
+// TestAnyNumber checks that whole numbers are read back from the YAML without losing a digit.
 func TestAnyNumber(t *testing.T) {
 	tests := []struct{ number, want string }{
 		{"0", "0"},
@@ -127,9 +127,12 @@ func TestAnyNumber(t *testing.T) {
 		{"9223372036854775808", "9223372036854775808"},
 		{"10000000000000000000", "10000000000000000000"},
 		{"18446744073709551615", "18446744073709551615"},
-		{"18446744073709551616", "18446744073709552000"},
+		{"18446744073709551616", "18446744073709551616"},
 		{"-9223372036854775808", "-9223372036854775808"},
-		{"-9223372036854775809", "-9223372036854776000"},
+		{"-9223372036854775809", "-9223372036854775809"},
+		{"123456789012345678901", "123456789012345678901"},
+		{"1000000000000000000000000", "1000000000000000000000000"},
+		{"1.23456789012345678901e20", "123456789012345680000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.number, func(t *testing.T) {
@@ -145,5 +148,71 @@ func TestAnyNumber(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(got))
 		})
+	}
+}
+
+// TestBigNumbersByHand checks the files that people write, or that another tool saved.
+func TestBigNumbersByHand(t *testing.T) {
+	tests := []struct{ name, yaml, want string }{
+		{"a value", "123456789012345678901", `123456789012345678901`},
+		{"with a sign", "+123456789012345678901", `123456789012345678901`},
+		{"in an object and a list", "{a: [1, -123456789012345678901]}", `{"a":[1,-123456789012345678901]}`},
+		{"a text", `"123456789012345678901"`, `"123456789012345678901"`},
+		{"a text with a tag", `!!str 123456789012345678901`, `"123456789012345678901"`},
+		{"the same value twice", "{a: &n 123456789012345678901, b: *n}",
+			`{"a":123456789012345678901,"b":123456789012345678901}`},
+		{"a text that looks like our mark", `["number:1", "_number:2", 123456789012345678901]`,
+			`["number:1","_number:2",123456789012345678901]`},
+		{"a hash without quotes", "7941503e6867", `"7941503e6867"`}, // as in the files written before
+		{"a time without quotes", "12:30:45", `"12:30:45"`},
+		{"an exponent", "3e19", `30000000000000000000`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, err := flagfile.Parse([]byte("formatVersion: 1\nflags: {f: {variations: {v: " + tt.yaml + "}}}"))
+			require.NoError(t, err)
+			got, err := json.Marshal(file.Flags["f"].Variations["v"])
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(got))
+		})
+	}
+}
+
+// TestQuotes checks the texts that another YAML reader could take for something else, and that the others stay easy to
+// read.
+func TestQuotes(t *testing.T) {
+	tests := []struct {
+		name   string
+		quoted bool
+		texts  []string
+	}{
+		{"numbers", true, []string{"7941503e6867", "12e03", "1E5", "1_000", "1,000", "0x1F", "0b101", "0o17", "017", "089", "1.5",
+			"1.", ".5", "-1", "+1", "-.5e3", "190:20:30.15", "1.2.3", "685_230.15", "e12", "E-3"}},
+		{"infinity", true, []string{".inf", "-.Inf", "+.INF", ".nan", ".NaN", "NaN", "Infinity", "-Infinity", "inf"}},
+		{"times", true, []string{"12:30:45", "1:30", "-1:30", "2026-01-01", "2026-01-01T12:30:45Z", "2026-1-1 1:02:03 +1"}},
+		{"booleans", true, []string{"y", "N", "yes", "No", "ON", "off", "true", "True", "FALSE"}},
+		{"nothing", true, []string{"~", "null", "Null", "NULL"}},
+		{"others", true, []string{"<<", "=", ":symbol"}},
+		{"texts", false, []string{"a", "e5a", "a7941503e6867", "variation-0", "beta users", "yesterday", "nobody", "user.key", "é"}},
+	}
+	for _, tt := range tests {
+		for _, text := range tt.texts {
+			t.Run(tt.name+" "+text, func(t *testing.T) {
+				want := &flagfile.File{FormatVersion: 1, Flags: map[string]*flagfile.Flag{text: {
+					Variations: map[string]any{text: text}, VariationOrder: []string{text}, OffVariation: flagfile.Ptr(text),
+				}}}
+				data, err := want.Marshal("yaml")
+				require.NoError(t, err)
+				quotes := bytes.Count(data, []byte(`"`+text+`"`)) + bytes.Count(data, []byte("'"+text+"'"))
+				if tt.quoted {
+					assert.Equal(t, 5, quotes, "%s", data)
+				} else {
+					assert.Zero(t, quotes, "%s", data)
+				}
+				got, err := flagfile.Parse(data)
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+			})
+		}
 	}
 }

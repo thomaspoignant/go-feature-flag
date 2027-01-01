@@ -297,9 +297,16 @@ const checkedWork = 15_000_000
 // require many others.
 func (run *run) fewer() int {
 	users := min(run.opts.Random, int(checkedWork/max(1, run.sizeOfAll)))
-	list, _, sampled := run.nestedSample(run.opts.Random)
-	if cost := nestedCost(list, sampled, mostNested); cost > 0 {
+	list, plain, cycles, sampled := run.nestedSample(run.opts.Random)
+	cost := nestedCost(list, sampled, mostNested)
+	if run.en.File.Source.Vendor == vendorStatsig {
+		cost += float64(cycles*cycleCost) / float64(sampled)
+	}
+	if cost > 0 {
 		users = min(users, int(run.nestedWork()/cost))
+	}
+	if cost := nestedCost(plain, sampled, mostNested); cost > 0 {
+		users = min(users, int(plainCheck/run.slower()/cost))
 	}
 	return min(run.opts.Random, max(fewUsers, users))
 }

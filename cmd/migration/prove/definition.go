@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
 )
 
 // Some answers cannot be compared. An edit of the flag would then be seen by nobody, so its definition is compared with
@@ -19,12 +20,13 @@ import (
 // definitions compares the flags of two files, and everything that they depend on.
 type definitions struct {
 	files  [2]*flagfile.File // the one of the import, then the one that is proven
+	simple [2]*flagfile.File // see vendors.Simplifier
 	known  map[string]bool   // the result for each flag and segment alone
-	strict bool              // every text counts, see Options.Rendered
+	strict bool              // see withoutNotes and Options.Rendered
 	global []string
 }
 
-func newDefinitions(imported, file *flagfile.File, strict bool) (*definitions, error) {
+func newDefinitions(vendor vendors.Vendor, imported, file *flagfile.File, strict bool) (*definitions, error) {
 	data, err := imported.Marshal("yaml") // like file, which was written and read again
 	if err != nil {
 		return nil, err
@@ -33,23 +35,29 @@ func newDefinitions(imported, file *flagfile.File, strict bool) (*definitions, e
 		return nil, err
 	}
 	d := &definitions{files: [2]*flagfile.File{imported, file}, known: map[string]bool{}, strict: strict}
+	d.simple = d.files
+	if s, ok := vendor.(vendors.Simplifier); ok {
+		d.simple = [2]*flagfile.File{s.Simplify(imported), s.Simplify(file)}
+	}
 	a, b := imported.Source, file.Source
 	// The import command gives a name to what has none in the original.
-	if !d.sameText(imported.Extra, file.Extra) || a.Version != b.Version ||
+	settings := d.sameText(flagfile.Segment{Extra: imported.Extra}, flagfile.Segment{Extra: file.Extra})
+	if !settings || a.Version != b.Version ||
 		a.Environment != "" && a.Environment != b.Environment || a.Project != "" && a.Project != b.Project {
 		d.global = []string{"the settings of the environment"}
 	}
 	return d, nil
 }
 
-// changed lists what is not the same for a flag: itself, or what it needs to give an answer.
-func (d *definitions) changed(key string) []string {
+// changed lists what is not the same for a flag: itself, or what it needs to give an answer. The required flags of
+// proven are left out, with what they need.
+func (d *definitions) changed(key string, proven func(flag string) bool) []string {
 	out, seen := slices.Clone(d.global), map[string]bool{}
 	next := []part{{flag: true, key: key}}
 	for len(next) > 0 {
 		p := next[0]
 		next = next[1:]
-		if seen[p.String()] {
+		if seen[p.String()] || p.flag && p.key != key && proven != nil && proven(p.key) {
 			continue
 		}
 		seen[p.String()] = true
@@ -66,9 +74,9 @@ func (d *definitions) changed(key string) []string {
 func (d *definitions) same(p part) bool {
 	name := p.String()
 	if _, ok := d.known[name]; !ok {
-		a, b := p.in(d.files[0]), p.in(d.files[1])
-		if p.flag && !d.strict {
-			a, b = withValues(d.files[0], p.key), withValues(d.files[1], p.key)
+		a, b := p.in(d.simple[0]), p.in(d.simple[1])
+		if p.flag {
+			a, b = withValues(d.simple[0], p.key), withValues(d.simple[1], p.key)
 		}
 		d.known[name] = d.sameText(a, b)
 	}
@@ -179,12 +187,16 @@ func banditOf(file *flagfile.File, s *flagfile.Split) (out []part) {
 	return out
 }
 
-// withValues gives a flag with the values of the variations in place of their names, which some imports choose, and
-// without the variations that nothing serves.
+// withValues gives a flag with the values of the variations in place of their names, and without the variations that
+// nothing serves, for the vendors whose variations have no name: the import chooses it. In LaunchDarkly they also have
+// a number, that the SDKs receive.
 func withValues(file *flagfile.File, key string) any {
-	def := file.Flags[key]
+	def, numbered := file.Flags[key], file.Source.Vendor == vendorLaunchDarkly
 	if def == nil {
 		return nil
+	}
+	if !numbered && file.Source.Vendor != vendorUnleash && file.Source.Vendor != vendorStatsig {
+		return def
 	}
 	tree, err := treeOf(def)
 	flag, ok := tree.(map[string]any)
@@ -192,17 +204,34 @@ func withValues(file *flagfile.File, key string) any {
 		return def
 	}
 	delete(flag, "variations")
-	value := func(name any) any {
-		if text, ok := name.(string); ok {
-			if v, ok := def.Variations[text]; ok {
-				return []any{v}
+	valueIn := func(def *flagfile.Flag, name any) any {
+		text, ok := name.(string)
+		if !ok || def == nil {
+			return name
+		}
+		v, ok := def.Variations[text]
+		switch i := slices.Index(def.VariationOrder, text); {
+		case !ok || numbered && i < 0:
+			return name
+		case numbered:
+			return []any{v, i}
+		}
+		return []any{v}
+	}
+	value := func(name any) any { return valueIn(def, name) }
+	if order, _ := flag["variationOrder"].([]any); numbered {
+		for i := range order {
+			order[i] = value(order[i])
+		}
+		requires, _ := flag["requires"].([]any)
+		for i, r := range requires {
+			names, _ := r.(map[string]any)["variations"].([]any)
+			for j := range names {
+				names[j] = valueIn(file.Flags[def.Requires[i].Flag], names[j])
 			}
 		}
-		return name
-	}
-	order, _ := flag["variationOrder"].([]any)
-	for i := range order {
-		order[i] = value(order[i])
+	} else {
+		delete(flag, "variationOrder")
 	}
 	if name, ok := flag["offVariation"]; ok {
 		flag["offVariation"] = value(name)
@@ -222,8 +251,9 @@ func replaceVariations(flag map[string]any, value func(name any) any) {
 		split, _ := rule["split"].(map[string]any)
 		buckets, _ := split["buckets"].([]any)
 		for _, b := range buckets {
-			if bucket, _ := b.(map[string]any); bucket["variation"] != nil {
-				bucket["variation"] = value(bucket["variation"])
+			if bucket, ok := b.(map[string]any); ok {
+				name, _ := bucket["variation"].(string) // the empty one is not written
+				bucket["variation"] = value(name)
 			}
 		}
 	}
@@ -248,6 +278,12 @@ func (d *definitions) sameText(a, b any) bool {
 	return err == nil && reflect.DeepEqual(x, y)
 }
 
+func sameWritten(a, b any) bool {
+	x, err1 := written(a)
+	y, err2 := written(b)
+	return err1 == nil && err2 == nil && reflect.DeepEqual(x, y)
+}
+
 // withoutNotes removes what the imports keep to write an unedited document again as it was. An edit makes them useless.
 func withoutNotes(v any) any {
 	switch v := v.(type) {
@@ -256,7 +292,7 @@ func withoutNotes(v any) any {
 			v[i] = withoutNotes(v[i])
 		}
 	case map[string]any:
-		for _, note := range []string{"asImported", "original", "percentageWritten"} {
+		for _, note := range []string{"asImported", "original"} {
 			delete(v, note)
 		}
 		for _, k := range slices.Collect(maps.Keys(v)) {

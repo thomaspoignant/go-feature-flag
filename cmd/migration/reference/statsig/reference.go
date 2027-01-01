@@ -59,7 +59,7 @@ func (*adapter) ShouldBeUsedForQueryingUpdates(_ string) bool { return false }
 
 type evaluator struct {
 	client *sdk.Client
-	quick  *sdk.Client     // nil for most of the documents, see clientFor
+	quick  *quickClient    // nil for most of the documents, see clientFor
 	doc    *loadedDocument // nil when the client reads its document from somewhere else
 }
 
@@ -187,7 +187,7 @@ func ParseUser(m map[string]any) sdk.User {
 
 // Evaluate implements prove.Evaluator. The variation is the name of the group, the reason has the rule.
 func (e *evaluator) Evaluate(flag string, ctx map[string]any) prove.Outcome {
-	user, client := ParseUser(ctx), e.clientFor(ctx)
+	user, client := ParseUser(ctx), e.clientFor(flag, ctx)
 	kind, name, _ := strings.Cut(flag, ":")
 	switch kind {
 	case "gate":

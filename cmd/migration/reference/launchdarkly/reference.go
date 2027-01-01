@@ -126,7 +126,7 @@ func (e *evaluator) Skip(flag string, user map[string]any) (why string, sdk bool
 	if e.exact == nil || reflect.DeepEqual(e.Evaluate(flag, user), e.exact.Evaluate(flag, user)) {
 		return "", false
 	}
-	return "the Go SDK misreads whole numbers of more than 64 bits, the other SDKs do not", true
+	return "the Go SDK misreads whole numbers that do not fit in a signed 64-bit integer, the other SDKs do not", true
 }
 
 // bigNumbers writes the whole numbers that the Go SDK misreads with an exponent. It returns nil when there is none.
