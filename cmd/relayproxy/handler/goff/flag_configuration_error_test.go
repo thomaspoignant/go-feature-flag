@@ -2,8 +2,10 @@ package controller_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +58,58 @@ func TestFlagConfigurationAPICtrl_Handler_RetrievingFlagsError(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
 			assert.Equal(t, controller.FlagConfigErrorRetrievingFlags, res["errorCode"])
 			assert.NotContains(t, res, "flags")
+		})
+	}
+}
+
+// TestFlagConfigurationAPICtrl_Handler_IncludeParents covers the query parameter in the handler itself,
+// the complete behaviour is tested with the API in Test_DependsOn_FlagConfigurationEndpoint.
+func TestFlagConfigurationAPICtrl_Handler_IncludeParents(t *testing.T) {
+	conf := config.Config{
+		CommonFlagSet: config.CommonFlagSet{
+			Retriever: &retrieverconf.RetrieverConf{
+				Kind: retrieverconf.FileRetriever,
+				Path: "../../../../testdata/flag-config-parent-flag.yaml",
+			},
+		},
+	}
+	flagsetManager, err := service.NewFlagsetManager(&conf, zap.NewNop(), nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(flagsetManager.Close)
+	ctrl := controller.NewAPIFlagConfiguration(flagsetManager, metric.Metrics{})
+
+	tests := []struct {
+		name          string
+		query         string
+		wantStatus    int
+		wantFlags     []string
+		wantErrorCode any
+	}{
+		{name: "no parameter", wantStatus: http.StatusOK, wantFlags: []string{"child"}},
+		{name: "true", query: "?includeParents=true", wantStatus: http.StatusOK, wantFlags: []string{"child", "parent"}},
+		{
+			name:          "not a boolean",
+			query:         "?includeParents=abc",
+			wantStatus:    http.StatusBadRequest,
+			wantErrorCode: controller.FlagConfigErrorInvalidRequest,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/flag/configuration"+tt.query,
+				strings.NewReader(`{"flags": ["child"]}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			require.NoError(t, ctrl.Handler(echo.New().NewContext(req, rec)))
+
+			assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			var res struct {
+				Flags     map[string]any `json:"flags"`
+				ErrorCode any            `json:"errorCode"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+			assert.ElementsMatch(t, tt.wantFlags, slices.Collect(maps.Keys(res.Flags)))
+			assert.Equal(t, tt.wantErrorCode, res.ErrorCode)
 		})
 	}
 }
