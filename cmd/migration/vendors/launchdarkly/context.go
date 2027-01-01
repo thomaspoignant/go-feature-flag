@@ -29,8 +29,8 @@ type context struct {
 	kinds   []string // in the order of evaluation; it has no influence on the result
 	singles map[string]map[string]any
 
-	// Keys of the flags and segments being evaluated, as written in their definitions.
-	flags, segments []string
+	// The flags and segments being evaluated.
+	flags, segments chain
 	// required are the keys of the direct prerequisites that were evaluated.
 	required []string
 }

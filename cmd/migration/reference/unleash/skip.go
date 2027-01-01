@@ -17,6 +17,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	sdk "github.com/Unleash/unleash-go-sdk/v5"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
 )
 
 // Some answers cannot be compared with the Go SDK: random draws, and the few cases where it is alone against the other
@@ -36,7 +37,7 @@ type problem struct {
 }
 
 const (
-	randomDraw = "the answer is drawn at random at each evaluation"
+	randomDraw = prove.Drawn
 	emptyEntry = "an empty entry of a list matches the users without value in the Go SDK only"
 	mappedIP   = "an IPv4 address written as an IPv6 one is in the IPv4 ranges in the Go SDK only"
 	unusual    = "a number or a date written in an unusual way is not read by the Go SDK as by the others"

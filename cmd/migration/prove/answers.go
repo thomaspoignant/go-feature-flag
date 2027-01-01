@@ -247,12 +247,14 @@ func (rs *reasons) broken(key string) bool {
 	return !p.possible(always) || rs.brokenGate(first.Flag)
 }
 
+const opGateOff = "gate_off" // the gate of an autotune of Statsig
+
 // flagRead gives the flag whose answer decides alone of a condition, for the conditions that only depend on a flag.
 func flagRead(c *flagfile.Condition) string {
 	switch c.Op {
 	case "flagEquals", "flagNotEquals", "prerequisite": // ConfigCat, GrowthBook
 		return c.Attribute
-	case "pass_gate", "fail_gate": // Statsig
+	case "pass_gate", "fail_gate", opGateOff: // Statsig
 		if len(c.Values) > 0 {
 			if gate, ok := c.Values[0].(string); ok {
 				return "gate:" + gate
@@ -293,6 +295,9 @@ func (rs *reasons) ofCondition(scope engine.Scope, c *flagfile.Condition) (resul
 	if rs.run.en.File.Source.Vendor == vendorConfigCat &&
 		(strings.HasPrefix(c.Op, "unknown:") || c.Extra["noValue"] == true) {
 		return results{}, true // the evaluation of the flag fails
+	}
+	if c.Op == opGateOff { // it is also true for a gate with something that the SDK does not know
+		return results{}, false
 	}
 	parent := flagRead(c)
 	switch {
@@ -385,7 +390,7 @@ func (rs *reasons) withoutAttribute(scope engine.Scope, c *flagfile.Condition) (
 		limit = atPresent
 	case c.Kind == "target_app":
 		limit = inThisApp
-	case c.Op == "in_segment_list" || c.Op == "not_in_segment_list" || c.Op == opHashedID || c.Op == "gate_off":
+	case c.Op == "in_segment_list" || c.Op == "not_in_segment_list" || c.Op == opHashedID:
 		return results{}, len(c.Values) == 0 && strings.HasSuffix(c.Op, "in_segment_list")
 	default:
 		_, known := comparisons[vendorStatsig][c.Op]
@@ -537,7 +542,7 @@ func (rs *reasons) variations(key string, i int, r *flagfile.Rule) []string {
 	switch {
 	case r.Split != nil:
 		var served []string
-		for _, t := range variationsOf(i, r) {
+		for _, t := range variationsOf(rs.run.en.File, i, r) {
 			if rs.serves(key, r.Split, t.variation) {
 				served = append(served, t.variation)
 			}
@@ -615,7 +620,7 @@ func (rs *reasons) listAnswers(key string, def *flagfile.Flag) (list []string, o
 func (rs *reasons) ruleAnswers(
 	key string, def *flagfile.Flag, i int, r *flagfile.Rule, off string,
 ) (list []string, ok bool) {
-	if r.Flag != "" {
+	if delegates(rs.run.en.File, r) {
 		return nil, false
 	}
 	name := func(variation string) string { return target{rule: i}.label() + " → " + variation }

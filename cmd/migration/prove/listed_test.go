@@ -1,6 +1,7 @@
 package prove_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -341,4 +342,99 @@ func TestRequiredFlags(t *testing.T) {
 		_, evaluated := en.EvaluateCounting("flag", map[string]any{"kind": "user", "key": "a"}, fixed)
 		assert.LessOrEqual(t, evaluated, segments+2, "the segments, the flag, and a part that is not remembered")
 	}
+}
+
+// A flag that was not compared for every user, because the evaluator of the vendor would work too long, is named.
+func TestIncomplete(t *testing.T) {
+	tests := []struct {
+		name, vendor string
+		raw          []byte
+		incomplete   bool
+		flag         string // one of them
+	}{
+		{"a chain", "launchdarkly", required(t, "launchdarkly", 60, 1), false, ""},
+		{"a diamond", "launchdarkly", required(t, "launchdarkly", 60, 2), true, "flag-000"},
+		{"each needs the next eight", "statsig", required(t, "statsig", 60, 8), true, "gate:flag-000"},
+		{"the SDK of Statsig goes on after an error", "statsig",
+			bytes.Replace(required(t, "statsig", 50, 2), []byte(`"public"`), []byte(`"unknown"`), 1), true, "gate:flag-000"},
+		{"the SDK of Statsig goes on after a condition that is false", "statsig",
+			bytes.Replace(required(t, "statsig", 50, 2), []byte(`"public"`), []byte(`"ip_based"`), 1), true, "gate:flag-000"},
+		{"a chain that ends with an error", "configcat", bytes.Replace(required(t, "configcat", 60, 1),
+			[]byte(`"u":{"a":"Email","c":0,"l":["a@example.com"]}`), []byte(`"p":{"f":"missing","c":0,"v":{"b":true}}`), 1),
+			false, ""},
+		{"drawn at random", "unleash", []byte(`{"version": 2, "features": [{"name": "flag", "enabled": true, "strategies": [
+			{"name": "flexibleRollout", "parameters": {"rollout": "50", "stickiness": "random", "groupId": "g"}}]},
+			{"name": "other", "enabled": true, "strategies": [{"name": "default"}]}]}`), false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, only := range []bool{true, false} {
+				report := run(t, tt.vendor, prove.Options{Raw: tt.raw, Random: 100, Seed: 1, OnlyDifferences: only})
+				assert.True(t, report.Exact())
+				if !tt.incomplete {
+					assert.Empty(t, report.Incomplete)
+					continue
+				}
+				assert.Contains(t, report.Incomplete, tt.flag)
+			}
+		})
+	}
+}
+
+// What an evaluator without memory would do is counted, also when the last flag is an error.
+func TestNested(t *testing.T) {
+	missing := bytes.Replace(required(t, "configcat", 60, 1),
+		[]byte(`"u":{"a":"Email","c":0,"l":["a@example.com"]}`), []byte(`"p":{"f":"missing","c":0,"v":{"b":true}}`), 1)
+	for name, raw := range map[string][]byte{"no error": required(t, "configcat", 60, 1), "error": missing} {
+		t.Run(name, func(t *testing.T) {
+			v, err := vendors.Get("configcat")
+			require.NoError(t, err)
+			file, _, err := v.Import(raw)
+			require.NoError(t, err)
+			en, err := engine.New(file, v.Dialect())
+			require.NoError(t, err)
+			evaluate := en.ForUser(map[string]any{"Identifier": "a"}, fixed)
+			for i := range 60 {
+				a, nested := evaluate(fmt.Sprintf("flag-%03d", i))
+				assert.InDelta(t, 59-i, nested, 0)
+				assert.Equal(t, name == "error", a.Reason == engine.ReasonError)
+			}
+		})
+	}
+}
+
+// Generating a user does not go through every path between the flags.
+func TestDrawsHaveALimit(t *testing.T) {
+	sometimes := func(r *rand.Rand) map[string]any {
+		for r.IntN(4) != 0 { // three users in four are aimed at a flag that requires many others
+			for range 1_000_000 {
+				r.Uint64()
+			}
+		}
+		return map[string]any{"key": "found"}
+	}
+	for n := range 20 {
+		assert.Equal(t, map[string]any{"key": "found"}, prove.RandomUser(sometimes, 1, n, 20_000))
+	}
+	never := func(r *rand.Rand) map[string]any {
+		for {
+			r.Uint64()
+		}
+	}
+	assert.Equal(t, map[string]any{}, prove.RandomUser(never, 1, 5, 20_000))
+	assert.Panics(t, func() { prove.RandomUser(func(*rand.Rand) map[string]any { panic("a bug") }, 1, 5, 20_000) })
+}
+
+// A layer whose experiment does not exist answers with its own split: its variations are parts of the flag.
+func TestMissingExperiment(t *testing.T) {
+	rule := statsigRule("r", object{"type": "user_field", "field": "country", "operator": "any", "targetValue": []any{"FR"}})
+	rule["returnValue"], rule["configDelegate"], rule["passPercentage"] = object{"v": 1}, "missing", 0
+	raw, err := json.Marshal(object{"has_updates": true, "time": 1798000000000, "feature_gates": []object{},
+		"dynamic_configs": []object{}, "layer_configs": []object{{"name": "layer", "type": "dynamic_config", "salt": "s",
+			"enabled": true, "defaultValue": object{}, "idType": "userID", "entity": "layer", "rules": []object{rule}}}})
+	require.NoError(t, err)
+	report := run(t, "statsig", prove.Options{Raw: raw, Random: 100, Seed: 1})
+	assert.True(t, report.Exact())
+	require.Len(t, report.Flags["layer:layer"].Unreached, 1)
+	assert.Equal(t, "its weight is 0", report.Flags["layer:layer"].Unreached[0].Why)
 }

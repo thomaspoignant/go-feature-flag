@@ -247,7 +247,7 @@ func rolloutOf(file *flagfile.File, rule *flagfile.Rule) (rest []*flagfile.Condi
 // onlyNeedsAttribute tells if a split of GrowthBook takes every user who has its attribute.
 func onlyNeedsAttribute(s *flagfile.Split) bool {
 	const lastPlace = 0.9999
-	if s == nil || !strings.HasPrefix(s.Method, "fnv32a-") || s.Extra["contextualBandit"] != nil {
+	if s == nil || !strings.HasPrefix(s.Method, "fnv32a-") || s.Extra[extraBandit] != nil {
 		return false
 	}
 	if n, ok := s.Extra[extraCoverage].(float64); s.Extra[extraCoverage] != nil && (!ok || n < 1) {

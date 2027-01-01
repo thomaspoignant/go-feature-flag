@@ -59,7 +59,7 @@ func (run *run) explainRule(key string, fr *FlagReport, i int, rule *flagfile.Ru
 		why, certain = run.reasons.of(key, whole)
 		add(whole, why, certain, true)
 	} else {
-		for _, t := range run.notReached(key, variationsOf(i, rule)) {
+		for _, t := range run.notReached(key, variationsOf(run.en.File, i, rule)) {
 			why, certain := run.reasons.of(key, t)
 			add(t, why, certain, servedBy(rule, t.variation))
 		}
@@ -304,7 +304,8 @@ func (rs *reasons) whyNot(key string, t target) string {
 	if why := rs.remember(key+"\x00", func() string { return rs.whyNoRule(key, def) }); why != "" {
 		return why
 	}
-	if !t.out && rule.OnMiss == flagfile.OnMissNext && rule.Split != nil && rule.Flag == "" && !servesAny(rule.Split) &&
+	if !t.out && rule.OnMiss == flagfile.OnMissNext && rule.Split != nil &&
+		!delegates(rs.run.en.File, rule) && !servesAny(rule.Split) &&
 		rule.Split.Method != methodVariant { // Unleash then answers without a variant
 		return "every weight of its split is 0"
 	}
@@ -354,7 +355,7 @@ func (rs *reasons) whyNoRule(key string, def *flagfile.Flag) string {
 // leavesOut tells if some users can match a rule without being in its split, or in its rollout. They get the off
 // variation, or the answer of a rule after it.
 func (rs *reasons) leavesOut(key string, rule *flagfile.Rule) bool {
-	if rule == nil || rule.Flag != "" {
+	if rule == nil || delegates(rs.run.en.File, rule) {
 		return false
 	}
 	if _, rollout := rolloutOf(rs.run.en.File, rule); rollout != nil {

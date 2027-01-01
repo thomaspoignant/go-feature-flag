@@ -78,8 +78,9 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 	if err != nil {
 		return nil, err
 	}
-	match := compileOperator(c.Op, c.Values, c.Extra[extraNotAList] == nil)
-	if c.Kind == kindUserBucket && (c.Op == opAny || c.Op == opNone) && onlyNumbers(c.Values) {
+	isList := c.Extra[extraNotAList] == nil
+	match := compileOperator(c.Op, c.Values, isList)
+	if c.Kind == kindUserBucket && (c.Op == opAny || c.Op == opNone) && isList && onlyNumbers(c.Values) {
 		match = bucketOperator(c.Values, c.Op == opAny)
 	}
 	if get == nil || match == nil {

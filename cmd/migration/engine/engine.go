@@ -313,16 +313,9 @@ type Eval struct {
 	// unstable counts what makes the answers being computed only good for now: a cycle depends on where the evaluation
 	// started, and some answers are drawn at random.
 	unstable int
-	// visits counts the flags and segments that an evaluator without memory looks at for the same answers, and repeated
-	// the ones among them that this one already had.
-	visits, repeated float64
-	evaluated        int // the flags and segments evaluated by this one
-}
-
-// remember counts the visits of a result that is already known.
-func (e *Eval) remember(visits float64) {
-	e.visits += visits
-	e.repeated += visits
+	// visits counts the flags and segments that an evaluator without memory looks at for the same answers.
+	visits    float64
+	evaluated int // the flags and segments evaluated by this one
 }
 
 // visit counts a flag or a segment. The result gives its visits, when it is done. There is a limit, because the numbers
@@ -342,7 +335,14 @@ func (e *Eval) visit() (done func() float64) {
 // known is what was found for a flag or a segment, and its visits.
 type known[T any] struct {
 	result T
+	err    error
 	visits float64
+}
+
+// again counts a result that is already known.
+func (k known[T]) again(e *Eval) (T, error) {
+	e.visits += k.visits
+	return k.result, k.err
 }
 
 // Unstable tells that the answer being computed can be another one the next time, because it is drawn at random.
@@ -384,8 +384,7 @@ func (e *Eval) Flag(key string) (Answer, error) {
 	}
 	// The first flag is always evaluated: the dialects can look at what it reads.
 	if k, ok := e.answers[key]; ok && len(e.flags) > 0 {
-		e.remember(k.visits)
-		return k.result, nil
+		return k.again(e)
 	}
 	if slices.Contains(e.flags, key) {
 		e.Unstable()
@@ -403,18 +402,18 @@ func (e *Eval) Flag(key string) (Answer, error) {
 	e.flags = e.flags[:len(e.flags)-1]
 	e.FlagKey = previous
 	if err != nil {
-		out := failed(err)
-		out.ErrorRule = a.Rule
-		return out, err
+		rule := a.Rule
+		a = failed(err)
+		a.ErrorRule = rule
 	}
 	// One that reads nothing else is quick to compute again.
 	if e.Engine.keepFlags && n > 1 && e.unstable == unstable {
 		if e.answers == nil {
 			e.answers = map[string]known[Answer]{}
 		}
-		e.answers[key] = known[Answer]{a, n}
+		e.answers[key] = known[Answer]{a, err, n}
 	}
-	return a, nil
+	return a, err
 }
 
 // HasSegment tells if the segment exists.
@@ -427,8 +426,7 @@ func (e *Eval) Segment(key string) (bool, error) {
 		return false, nil
 	}
 	if k, ok := e.inside[key]; ok {
-		e.remember(k.visits)
-		return k.result, nil
+		return k.again(e)
 	}
 	if slices.Contains(e.segments, key) {
 		e.Unstable()
@@ -438,11 +436,11 @@ func (e *Eval) Segment(key string) (bool, error) {
 	e.segments = append(e.segments, key)
 	in, err := s.has(e)
 	e.segments = e.segments[:len(e.segments)-1]
-	if n := visited(); e.Engine.keepSegments && n > 1 && err == nil && e.unstable == unstable {
+	if n := visited(); e.Engine.keepSegments && n > 1 && e.unstable == unstable {
 		if e.inside == nil {
 			e.inside = map[string]known[bool]{}
 		}
-		e.inside[key] = known[bool]{in, n}
+		e.inside[key] = known[bool]{in, err, n}
 	}
 	return in, err
 }

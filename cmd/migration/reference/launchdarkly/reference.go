@@ -2,10 +2,12 @@
 package launchdarkly
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +36,11 @@ type evaluator struct {
 	flags     map[string]*ldmodel.FeatureFlag
 	segments  map[string]*ldmodel.Segment
 	evaluator evaluation.Evaluator
+	// exact reads the same definitions with the right numbers, when this one does not.
+	exact *evaluator
 }
+
+var _ prove.Skipper = (*evaluator)(nil)
 
 // GetFeatureFlag implements evaluation.DataProvider.
 func (e *evaluator) GetFeatureFlag(key string) *ldmodel.FeatureFlag { return e.flags[key] }
@@ -44,6 +50,19 @@ func (e *evaluator) GetSegment(key string) *ldmodel.Segment { return e.segments[
 
 // New implements prove.Reference.
 func (Reference) New(raw []byte) (prove.Evaluator, error) {
+	e, err := load(raw)
+	if err != nil {
+		return nil, err
+	}
+	if right := bigNumbers(raw); right != nil {
+		if e.exact, err = load(right); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+func load(raw []byte) (*evaluator, error) {
 	var d struct {
 		Flags    map[string]json.RawMessage `json:"flags"`
 		Segments map[string]json.RawMessage `json:"segments"`
@@ -96,6 +115,53 @@ func (e *evaluator) Evaluate(flag string, user map[string]any) prove.Outcome {
 	out := prove.Outcome{Value: d.Value.AsArbitraryValue(), Reason: reason(d.Reason)}
 	if i, ok := d.VariationIndex.Get(); ok {
 		out.Variation = strconv.Itoa(i)
+	}
+	return out
+}
+
+// Skip implements prove.Skipper. The Go SDK is alone to misread the whole numbers of more than 64 bits that are written
+// with all their digits: 30000000000000000000 becomes -6893488147419103232. The answers that change with the right
+// number are not compared with the ones of this service, and both documents must still give the same one to the SDK.
+func (e *evaluator) Skip(flag string, user map[string]any) (why string, sdk bool) {
+	if e.exact == nil || reflect.DeepEqual(e.Evaluate(flag, user), e.exact.Evaluate(flag, user)) {
+		return "", false
+	}
+	return "the Go SDK misreads whole numbers of more than 64 bits, the other SDKs do not", true
+}
+
+// bigNumbers writes the whole numbers that the Go SDK misreads with an exponent. It returns nil when there is none.
+func bigNumbers(raw []byte) []byte {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var document any
+	if decoder.Decode(&document) != nil {
+		return nil
+	}
+	found := false
+	var visit func(v any) any
+	visit = func(v any) any {
+		switch t := v.(type) {
+		case json.Number:
+			n, err := t.Float64()
+			if err == nil && math.Abs(n) >= 1<<63 && !strings.ContainsAny(t.String(), ".eE") {
+				found = true
+				return json.RawMessage(strconv.FormatFloat(n, 'e', -1, 64))
+			}
+		case []any:
+			for i := range t {
+				t[i] = visit(t[i])
+			}
+		case map[string]any:
+			for k := range t {
+				t[k] = visit(t[k])
+			}
+		}
+		return v
+	}
+	document = visit(document)
+	out, err := json.Marshal(document)
+	if err != nil || !found {
+		return nil
 	}
 	return out
 }

@@ -30,7 +30,7 @@ var _ vendors.Vendor = Vendor{}
 func (Vendor) Name() string { return Name }
 
 // Dialect implements vendors.Vendor.
-func (Vendor) Dialect() engine.Dialect { return dialect{} }
+func (Vendor) Dialect() engine.Dialect { return &dialect{} }
 
 const (
 	defaultURL = "https://app.launchdarkly.com"

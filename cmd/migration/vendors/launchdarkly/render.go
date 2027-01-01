@@ -79,7 +79,7 @@ func writeItems[T any](
 }
 
 func render(file *flagfile.File) (*nativeData, error) {
-	file, err := dialect{}.Resolve(file)
+	file, err := (&dialect{}).Resolve(file)
 	if err != nil {
 		return nil, err
 	}

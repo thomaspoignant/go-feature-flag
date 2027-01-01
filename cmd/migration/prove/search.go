@@ -35,15 +35,18 @@ const defaultRule = -1
 
 // label is the name of the target in the report.
 func (t target) label() string {
-	out := engine.ReasonDefault
-	if t.rule != defaultRule {
-		out = ruleLabel(t.rule)
+	name := func(rule int) string {
+		if rule == defaultRule {
+			return engine.ReasonDefault
+		}
+		return ruleLabel(rule)
 	}
+	out := name(t.rule)
 	if t.variation != "" {
 		out += " → " + t.variation
 	}
 	if t.via != "" {
-		out += " → " + t.via + " " + ruleLabel(t.viaRule)
+		out += " → " + t.via + " " + name(t.viaRule)
 	}
 	if t.out {
 		out += leftOut
@@ -51,20 +54,22 @@ func (t target) label() string {
 	return out
 }
 
-// groupsOf lists the groups of the experiment that a rule of Statsig serves.
+// groupsOf lists the rules of the experiment that a rule of Statsig serves: its groups, and the ones for the users who
+// are in none of them.
 func groupsOf(file *flagfile.File, i int, r *flagfile.Rule) []target {
-	if r == nil || r.Flag == "" {
+	if r == nil || !delegates(file, r) {
 		return nil
 	}
 	experiment := file.Flags[r.Flag]
-	if experiment == nil || experiment.Disable {
+	if experiment.Disable {
 		return nil
 	}
 	var out []target
 	for j := range experiment.Targeting {
-		if name, _ := experiment.Targeting[j].Extra["groupName"].(string); name != "" {
-			out = append(out, target{rule: i, via: r.Flag, viaRule: j})
-		}
+		out = append(out, target{rule: i, via: r.Flag, viaRule: j})
+	}
+	if experiment.DefaultRule != nil {
+		out = append(out, target{rule: i, via: r.Flag, viaRule: defaultRule})
 	}
 	return out
 }
@@ -72,14 +77,14 @@ func groupsOf(file *flagfile.File, i int, r *flagfile.Rule) []target {
 const leftOut = " (left out)"
 
 // targets lists the parts of a flag that a user could reach: its rules, then the variations of each split.
-func targets(def *flagfile.Flag) []target {
+func targets(file *flagfile.File, def *flagfile.Flag) []target {
 	var out []target
 	add := func(i int, r *flagfile.Rule) {
 		if r == nil {
 			return
 		}
 		out = append(out, target{rule: i})
-		for _, t := range variationsOf(i, r) {
+		for _, t := range variationsOf(file, i, r) {
 			if servedBy(r, t.variation) {
 				out = append(out, t)
 			}
@@ -92,9 +97,14 @@ func targets(def *flagfile.Flag) []target {
 	return out
 }
 
+// delegates tells if another flag answers for a rule. The rule answers itself when that flag does not exist.
+func delegates(file *flagfile.File, r *flagfile.Rule) bool {
+	return r.Flag != "" && file.Flags[r.Flag] != nil
+}
+
 // variationsOf lists the variations of the split of a rule.
-func variationsOf(i int, r *flagfile.Rule) []target {
-	if r == nil || r.Split == nil || r.Flag != "" {
+func variationsOf(file *flagfile.File, i int, r *flagfile.Rule) []target {
+	if r == nil || r.Split == nil || delegates(file, r) {
 		return nil
 	}
 	var out []target
@@ -108,10 +118,11 @@ func variationsOf(i int, r *flagfile.Rule) []target {
 
 // Extra fields of the splits that say who is served besides the weight.
 const (
-	extraRange       = "range"       // GrowthBook: the places of the bucket, instead of a weight
-	extraCoverage    = "coverage"    // GrowthBook: the part of every bucket that is served
-	extraPassthrough = "passthrough" // GrowthBook: the bucket is never served
-	extraOverrides   = "overrides"   // Unleash: users who always have this variant
+	extraRange       = "range"            // GrowthBook: the places of the bucket, instead of a weight
+	extraCoverage    = "coverage"         // GrowthBook: the part of every bucket that is served
+	extraPassthrough = "passthrough"      // GrowthBook: the bucket is never served
+	extraOverrides   = "overrides"        // Unleash: users who always have this variant
+	extraBandit      = "contextualBandit" // GrowthBook: gives the weights, instead of the buckets
 	methodAutotune   = "statsig-autotune"
 )
 
@@ -137,6 +148,9 @@ func servedBy(r *flagfile.Rule, variation string) bool {
 		}
 		if taken || b.Variation != variation || b.Extra[extraPassthrough] == true {
 			continue
+		}
+		if s.Extra[extraBandit] != nil {
+			return true
 		}
 		if pair, ok := b.Extra[extraRange].([]any); ok {
 			if len(pair) != 2 || pair[0] != pair[1] {
@@ -350,7 +364,7 @@ func (s *searcher) rule(def *flagfile.Rule, scope engine.Scope) compiledRule {
 			r.out.kids = append(r.out.kids, s.node(c, scope))
 		}
 	}
-	if def.Split == nil || def.Flag != "" {
+	if def.Split == nil || delegates(s.en.File, def) {
 		return r
 	}
 	split, err := s.en.Splitter(def.Split, scope)
@@ -602,7 +616,7 @@ func (s *searcher) goalOf(a *atom, want bool) goal {
 		if def == nil || def.Disable {
 			continue
 		}
-		options := targets(def)
+		options := targets(s.en.File, def)
 		for i := range def.Targeting {
 			if r := &def.Targeting[i]; r.OnMiss == flagfile.OnMissOff && r.Split != nil && !takesAll(r.Split) {
 				options = append(options, target{rule: i, out: true})

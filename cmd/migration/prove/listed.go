@@ -32,6 +32,29 @@ type listed struct {
 	at   place
 	many bool // the value is written in a list
 	cost int64
+
+	// left counts the values that were not tried, by reason.
+	left map[string]int64
+	// hidden tells that users only meet it in the rules of owners.
+	hidden bool
+}
+
+// Why some values of the conditions were not tried.
+const (
+	ValuesNoWork   = "a larger --aim tries more of them"
+	ValuesNoSearch = "they are only tried with --random and --aim"
+	ValuesNoEffect = "no user was found whose answer depends on them"
+	ValuesSkipped  = "the answers of the users who have them could not be compared"
+)
+
+func (l *listed) leave(why string, n int) {
+	if n <= 0 {
+		return
+	}
+	if l.left == nil {
+		l.left = map[string]int64{}
+	}
+	l.left[why] += int64(n)
 }
 
 type owner struct {
@@ -49,12 +72,9 @@ const (
 
 // tryListed compares the users with the values of the conditions.
 func (run *run) tryListed(known *places, samples []map[string]any, sends func([]string, any) bool) {
-	effort := cmp.Or(run.opts.Aim, 1)
-	budget := int64(effort * max(listedWork, float64(run.opts.Random)*float64(len(run.flags))*answerWork))
-	all := run.listed()
-	for _, l := range all {
-		run.values += int64(len(l.values))
-	}
+	// As long as the generated users, like the other users that are built. See aim.
+	budget := max(int64(cmp.Or(run.opts.Aim, 1)*listedWork), run.comparing)
+	all := run.values
 	p := &preparation{
 		run: run, places: known, samples: samples, sends: sends, now: time.Now(), size: run.size,
 		users: map[int]map[string]any{},
@@ -69,13 +89,32 @@ func (run *run) tryListed(known *places, samples []map[string]any, sends func([]
 	ready := all
 	if limit := budget / part; total > limit {
 		ready = spaced(all, int(float64(len(all))*float64(limit)/float64(total)))
+		chosen := map[*listed]bool{}
+		for _, l := range ready {
+			chosen[l] = true
+		}
+		for _, l := range all {
+			if !chosen[l] {
+				l.leave(ValuesNoWork, len(l.values))
+			}
+		}
 	}
 	p.each(ready, need)
 	budget -= p.spent.Load()
-	ready = slices.DeleteFunc(slices.Clone(ready), func(l *listed) bool { return l.at == nil })
+	ready = slices.DeleteFunc(slices.Clone(ready), func(l *listed) bool {
+		if l.at == nil {
+			l.leave(ValuesNoEffect, len(l.values))
+		}
+		return l.at == nil
+	})
 	slices.SortStableFunc(ready, func(a, b *listed) int { return cmp.Compare(len(a.values), len(b.values)) })
+	run.tryValues(ready, budget, p)
+}
+
+// tryValues compares a user for each value, then for the ones beside them.
+func (run *run) tryValues(ready []*listed, budget int64, p *preparation) {
 	var users []aimedUser
-	add := func(l *listed, values []any) (tried int) {
+	add := func(l *listed, values []any) (sent, kept int) {
 		if n := max(0, budget/l.cost); int64(len(values)) > n {
 			values = spaced(values, int(n))
 		}
@@ -83,20 +122,80 @@ func (run *run) tryListed(known *places, samples []map[string]any, sends func([]
 		for _, v := range values {
 			if v, ok := p.written(l.at, v, l.many); ok {
 				users = append(users, aimedUser{user: l.base, flag: l.flag, at: l.at, value: v})
-				tried++
+				sent++
 			}
 		}
-		return tried
+		return sent, len(values)
 	}
+	compare := func() {
+		run.aimed = append(run.aimed, users...)
+		run.compare(len(users), func(n int) (map[string]any, []string) {
+			return users[n].build(), []string{users[n].flag}
+		})
+		users = nil
+	}
+	of, sent := map[string][]*listed{}, map[*listed]int64{}
 	for _, l := range ready {
-		run.tried += int64(add(l, l.values))
+		n, kept := add(l, l.values)
+		l.leave(ValuesNoWork, len(l.values)-kept)
+		l.leave(ValuesNoEffect, kept-n) // the SDKs cannot send them
+		of[l.flag], sent[l] = append(of[l.flag], l), int64(n)
+	}
+	for _, w := range run.workers {
+		clear(w.skipped)
+	}
+	compare()
+	for flag, list := range of {
+		skipped := int64(0)
+		for _, w := range run.workers {
+			skipped += w.skipped[flag]
+		}
+		for _, l := range list { // which one of the conditions does not matter for the report
+			n := min(skipped, sent[l])
+			l.leave(ValuesSkipped, int(n))
+			skipped -= n
+		}
 	}
 	for _, l := range ready {
 		add(l, l.beside)
 	}
-	run.aimed = append(run.aimed, users...)
-	run.compare(len(users), func(n int) (map[string]any, []string) {
-		return users[n].build(), []string{users[n].flag}
+	compare()
+}
+
+// countValues writes in the report which values were tried. The ones of the rules that certainly no user reaches do not
+// count.
+func (run *run) countValues(r *Report) {
+	for _, l := range run.values {
+		if l.left == nil && l.flag == "" { // no search
+			l.leave(ValuesNoSearch, len(l.values))
+		}
+		n := int64(len(l.values))
+		tried := n
+		for _, left := range l.left {
+			tried -= left
+		}
+		if tried == 0 && l.hidden && !slices.ContainsFunc(l.owners, func(o owner) bool { return !r.neverReached(o) }) {
+			continue
+		}
+		r.Values += n
+		r.ValuesTried += tried
+		if l.left == nil {
+			continue
+		}
+		fr := r.Flags[l.owners[0].flag]
+		if fr.ValuesNotTried == nil {
+			fr.ValuesNotTried = map[string]int64{}
+		}
+		for why, n := range l.left {
+			fr.ValuesNotTried[why] += n
+		}
+	}
+}
+
+// neverReached tells if no user can reach a rule.
+func (r *Report) neverReached(o owner) bool {
+	return slices.ContainsFunc(r.Flags[o.flag].Unreached, func(u Unreached) bool {
+		return u.Certain && (u.Part == everyRule || u.Part == target{rule: o.rule}.label())
 	})
 }
 
@@ -125,9 +224,24 @@ func valuesPerWork(vendor string) float64 {
 	return 4 // Flagsmith and Flipt read the text of the list again each time
 }
 
+// valuesOf counts the values of a condition, also the ones inside a text.
+func valuesOf(c *flagfile.Condition) (n float64) {
+	for _, v := range c.Values {
+		switch v := v.(type) {
+		case []any:
+			n += float64(len(v))
+		case string:
+			n += float64(1 + strings.Count(v, ","))
+		default:
+			n++
+		}
+	}
+	return n
+}
+
 // sizes measures the work of one answer of each flag, in our engine and in the ones of the vendor.
 func (run *run) sizes() map[string]int64 {
-	const rules = 1 // for each condition
+	const rules, expression = 1, 25 // for each condition
 	file := run.en.File
 	perValue := 1 / valuesPerWork(file.Source.Vendor)
 	segments := map[string]float64{}
@@ -140,16 +254,10 @@ func (run *run) sizes() map[string]int64 {
 		if c.Op != "" {
 			out += rules
 		}
-		for _, v := range c.Values {
-			switch v := v.(type) {
-			case []any:
-				out += perValue * float64(len(v))
-			case string:
-				out += perValue * float64(1+strings.Count(v, ","))
-			default:
-				out += perValue
-			}
+		if c.Op == "REGEX" { // the SDK of Flagsmith compiles it for each user
+			out += expression
 		}
+		out += perValue * valuesOf(c)
 		for _, name := range segmentsOf(file, c) {
 			n, ok := segments[name]
 			if !ok {
@@ -185,14 +293,15 @@ func (run *run) sizes() map[string]int64 {
 // checkedWork is the work of a comparison without aimed users. It takes less than a minute.
 const checkedWork = 15_000_000
 
-// fewer gives the number of generated users that this work allows, for the projects with long lists.
+// fewer gives the number of generated users that this work allows, for the projects with long lists or with flags that
+// require many others.
 func (run *run) fewer() int {
-	const least = 20
-	one := int64(0)
-	for _, n := range run.sizes() {
-		one += n
+	users := min(run.opts.Random, int(checkedWork/max(1, run.sizeOfAll)))
+	list, sampled := run.nestedSample(run.opts.Random)
+	if cost := nestedCost(list, sampled, mostNested); cost > 0 {
+		users = min(users, int(run.nestedWork()/cost))
 	}
-	return min(run.opts.Random, max(least, int(checkedWork/max(1, one))))
+	return min(run.opts.Random, max(fewUsers, users))
 }
 
 // segmentsOf lists the segments that a condition names.
@@ -214,8 +323,13 @@ func (run *run) listed() []*listed {
 	file := run.en.File
 	c := &collector{
 		file: file, lost: newLost(file, run.imported),
-		known: map[*flagfile.Condition]*listed{}, joined: map[string]*listed{},
+		known: map[*flagfile.Condition]*listed{}, joined: map[string]*listed{}, uses: map[string]int{},
 	}
+	eachCondition(file, func(_ string, condition *flagfile.Condition) {
+		for _, name := range segmentsOf(file, condition) {
+			c.uses[name]++
+		}
+	})
 	for _, key := range run.flags {
 		def := file.Flags[key]
 		if def == nil || def.Disable {
@@ -223,7 +337,7 @@ func (run *run) listed() []*listed {
 		}
 		seen := map[string]bool{}
 		for i := range def.Targeting {
-			c.walk(def.Targeting[i].If, nil, where{owner{key, i}, "flag " + key, seen})
+			c.walk(def.Targeting[i].If, nil, where{owner{key, i}, "flag " + key, seen, true})
 		}
 	}
 	return c.list
@@ -235,6 +349,7 @@ type collector struct {
 	known  map[*flagfile.Condition]*listed
 	joined map[string]*listed // the first ones of each kind inside an "or"
 	list   []*listed
+	uses   map[string]int // the conditions that name each segment
 }
 
 // where is the place of a condition: the rule that users meet, the flag or the segment that has it, and the segments
@@ -243,6 +358,7 @@ type where struct {
 	owner
 	holder string
 	seen   map[string]bool
+	once   bool // nothing else has the segments on the way
 }
 
 // walk goes through a condition. or is the list that has it, when one of them is enough.
@@ -268,7 +384,7 @@ func (l *collector) walk(c, or *flagfile.Condition, w where) {
 				continue
 			}
 			w.seen[name] = true
-			inside := where{w.owner, "segment " + name, w.seen}
+			inside := where{w.owner, "segment " + name, w.seen, w.once && l.uses[name] == 1}
 			for i := range l.file.Segments[name].Rules {
 				l.walk(l.file.Segments[name].Rules[i].If, nil, inside)
 			}
@@ -290,7 +406,7 @@ func (l *collector) add(c, or *flagfile.Condition, w where) {
 			first.values, l.known[c] = append(first.values, values...), first
 			return
 		}
-		found = &listed{c: c, values: values}
+		found = &listed{c: c, values: values, hidden: w.once}
 		l.joined[same], l.known[c], l.list = found, found, append(l.list, found)
 	}
 	other := func(o owner) bool { return o.flag == w.flag }
@@ -367,20 +483,8 @@ func (l lostValues) of(holder string, c *flagfile.Condition) []any {
 }
 
 func eachCondition(file *flagfile.File, do func(holder string, c *flagfile.Condition)) {
-	var walk func(holder string, c *flagfile.Condition)
-	walk = func(holder string, c *flagfile.Condition) {
-		if c == nil {
-			return
-		}
-		if c.Op != "" {
-			do(holder, c)
-		}
-		walk(holder, c.Not)
-		for _, list := range [][]flagfile.Condition{c.All, c.Any} {
-			for i := range list {
-				walk(holder, &list[i])
-			}
-		}
+	walk := func(holder string, c *flagfile.Condition) {
+		walkCondition(c, func(c *flagfile.Condition) { do(holder, c) })
 	}
 	for _, key := range slices.Sorted(maps.Keys(file.Flags)) {
 		for i := range file.Flags[key].Targeting {
@@ -440,9 +544,9 @@ func (p *preparation) one(l *listed, limit int64, r *rand.Rand) (work int64) {
 			for _, at := range where {
 				for _, many := range []bool{false, true} {
 					if p.decides(o.flag, base, at, many, tests, &work) {
-						_, repeated := p.run.en.ForUser(base, p.now)(o.flag)
+						_, nested := p.run.forUser(base, p.now)(o.flag)
 						l.flag, l.base, l.at, l.many = o.flag, base, at, many
-						l.cost = p.size[o.flag] + int64(min(repeated, float64(maxAimed)))
+						l.cost = p.size[o.flag] + int64(min(nested, maxAimed))
 						return work
 					}
 					if work > limit {
@@ -552,4 +656,20 @@ func beside(r *rand.Rand, values []any) []any {
 		}
 	}
 	return out
+}
+
+// walkCondition goes through a condition and the ones inside.
+func walkCondition(c *flagfile.Condition, do func(c *flagfile.Condition)) {
+	if c == nil {
+		return
+	}
+	if c.Op != "" {
+		do(c)
+	}
+	walkCondition(c.Not, do)
+	for _, list := range [][]flagfile.Condition{c.All, c.Any} {
+		for i := range list {
+			walkCondition(&list[i], do)
+		}
+	}
 }

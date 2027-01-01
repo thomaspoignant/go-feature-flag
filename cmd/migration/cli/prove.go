@@ -38,8 +38,13 @@ SDKs. Generated users get their values from the conditions of the flags. Then mo
 each outcome of a split that nobody reached yet, and they are compared in the same way.
 
 The report lists what is still not reached. For some parts the reason is certain: a weight of 0, a rule hidden by
-another one, conditions that contradict each other. For the others no user was found: they are not proven. The command
-fails when an answer differs.`,
+another one, conditions that contradict each other. For the others no user was found: they are not proven.
+
+Exit codes:
+  0  no difference was found
+  1  some answers differ, or the command failed
+  2  no difference was found, but some flags are not proven: they were not compared, or not for every user, because the
+     evaluator of the vendor would take too long. Answers that the vendor draws at random do not count.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,
@@ -86,6 +91,9 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 		}
 	}
 	report, err := prove.Run(vendor, ref, o.run)
+	if errors.Is(err, prove.ErrTooLong) {
+		return fmt.Errorf("%w: nothing was compared, %w", ErrIncomplete, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -98,11 +106,13 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 	} else {
 		printReport(cmd.OutOrStdout(), report)
 	}
-	if report.Answers == 0 {
-		return errors.New("nothing was compared")
-	}
-	if !report.Exact() {
+	switch {
+	case report.Answers != report.Identical:
 		return ErrDifferent
+	case len(report.Incomplete) > 0:
+		return incomplete(report.Incomplete)
+	case report.Answers == 0:
+		return errors.New("nothing was compared")
 	}
 	return nil
 }
@@ -155,13 +165,17 @@ func printReport(w io.Writer, r *prove.Report) {
 		}
 	}
 	p("  flags      %d, %d fully identical", len(r.Flags), exact)
-	if r.NotCompared > 0 {
+	if tooLong := false; r.NotCompared > 0 {
 		p("\nThese answers could not be compared, so they are not proven:")
 		for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
 			skipped := r.Flags[key].NotCompared
 			for _, why := range slices.Sorted(maps.Keys(skipped)) {
 				p("  %s: %d answers, %s", key, skipped[why], why)
+				tooLong = tooLong || why == prove.TooLong
 			}
+		}
+		if tooLong {
+			p("  With fewer users (--random), a larger part of them can be compared.")
 		}
 	}
 	if r.Answers > 0 {
@@ -216,7 +230,8 @@ func printUnreached(w io.Writer, r *prove.Report) {
 		p("\nUsers reached these parts, but none of their answers could be compared, so they are not proven:\n%s",
 			strings.Join(notCompared, "\n"))
 	}
-	if len(notFound)+len(notCompared) == 0 {
+	printValues(w, r)
+	if len(notFound)+len(notCompared) == 0 && r.ValuesTried == r.Values && len(r.Incomplete) == 0 {
 		p("\nEvery rule and every outcome that a user can reach was exercised at least once.")
 	}
 	if len(notFound) > 0 {
@@ -231,6 +246,20 @@ func printUnreached(w io.Writer, r *prove.Report) {
 	}
 	if len(impossible) > 0 {
 		p("\nNo user can reach these parts:\n%s", strings.Join(impossible, "\n"))
+	}
+}
+
+// printValues lists the values of the conditions that no user had.
+func printValues(w io.Writer, r *prove.Report) {
+	if r.ValuesTried == r.Values {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nThese values of the conditions were not tried, so they are not proven:\n")
+	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
+		left := r.Flags[key].ValuesNotTried
+		for _, why := range slices.Sorted(maps.Keys(left)) {
+			_, _ = fmt.Fprintf(w, "  %s: %d values, %s\n", key, left[why], why)
+		}
 	}
 }
 

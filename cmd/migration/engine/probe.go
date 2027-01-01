@@ -42,9 +42,9 @@ func (en *Engine) WithoutMemory() *Engine {
 }
 
 // ForUser evaluates several flags for the same context. The answers are the ones of Evaluate, but what the flags have
-// in common is evaluated once when the dialect is a Rememberer. repeated counts the flags and segments that an
-// evaluator without memory, like the ones of the vendors, evaluates again for this answer.
-func (en *Engine) ForUser(ctx map[string]any, now time.Time) func(key string) (a Answer, repeated float64) {
+// in common is evaluated once when the dialect is a Rememberer. nested counts the required flags and the segments that
+// an evaluator without memory, like the ones of the vendors, evaluates for this answer, each time that they are needed.
+func (en *Engine) ForUser(ctx map[string]any, now time.Time) func(key string) (a Answer, nested float64) {
 	if !en.keepFlags {
 		return func(key string) (Answer, float64) { return en.EvaluateAt(key, ctx, now), 0 }
 	}
@@ -63,9 +63,9 @@ func (en *Engine) ForUser(ctx map[string]any, now time.Time) func(key string) (a
 		if broken != nil {
 			return failed(broken), 0
 		}
-		e.repeated = 0
+		e.visits = 0
 		a, _ := e.Flag(key)
-		return a, e.repeated
+		return a, max(0, e.visits-1)
 	}
 }
 

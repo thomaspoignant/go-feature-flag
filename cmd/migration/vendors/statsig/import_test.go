@@ -460,3 +460,36 @@ func TestLargeNumbers(t *testing.T) {
 		assert.Contains(t, string(body), large)
 	})
 }
+
+// TestImportBuckets has lists of buckets that the SDKs do not read alike. The values are the ones that can match.
+func TestImportBuckets(t *testing.T) {
+	const python, golang = "the legacy Python SDK refuses the whole document", "the Go SDK refuses the whole document"
+	tests := []struct {
+		name, operator, target string
+		values                 []any
+		warnings, not          []string
+	}{
+		{"numbers", "any", `[335, 336]`, []any{335.0, 336.0}, nil, []string{python, golang}},
+		{"empty", "any", `[]`, []any{}, nil, []string{python, golang}},
+		{"one number", "none", `335`, []any{335.0}, []string{"needs a list", python}, []string{golang}},
+		{"a text with numbers", "none", `"335"`, []any{"335"}, []string{"needs a list"}, []string{python, golang}},
+		{"not an integer", "any", `[5.5]`, []any{5.5}, []string{"read 5, others never find it"}, []string{python, golang}},
+		{"capital letters", "ANY", `[5, 5.5]`, []any{5.0}, []string{"not an integer"}, []string{"read 5"}},
+		{"texts", "any", `["x"]`, []any{"x"}, []string{python, golang}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := gate(`{"type":"user_bucket","operator":"` + tt.operator + `","targetValue":` + tt.target + `}`)
+			file, warnings, err := statsig.Vendor{}.Import([]byte(raw))
+			require.NoError(t, err)
+			assert.Equal(t, tt.values, file.Flags["gate:g"].Targeting[0].If.Values)
+			all := fmt.Sprint(warnings)
+			for _, text := range tt.warnings {
+				assert.Contains(t, all, text)
+			}
+			for _, text := range tt.not {
+				assert.NotContains(t, all, text)
+			}
+		})
+	}
+}

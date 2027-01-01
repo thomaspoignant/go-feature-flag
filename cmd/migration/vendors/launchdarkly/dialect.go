@@ -15,64 +15,56 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
-type dialect struct{}
+// dialect is for one file: Resolve reads the keys of its definitions.
+type dialect struct{ flagKeys, segmentKeys sharedKeys }
 
-var _ engine.Dialect = dialect{}
+var _ engine.Dialect = (*dialect)(nil)
 
-func (dialect) Prepare(ctx map[string]any) (any, error) { return parseContext(ctx) }
+func (*dialect) Prepare(ctx map[string]any) (any, error) { return parseContext(ctx) }
 
 func prepared(e *engine.Eval) *context {
 	c, _ := e.Prepared.(*context)
 	return c
 }
 
-// Remembers implements engine.Rememberer. The cycles are found with the keys written in the definitions: nothing is
-// remembered when they are not the ones of the file.
-func (dialect) Remembers(file *flagfile.File) (flags, segments bool) {
-	for key, f := range file.Flags {
-		if definedKey(key, f.Extra) != key {
-			return false, false
-		}
-	}
-	for key, s := range file.Segments {
-		if definedKey(key, s.Extra) != key {
-			return false, false
-		}
-	}
-	return true, true
-}
+// Remembers implements engine.Rememberer. See chain for the circular references.
+func (*dialect) Remembers(*flagfile.File) (flags, segments bool) { return true, true }
 
 // CheckRequirement implements engine.Dialect. A requirement that is broken by its conditions breaks the flag too, but
 // one that has nothing valid to serve is only not met.
-func (dialect) CheckRequirement(e *engine.Eval, r *flagfile.Requirement) (bool, error) {
+func (d *dialect) CheckRequirement(e *engine.Eval, r *flagfile.Requirement) (met bool, err error) {
 	parent := e.FlagDef(r.Flag)
 	if parent == nil {
 		return false, nil
 	}
-	ctx := prepared(e)
-	ctx.flags = append(ctx.flags, definedKey(e.FlagKey, e.FlagDef(e.FlagKey).Extra))
-	defer func() { ctx.flags = ctx.flags[:len(ctx.flags)-1] }()
-	if slices.Contains(ctx.flags, definedKey(r.Flag, parent.Extra)) {
+	ctx, defined := prepared(e), definedKey(r.Flag, parent.Extra)
+	way := &ctx.flags
+	way.keys = append(way.keys, definedKey(e.FlagKey, e.FlagDef(e.FlagKey).Extra))
+	defer func() { way.keys = way.keys[:len(way.keys)-1] }()
+	if way.circular(r.Flag, defined, d.flagKeys) {
+		e.Unstable() // from another flag or segment, there may be none
 		return false, engine.ErrCycle
 	}
-	a, err := e.Flag(r.Flag)
-	_, nothingToServe := errors.AsType[*engine.ServeError](err)
-	if len(ctx.flags) == 1 && (err == nil || nothingToServe) {
-		ctx.required = append(ctx.required, definedKey(r.Flag, parent.Extra))
+	way.follow(r.Flag, defined, d.flagKeys, func() bool {
+		var a engine.Answer
+		a, err = e.Flag(r.Flag)
+		if _, nothingToServe := errors.AsType[*engine.ServeError](err); nothingToServe {
+			a.Variation, err = "", nil
+		}
+		met = !parent.Disable && a.Variation != "" && slices.Contains(r.Variations, a.Variation)
+		return err == nil
+	})
+	if len(way.keys) == 1 && err == nil {
+		ctx.required = append(ctx.required, defined)
+		way.first(e.FlagKey, r.Flag, defined, d.flagKeys)
 	}
-	if nothingToServe {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return !parent.Disable && a.Variation != "" && slices.Contains(r.Variations, a.Variation), nil
+	return met && err == nil, err
 }
 
-func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
+func (d *dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matcher, error) {
 	switch c.Op {
 	case opSegmentMatch:
-		return segmentMatcher(c), nil
+		return d.segmentMatcher(c), nil
 	case opKey, opOtherKey:
 		return keyMatcher(c)
 	case opMissingKind:
@@ -83,14 +75,14 @@ func (dialect) CompileOp(c *flagfile.Condition, scope engine.Scope) (engine.Matc
 	return clauseMatcher(c), nil
 }
 
-func segmentMatcher(c *flagfile.Condition) engine.Matcher {
+func (d *dialect) segmentMatcher(c *flagfile.Condition) engine.Matcher {
 	return func(e *engine.Eval) (bool, error) {
 		for _, v := range c.Values {
 			key, ok := v.(string)
 			if !ok {
 				continue
 			}
-			in, err := inSegment(e, key)
+			in, err := d.inSegment(e, key)
 			if err != nil {
 				return false, err
 			}
@@ -102,18 +94,23 @@ func segmentMatcher(c *flagfile.Condition) engine.Matcher {
 	}
 }
 
-func inSegment(e *engine.Eval, key string) (bool, error) {
-	def, ctx := e.Engine.File.Segments[key], prepared(e)
+func (d *dialect) inSegment(e *engine.Eval, key string) (in bool, err error) {
+	def := e.Engine.File.Segments[key]
 	if def == nil {
 		return false, nil
 	}
-	defined := definedKey(key, def.Extra)
-	if slices.Contains(ctx.segments, defined) {
+	way, defined := &prepared(e).segments, definedKey(key, def.Extra)
+	if way.circular(key, defined, d.segmentKeys) {
+		e.Unstable() // from another flag or segment, there may be none
 		return false, engine.ErrCycle
 	}
-	ctx.segments = append(ctx.segments, defined)
-	defer func() { ctx.segments = ctx.segments[:len(ctx.segments)-1] }()
-	return e.Segment(key)
+	way.keys = append(way.keys, defined)
+	defer func() { way.keys = way.keys[:len(way.keys)-1] }()
+	way.follow(key, defined, d.segmentKeys, func() bool {
+		in, err = e.Segment(key)
+		return err == nil
+	})
+	return in, err
 }
 
 func keyMatcher(c *flagfile.Condition) (engine.Matcher, error) {
@@ -366,7 +363,7 @@ func (b *bucketer) bucket(ctx *context) (value float32, hasKind bool, err error)
 	return float32(binary.BigEndian.Uint64(sum[:8])>>4) / hashScale, true, nil
 }
 
-func (dialect) CompileSplit(s *flagfile.Split, scope engine.Scope) (engine.Splitter, error) {
+func (*dialect) CompileSplit(s *flagfile.Split, scope engine.Scope) (engine.Splitter, error) {
 	experiment := s.Method == methodExperiment
 	if !experiment && s.Method != methodRollout {
 		return nil, fmt.Errorf("unknown bucketing method %q", s.Method)

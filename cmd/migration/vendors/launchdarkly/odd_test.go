@@ -120,7 +120,7 @@ func TestEditedDigits(t *testing.T) {
 func TestOddContexts(t *testing.T) {
 	file, _ := imported(t, `{"flags":{"f":{"key":"f","on":true,"variations":["match","no"],"fallthrough":{"variation":1},
 		"rules":[{"variation":0,"clauses":[{"contextKind":"user","attribute":"key","op":"in","values":["u"]}]}]}}}`)
-	en, err := engine.New(file, dialect{})
+	en, err := engine.New(file, &dialect{})
 	require.NoError(t, err)
 	tests := []struct {
 		name, context string
@@ -157,7 +157,7 @@ func TestDefinedKeys(t *testing.T) {
 		"c":{"key":"c","on":true,"variations":[1,2],"fallthrough":{"variation":0},
 			"rules":[{"variation":1,"clauses":[{"op":"segmentMatch","values":["s"]}]}]}},
 		"segments":{"s":{"key":"y","rules":[{"clauses":[{"op":"segmentMatch","values":["t"]}]}]},"t":{"key":"y"}}}`)
-	en, err := engine.New(file, dialect{})
+	en, err := engine.New(file, &dialect{})
 	require.NoError(t, err)
 	user := map[string]any{"key": "u"}
 	assert.Equal(t, engine.ReasonError, en.Evaluate("a", user).Reason)

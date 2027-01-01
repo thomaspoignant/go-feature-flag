@@ -3,13 +3,47 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
 )
+
+// Exit codes of the commands.
+const (
+	exitFailed     = 1
+	exitIncomplete = 2
+)
+
+// ErrIncomplete is returned when no difference was found, but some flags were not compared, or only for a part of the
+// users.
+var ErrIncomplete = errors.New("no difference found, some flags could not be compared")
+
+// ExitCode is the exit code of the program for the error of a command.
+func ExitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrIncomplete):
+		return exitIncomplete
+	}
+	return exitFailed
+}
+
+// incomplete names the flags that are not proven.
+func incomplete(flags []string) error {
+	const most = 5
+	names := strings.Join(flags[:min(len(flags), most)], ", ")
+	if len(flags) > most {
+		names += fmt.Sprintf(" and %d others", len(flags)-most)
+	}
+	return fmt.Errorf("%w: %s", ErrIncomplete, names)
+}
 
 // New returns the root command.
 func New() *cobra.Command {

@@ -12,7 +12,11 @@ import (
 
 func main() {
 	if err := cli.New().Execute(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
+		code, text := cli.ExitCode(err), err.Error()
+		if code == 1 {
+			text = "Error: " + text
+		}
+		_, _ = fmt.Fprintln(os.Stderr, text)
+		os.Exit(code)
 	}
 }

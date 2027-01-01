@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"math/rand/v2"
 	"reflect"
 	"runtime"
@@ -46,6 +45,9 @@ type Skipper interface {
 type ReasonText interface {
 	ReasonIsText()
 }
+
+// Drawn is the reason of a Skipper for the answers that the vendor draws at random each time.
+const Drawn = "the answer is drawn at random at each evaluation"
 
 // Loner is implemented by the evaluators that answer every flag at once, to answer for one flag only.
 type Loner interface {
@@ -155,6 +157,10 @@ type FlagReport struct {
 	Unreached []Unreached `json:"unreached,omitempty"`
 	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
 	NotCompared map[string]int64 `json:"notCompared,omitempty"`
+	// ValuesNotTried counts the values of the conditions of this flag that no compared user had, by reason. See
+	// Report.Values.
+	ValuesNotTried map[string]int64 `json:"valuesNotTried,omitempty"`
+	engine         int64            // the answers of our engine that were compared
 }
 
 // Report is the result of Run.
@@ -174,6 +180,10 @@ type Report struct {
 	NotCompared    int64                  `json:"notCompared,omitempty"`
 	Flags          map[string]*FlagReport `json:"flags"`
 	Differences    []Difference           `json:"differences,omitempty"`
+	// Incomplete lists the flags that were not compared at all, or not for every user because the evaluator of the
+	// vendor would take too long. Without a difference, nothing is known about the rest. The answers that a vendor
+	// draws at random are not a reason to be there.
+	Incomplete []string `json:"incomplete,omitempty"`
 	// AimStopped tells that the clock stopped the search of aimed users. Another run can then find more of them.
 	AimStopped bool              `json:"aimStopped,omitempty"`
 	Warnings   []vendors.Warning `json:"warnings,omitempty"`
@@ -194,6 +204,8 @@ type worker struct {
 	want     Evaluator
 	rendered Evaluator
 	number   int // of the user being compared
+	// skipped counts the users not compared by flag. See run.tryListed.
+	skipped map[string]int64
 	// rollouts are the ones of run that left nobody out yet.
 	rollouts map[string][]rolloutRule
 }
@@ -222,10 +234,11 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	if err != nil {
 		return nil, fmt.Errorf("render: %w", err)
 	}
-	random, err := ref.Contexts(opts.Raw)
+	contexts, err := ref.Contexts(opts.Raw)
 	if err != nil {
 		return nil, err
 	}
+	draws := mostDraws(imported)
 	if opts.MaxDifferences == 0 {
 		opts.MaxDifferences = 20
 	}
@@ -256,7 +269,9 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	total := len(opts.Users) + opts.Random
 	ws := make([]*worker, opts.Workers)
 	for i := range ws {
-		w := &worker{reached: map[string]map[string]int{}, compared: map[string]map[string]bool{}}
+		w := &worker{
+			reached: map[string]map[string]int{}, compared: map[string]map[string]bool{}, skipped: map[string]int64{},
+		}
 		_, w.texts = ref.(ReasonText)
 		w.report.Flags = map[string]*FlagReport{}
 		for _, f := range flags {
@@ -274,10 +289,11 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	}
 	run := &run{
 		en: en, file: file, imported: imported, ref: ref, flags: flags, opts: opts, workers: ws, localOf: -1,
-		random: func(n int) map[string]any {
-			// One generator per user: the result does not depend on the number of workers.
-			return random(rand.New(rand.NewPCG(opts.Seed, uint64(n)))) // #nosec G404 G115 -- reproducible on purpose, n >= 0
-		},
+		random: func(n int) map[string]any { return randomUser(contexts, opts.Seed, n, draws) },
+	}
+	run.size, run.needs = run.sizes(), needsOf(imported)
+	for _, n := range run.size {
+		run.sizeOfAll += n
 	}
 	run.reasons, run.rollouts = newReasons(run), rolloutsOf(en)
 	for _, w := range ws {
@@ -291,7 +307,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 		total = len(opts.Users) + run.opts.Random
 	}
 	started := time.Now()
-	run.limitRepeated(total)
+	run.limitNested(total)
 	run.compare(total, func(n int) (map[string]any, []string) {
 		return run.user(n), flags
 	})
@@ -301,8 +317,9 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	stopped := run.aim(time.Since(started))
 	r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
 	r.Aimed, r.AimStopped = int64(run.found), stopped
-	r.Values, r.ValuesTried, r.Beside = run.values, run.tried, int64(len(run.aimed)-run.found)
+	r.Beside = int64(len(run.aimed) - run.found)
 	run.explain(r)
+	run.countValues(r)
 	r.work = work{run.reasons.work.spent, run.searched}
 	return r, nil
 }
@@ -325,12 +342,13 @@ type run struct {
 	size      map[string]int64
 	sizeOfAll int64
 	comparing int64
-	// repeated is how many evaluations of a required flag the evaluators can repeat for an answer. See tooLong.
-	repeated float64
-	aimed    []aimedUser
-	found    int // how many of aimed are for a part that nobody had reached
-	// values counts the values of the conditions, and tried the ones that were compared.
-	values, tried int64
+	// nested is how many required flags and segments the evaluators can evaluate for an answer. See tooLong. needs has
+	// the gates that each rule of Statsig reads.
+	nested float64
+	needs  map[string][][]string
+	aimed  []aimedUser
+	found  int       // how many of aimed are for a part that nobody had reached
+	values []*listed // the conditions with values
 	// searched is the work of the search of aimed users.
 	searched int64
 	reasons  *reasons
@@ -392,8 +410,13 @@ func (run *run) parts(
 	for _, i := range a.LeftOut {
 		out = append(out, target{rule: i, out: true}.label())
 	}
-	if d := a.Delegate; d != nil && d.Reason == engine.ReasonRule {
-		out = append(out, target{rule: a.Rule, via: a.DelegateFlag, viaRule: d.Rule}.label())
+	if d := a.Delegate; d != nil {
+		switch d.Reason {
+		case engine.ReasonRule:
+			out = append(out, target{rule: a.Rule, via: a.DelegateFlag, viaRule: d.Rule}.label())
+		case engine.ReasonDefault:
+			out = append(out, target{rule: a.Rule, via: a.DelegateFlag, viaRule: defaultRule}.label())
+		}
 	}
 	if len(rollouts) == 0 || a.Reason != engine.ReasonRule && a.Reason != engine.ReasonDefault {
 		return out
@@ -454,18 +477,17 @@ func (run *run) compare(users int, next func(n int) (map[string]any, []string)) 
 }
 
 func (w *worker) user(run *run, flags []string, user map[string]any) {
-	en, file, ref, maxDiff := run.en, run.file, run.ref, run.opts.MaxDifferences
+	file, ref, maxDiff := run.file, run.ref, run.opts.MaxDifferences
 	same, now := true, time.Now()
-	evaluate := en.ForUser(user, now)
+	evaluate := run.forUser(user, now)
 	skipper, _ := w.want.(Skipper)
 	for _, f := range flags {
-		answer, repeated := evaluate(f)
+		answer, nested := evaluate(f)
 		why, sdk := "", false
-		if skipper != nil {
+		if run.tooLong(w.number, nested) {
+			why = TooLong
+		} else if skipper != nil { // it can use the evaluator of the vendor
 			why, sdk = skipper.Skip(f, user)
-		}
-		if run.tooLong(w.number, repeated) {
-			why, sdk = TooLong, false
 		}
 		if !run.opts.OnlyDifferences {
 			w.reach(f, run.parts(f, user, answer, now, w.rollouts[f]), why == "")
@@ -479,6 +501,7 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 			want = ask(w.want, f, user, len(flags) == 1)
 		}
 		if why == "" {
+			w.report.Flags[f].engine++
 			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
 		} else {
 			w.skip(f, why, sdk)
@@ -494,37 +517,17 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 	}
 }
 
-// TooLong is why some answers are not compared. The evaluators of the vendors remember nothing: when each flag requires
-// the next two, their work doubles at each level.
-const TooLong = "the evaluator of the vendor evaluates the same required flags or segments too many times"
-
-// maxAimed is how much the evaluators can repeat for an aimed user.
-const maxAimed = 10_000
-
-// limitRepeated chooses how much the evaluators of the vendors can repeat for one answer.
-func (run *run) limitRepeated(users int) {
-	const slower = 5
-	least, all := 100.0, 1e7
-	if run.opts.OnlyDifferences {
-		least, all = 3, 3e6 // a few seconds
+// incomplete tells if the flag is in Report.Incomplete.
+func (fr *FlagReport) incomplete() bool {
+	if fr.NotCompared[TooLong] > 0 {
+		return true
 	}
-	if run.en.File.Source.Vendor == vendorStatsig { // its SDK also gathers the gates read at each level
-		least, all = max(1, least/slower), all/slower
+	for why := range fr.NotCompared {
+		if why != Drawn && fr.engine == 0 {
+			return true
+		}
 	}
-	run.repeated = max(least, all/float64(max(1, users*len(run.flags))))
-}
-
-// tooLong tells if the evaluators of the vendor would work too long for an answer. Some of the users are still
-// compared: the ones that take twice the limit for one user in two. It only depends on the user, not on the workers.
-func (run *run) tooLong(number int, repeated float64) bool {
-	const most = 1e6
-	if repeated <= run.repeated {
-		return false
-	}
-	if number >= len(run.opts.Users)+run.opts.Random {
-		return repeated > maxAimed
-	}
-	return repeated > most || number%int(math.Ceil(repeated/run.repeated)) != 0
+	return false
 }
 
 // skip counts one answer not compared, or two when neither path is compared.
@@ -534,6 +537,7 @@ func (w *worker) skip(f, why string, sdk bool) {
 		n = 1
 	}
 	w.report.NotCompared += n
+	w.skipped[f]++
 	fr := w.report.Flags[f]
 	if fr.NotCompared == nil {
 		fr.NotCompared = map[string]int64{}
@@ -639,12 +643,18 @@ func merge(
 			r.Flags[f].Compared += fr.Compared
 			r.Flags[f].Different += fr.Different
 			r.Flags[f].OnlyReason += fr.OnlyReason
+			r.Flags[f].engine += fr.engine
 			for why, n := range fr.NotCompared {
 				if r.Flags[f].NotCompared == nil {
 					r.Flags[f].NotCompared = map[string]int64{}
 				}
 				r.Flags[f].NotCompared[why] += n
 			}
+		}
+	}
+	for _, f := range sortedKeys(r.Flags) {
+		if r.Flags[f].incomplete() {
+			r.Incomplete = append(r.Incomplete, f)
 		}
 	}
 	// Each worker keeps its first differences, so the first ones of all do not depend on the number of workers.

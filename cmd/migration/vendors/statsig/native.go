@@ -134,6 +134,8 @@ type nativeCondition struct {
 	AdditionalValues map[string]any `json:"additionalValues"`
 	IDType           string         `json:"idType"`
 	part
+	// noBuckets is set for a list of buckets that the Go SDK compares as texts. See readBuckets.
+	noBuckets bool
 }
 
 func (c *nativeCondition) UnmarshalJSON(data []byte) error {

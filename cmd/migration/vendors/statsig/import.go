@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
@@ -273,10 +274,30 @@ func (im *importer) spec(key string, s *nativeSpec) *flagfile.Flag {
 		set(&f.Extra, extraDisabled, true)
 	}
 	keepUnknown(&f.Extra, fieldsOf(s.text), knownSpec)
+	readBuckets(s.Rules)
 	for i := range s.Rules {
 		f.Targeting = append(f.Targeting, im.rule(key, s.Type, f, &s.Rules[i]))
 	}
 	return f
+}
+
+// readBuckets follows how the Go SDK reads the lists of buckets of a flag when it starts. It stops at the first one
+// that is empty or not a list, and does not know the names in capital letters. The others are compared as texts:
+// "335.5" is then never the bucket 335.
+func readBuckets(rules []nativeRule) {
+	stopped := false
+	for i := range rules {
+		for j := range rules[i].Conditions {
+			c := &rules[i].Conditions[j]
+			c.noBuckets = true
+			if stopped || c.Type != kindUserBucket || c.Operator != opAny && c.Operator != opNone {
+				continue
+			}
+			list, _ := c.TargetValue.([]any)
+			stopped = len(list) == 0
+			c.noBuckets = stopped
+		}
+	}
 }
 
 func isGate(key string) bool { return strings.HasPrefix(key, prefixGate) }
@@ -347,6 +368,12 @@ func (im *importer) condition(c *nativeCondition) *flagfile.Condition {
 	if slices.Contains(listOperators, out.Op) {
 		if list, ok := c.TargetValue.([]any); ok {
 			out.Values = list
+			if c.noBuckets && kind == kindUserBucket && onlyNumbers(list) {
+				out.Values = slices.DeleteFunc(slices.Clone(list), func(v any) bool {
+					n, _ := asNumber(v)
+					return asString(v) != strconv.FormatInt(int64(n), 10)
+				})
+			}
 		} else {
 			out.Extra = map[string]any{extraNotAList: true}
 		}

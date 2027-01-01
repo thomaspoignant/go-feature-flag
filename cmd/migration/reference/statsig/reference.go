@@ -25,6 +25,7 @@ type Reference struct{}
 var (
 	_ prove.Reference = Reference{}
 	_ prove.Sender    = Reference{}
+	_ prove.Skipper   = (*evaluator)(nil)
 )
 
 // Sends implements prove.Sender: only "custom" and "privateAttributes" have values of every type.
@@ -56,7 +57,10 @@ func (*adapter) Initialize()                                  {}
 func (*adapter) Shutdown()                                    {}
 func (*adapter) ShouldBeUsedForQueryingUpdates(_ string) bool { return false }
 
-type evaluator struct{ client *sdk.Client }
+type evaluator struct {
+	client *sdk.Client
+	doc    *loadedDocument // nil when the client reads its document from somewhere else
+}
 
 //nolint:gochecknoglobals
 var quiet = sync.OnceFunc(func() {
@@ -125,7 +129,7 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewEvaluator(c), nil
+	return &evaluator{client: c, doc: parseDocument(raw)}, nil
 }
 
 // NewEvaluator reads the answers of a client of the SDK, whatever it is connected to.

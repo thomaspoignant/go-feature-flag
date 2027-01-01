@@ -45,8 +45,8 @@ the command then builds users for each rule and each outcome of a split that nob
 a time until our engine reaches the part, and compares these users like the others, on both paths. It also tries the values
 of the conditions one by one, for a user whose answer depends on them, and values beside them: just under, just over, or
 with another case. This takes at most about as long as the generated users, or a few seconds; `--aim 5` spends five times
-more, `--aim 0` nothing. There is none with `--random 0`. The report says how many of the values were tried: with a very
-long list, a wrong one among the others can be missed.
+more, `--aim 0` nothing. There is none with `--random 0`. The report says how many of the values were tried, and lists
+the flags with values that were not: a wrong one among them can be missed. A larger `--aim` tries more of them.
 
 What is still not reached is in the report, in three lists:
 
@@ -61,17 +61,27 @@ What is still not reached is in the report, in three lists:
 percentage, its coverage or its rollout, or do not have the attribute that it shares: they get the off variation, or the
 answer of a rule after it. A percentage inside the conditions of a segment is not listed, it is a condition like the others.
 
-The groups of an experiment of Statsig are also parts of the layer that serves it.
+The groups of an experiment of Statsig, and its other rules, are also parts of the layer that serves it.
 
-When the last two are empty, the report says "Every rule and every outcome that a user can reach was exercised at least
-once." This does not prove that every user gets the same answer: a difference that concerns very few users, such as two
+When the last two are empty, and when every value of the conditions was tried, the report says "Every rule and every
+outcome that a user can reach was exercised at least once." This does not prove that every user gets the same answer: a difference that concerns very few users, such as two
 rules in another order or an operator that changed, can stay unseen when none of the compared users meets it. More users
 (`--random`, `--users`) and a larger `--aim` make this less likely. With `--json`, see `unreached` for each flag;
 `certain` is true for the first list.
 
 The evaluators of some vendors evaluate a required flag, or a nested segment, again each time that another one needs it.
-When each flag needs the next two, their work doubles at each level: `prove` and `check` then compare fewer users, and
-say so. This service evaluates each of them once.
+When each flag needs the next two, their work doubles at each level. This service evaluates each of them once, but `prove`
+and `check` can then compare these flags for a part of the users only, or not at all. They name them, and the exit code
+is 2. `prove` can compare a larger part with a smaller `--random`.
+
+| Exit code | `prove` and `check` |
+|---|---|
+| 0 | no difference was found; read the report for the parts and the values that no user reached |
+| 1 | an answer differs, the file is not valid, or the command failed |
+| 2 | no difference was found, but some flags were not compared, or not for every user, most often because the evaluator of the vendor would take too long |
+
+Answers that the vendor draws at random at each evaluation cannot be compared: they are in the report, and do not change
+the exit code.
 
 ## 3. Serve
 
@@ -193,6 +203,8 @@ OpenFeature providers do not know these fields.
 - LaunchDarkly, unusual contexts: the Go SDK misreads whole numbers of more than 64 bits written with all their digits,
   and emojis written as `\ud83d\ude00`; this service reads them right. When an old user has the same attribute at the
   top and in `custom`, the SDK keeps the last one of the text; this service does not know the order.
+- LaunchDarkly, numbers of a definition beyond 64 bits with all their digits: `prove` counts the answers that depend on
+  them as not compared, because the Go SDK misreads them.
 - LaunchDarkly, browsers and phones: put the environment id and the mobile key in `clientKeys`. `secureMode: true` requires
   the hash of the context. The SDKs for edge platforms read a key-value store filled by LaunchDarkly: changing a URL is
   not enough for them.
@@ -259,6 +271,10 @@ OpenFeature providers do not know these fields.
   the same `all`, to leave out the users without the attribute.
 - Statsig, `defaultRule` can serve another variation than `offVariation`, and a rule can have a `variation` without
   `split`: the SDKs receive a last rule for everybody named `default`, and a rule for 100% of the users.
+- Statsig, an operator that needs a list and has one value (`"targetValue": 335`) follows the Go SDK: `any` never matches
+  and `none` always does. The older Python SDK does not start with a `user_bucket` like this. The import warns.
+- Statsig, a trained autotune draws the group of the users who explore at random, at each evaluation. `prove` counts
+  these answers apart and compares the others.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

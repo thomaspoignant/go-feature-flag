@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,7 +241,10 @@ func (im *importer) conditionWarnings(key string, c *nativeCondition) {
 	}
 	if list, ok := c.TargetValue.([]any); ok && kind == kindUserBucket && (op == opAny || op == opNone) {
 		for _, v := range list {
-			if n, ok := v.(float64); !ok || n != float64(int64(n)) {
+			if n, ok := v.(float64); ok && !c.noBuckets && n != math.Trunc(n) {
+				im.differf(key, "a user_bucket condition has the bucket %v, which is not an integer: the Go and the legacy "+
+					"Python SDKs read %.0f, others never find it", v, math.Trunc(n))
+			} else if !ok || n != math.Trunc(n) {
 				im.warnf(key, "a user_bucket condition has the bucket %v, which is not an integer", v)
 			}
 		}
@@ -258,10 +262,7 @@ func (im *importer) conditionWarnings(key string, c *nativeCondition) {
 func (im *importer) legacyCondition(key, kind, op string, c *nativeCondition) {
 	text, isText := c.TargetValue.(string)
 	list, isList := c.TargetValue.([]any)
-	if !isList && slices.Contains(listOperators, op) {
-		im.differf(key, "%q needs a list and has one value: it never matches in the Go SDK, and the legacy Python SDK reads "+
-			"the letters of a text", op)
-	}
+	im.legacyList(key, kind, op, c)
 	switch op {
 	case opBefore, opAfter, opOn:
 		if _, err := strconv.ParseFloat(text, 64); isText && err != nil {
@@ -273,6 +274,10 @@ func (im *importer) legacyCondition(key, kind, op string, c *nativeCondition) {
 				"in the legacy Node SDK and in the shared core")
 		}
 	case opGT, opGTE, opLT, opLTE:
+		if _, isBool := c.TargetValue.(bool); isBool || isList {
+			im.differf(key, "%q needs a number and has %v: it never matches in the Go SDK, and can in the legacy Node and "+
+				"Python SDKs", op, c.TargetValue)
+		}
 		if kind == kindUserField {
 			im.differf("", "a boolean and an empty text are numbers for the legacy Node and Python SDKs, not for the Go SDK, "+
 				"and the legacy Python SDK fails on the whole flag when the attribute is another text")
@@ -295,6 +300,56 @@ func (im *importer) legacyCondition(key, kind, op string, c *nativeCondition) {
 	if kind == kindEnvironment || (kind == kindUnitID || kind == kindUserBucket) && customID(c.IDType) {
 		im.otherCase()
 	}
+}
+
+// legacyList warns about the operators that need a list.
+func (im *importer) legacyList(key, kind, op string, c *nativeCondition) {
+	if !slices.Contains(listOperators, op) {
+		return
+	}
+	list, isList := c.TargetValue.([]any)
+	if !isList {
+		im.differf(key, "%q needs a list and has one value, which the Go SDK never finds. The legacy Python SDK reads the "+
+			"letters of a text", op)
+	}
+	if kind == kindUserBucket && (op == opAny || op == opNone) {
+		// These SDKs read the buckets as numbers when they load the document.
+		const refuse = "%s refuses the whole document because the buckets of %q are not a list of numbers: it serves the " +
+			"default values of the application for all the flags"
+		if !readByPython(c.TargetValue) {
+			im.differf(key, refuse, "the legacy Python SDK", op)
+		}
+		if isList && !c.noBuckets && len(list) > 0 && !onlyNumbers(list) {
+			im.warnf(key, refuse, "the Go SDK", op)
+		}
+		return
+	}
+	if slices.ContainsFunc(list, func(v any) bool { _, ok := v.([]any); return ok }) {
+		im.differf(key, "a list has a list, which only the shared core and the legacy Python SDK find in an attribute that "+
+			"is a list")
+	}
+}
+
+// readByPython tells if the legacy Python SDK finds whole numbers in a list, or in the letters of a text.
+func readByPython(target any) bool {
+	digits := func(s string) bool { return strings.Trim(s, "0123456789") == "" }
+	if text, ok := target.(string); ok {
+		return digits(text)
+	}
+	list, ok := target.([]any)
+	return ok && !slices.ContainsFunc(list, func(v any) bool {
+		text, isText := v.(string)
+		return isText && (text == "" || !digits(text)) || !isText && !isPlain(v)
+	})
+}
+
+// isPlain is true for a number or a boolean.
+func isPlain(v any) bool {
+	switch v.(type) {
+	case bool, float64:
+		return true
+	}
+	return false
 }
 
 func customID(kind string) bool { return kind != "" && !strings.EqualFold(kind, "userid") }

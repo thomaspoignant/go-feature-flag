@@ -78,6 +78,7 @@ func (run *run) aim(took time.Duration) (stopped bool) {
 		effort = 1
 	}
 	if effort < 0 || run.opts.Random == 0 {
+		run.values = run.listed() // they are counted
 		return false
 	}
 	samples := run.samples()
@@ -88,10 +89,7 @@ func (run *run) aim(took time.Duration) (stopped bool) {
 		run.found = len(run.aimed)
 		run.tryListed(known, samples, sends)
 	}()
-	run.size, run.sizeOfAll = run.sizes(), 0
-	for _, n := range run.size {
-		run.sizeOfAll += n
-	}
+	run.values = run.listed()
 	run.comparing = int64(effort * max(listedWork, float64(run.opts.Random)*float64(run.sizeOfAll)))
 	budget := int64(effort * max(leastWork, float64(run.opts.Random)*float64(len(run.flags))*answerWork))
 	tasks := run.tasks(known, samples, sends)
@@ -144,6 +142,13 @@ func (run *run) compareAimed(found []aimedUser, budget int64) (work int64) {
 	all := int64(len(found))*perUser <= budget/2 && float64(len(found))*float64(run.sizeOfAll) <= float64(run.comparing)/2
 	if !all {
 		perUser = answerWork
+	}
+	for _, u := range found {
+		if all {
+			run.comparing -= run.sizeOfAll
+		} else {
+			run.comparing -= run.size[u.flag]
+		}
 	}
 	run.aimed = append(run.aimed, found...)
 	run.compare(len(found), func(n int) (map[string]any, []string) {
@@ -208,7 +213,7 @@ func (run *run) notReached(flag string, list []target) []target {
 
 // targets lists the parts of a flag that a user could reach.
 func (run *run) targets(key string, def *flagfile.Flag) []target {
-	out := targets(def)
+	out := targets(run.en.File, def)
 	for i := range def.Targeting {
 		if run.reasons.leavesOut(key, &def.Targeting[i]) {
 			out = append(out, target{rule: i, out: true})

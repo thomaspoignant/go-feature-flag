@@ -8,3 +8,6 @@ func SetReasonWork(n int64) (before int64) {
 	before, reasonWork = reasonWork, n
 	return before
 }
+
+// RandomUser is the generator of users with a limit.
+var RandomUser = randomUser //nolint:gochecknoglobals

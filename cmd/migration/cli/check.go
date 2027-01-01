@@ -28,17 +28,30 @@ to switch off is then still on. This command fails in the same cases. It also li
 switch off until they have an offVariation.
 
 Users are also generated from the conditions of the file, and the vendor's own evaluator, reading the document that the
-SDKs would receive, must give the same answers as the service.`,
+SDKs would receive, must give the same answers as the service.
+
+Exit codes:
+  0  the files are valid, and no difference was found
+  1  a file is not valid, or some answers differ
+  2  the files are valid and no difference was found, but some flags are not proven: they were not compared, or not for
+     every user, because the evaluator of the vendor would take too long. Answers that the vendor draws at random do not
+     count.`,
 		Example: "  migration check production.yaml && cp production.yaml /etc/flags/",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var failed []error
+			var failed, notProven []error
 			for _, path := range args {
-				if err := checkOne(cmd, path); err != nil {
+				switch err := checkOne(cmd, path); {
+				case errors.Is(err, ErrIncomplete):
+					notProven = append(notProven, fmt.Errorf("%s: %w", path, err))
+				case err != nil:
 					failed = append(failed, fmt.Errorf("%s: %w", path, err))
 				}
 			}
-			return errors.Join(failed...)
+			if len(failed) > 0 {
+				return errors.Join(failed...)
+			}
+			return errors.Join(notProven...)
 		},
 	}
 }
@@ -60,8 +73,9 @@ func checkOne(cmd *cobra.Command, path string) error {
 	if err != nil {
 		return err
 	}
-	if err := sameAnswers(cmd, v, file, document); err != nil {
-		return err
+	notProven := sameAnswers(cmd, v, file, document)
+	if notProven != nil && !errors.Is(notProven, ErrIncomplete) {
+		return notProven
 	}
 	cmd.Printf("%s: valid, %d flags, %d segments\n", path, len(file.Flags), len(file.Segments))
 	if d, ok := v.(vendors.Disagreer); ok {
@@ -70,7 +84,7 @@ func checkOne(cmd *cobra.Command, path string) error {
 		}
 	}
 	printNoOff(cmd, v, file)
-	return nil
+	return notProven
 }
 
 const (
@@ -90,18 +104,20 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 		OnlyDifferences: true, // it must stay fast
 	})
 	if errors.Is(err, prove.ErrTooLong) {
-		cmd.Printf("  warning: the answers of this service were not compared with the ones of the SDKs: %s\n", err)
-		return nil
+		return fmt.Errorf("%w: the answers were not compared with the ones of the SDKs, %w", ErrIncomplete, err)
 	}
 	if err != nil {
 		return fmt.Errorf("the document for the SDKs is not valid: %w", err)
 	}
-	if list := notCompared(report); len(list) > 0 {
-		cmd.Printf("  warning: these flags were compared with the answers of the SDKs for a few users at most, "+
-			"because %s: %s\n", prove.TooLong, strings.Join(list, ", "))
+	var notProven error
+	if list := report.Incomplete; len(list) > 0 {
+		cmd.Printf("  warning: these flags were not compared with the answers of the SDKs, or not for every user: %s\n",
+			strings.Join(list, ", "))
+		printReasons(cmd, report)
+		notProven = incomplete(list)
 	}
 	if len(report.Differences) == 0 {
-		return nil
+		return notProven
 	}
 	for _, d := range report.Differences {
 		user, _ := json.Marshal(d.User)
@@ -111,21 +127,22 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 	serious := func(fr *prove.FlagReport) bool { return fr.Different > fr.OnlyReason }
 	if !slices.ContainsFunc(slices.Collect(maps.Values(report.Flags)), serious) {
 		cmd.Printf("  warning: only the text of the reason differs, the values are the same\n")
-		return nil
+		return notProven
 	}
 	return errors.New("the SDKs and this service would not give the same answers")
 }
 
-// notCompared lists the flags that need too much work from the evaluator of the vendor.
-func notCompared(r *prove.Report) []string {
-	const few = 99
-	var out []string
-	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
-		if fr := r.Flags[key]; fr.NotCompared[prove.TooLong] >= few*fr.Compared && fr.NotCompared[prove.TooLong] > 0 {
-			out = append(out, key)
+// printReasons says why some answers were not compared.
+func printReasons(cmd *cobra.Command, r *prove.Report) {
+	reasons := map[string]bool{}
+	for _, key := range r.Incomplete {
+		for why := range r.Flags[key].NotCompared {
+			reasons[why] = true
 		}
 	}
-	return out
+	for _, why := range slices.Sorted(maps.Keys(reasons)) {
+		cmd.Printf("    %s\n", why)
+	}
 }
 
 // shown writes an answer with the first part that is not the same in the other one.

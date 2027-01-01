@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
+	"strings"
 )
 
 type obj = map[string]any
@@ -28,7 +31,50 @@ func (Reference) RandomEnvironment(r *rand.Rand, count int) []byte {
 	g := &generator{r: r, tables: r.IntN(12) == 0}
 	doc := g.document(count)
 	g.loose(doc, pick(g, 0, 0, 200, 30), false)
+	g.shapes(doc)
 	return document(doc)
+}
+
+// shapes gives a few conditions one value where the operator needs a list, or a list where it needs one value, and lets
+// some trained autotunes explore. It comes last, so that the rest of the document of a seed does not change.
+func (g *generator) shapes(doc obj) {
+	for _, group := range []string{"feature_gates", "dynamic_configs", "layer_configs"} {
+		specs, _ := doc[group].([]any)
+		for _, s := range specs {
+			spec, _ := s.(obj)
+			rules, _ := spec["rules"].([]any)
+			for _, r := range rules {
+				rule, _ := r.(obj)
+				conditions, _ := rule["conditions"].([]any)
+				for _, c := range conditions {
+					if condition, ok := c.(obj); ok && g.chance(40) {
+						g.shape(condition)
+					}
+				}
+			}
+		}
+	}
+	autotunes, _ := doc["cmab_configs"].(obj)
+	for _, name := range slices.Sorted(maps.Keys(autotunes)) {
+		if a, ok := autotunes[name].(obj); ok && a["config"] != nil && g.chance(3) {
+			a["sampleRate"] = pick(g, 0.1, 0.5, 1)
+		}
+	}
+}
+
+func (g *generator) shape(c obj) {
+	switch v := c["targetValue"].(type) {
+	case []any:
+		if len(v) > 0 {
+			c["targetValue"] = v[g.r.IntN(len(v))]
+		}
+	default:
+		// The SDK does not start with a list of buckets that has something else than numbers.
+		kind, _ := c["type"].(string)
+		if !strings.HasSuffix(kind, "gate") && kind != "user_bucket" && c["operator"] != "in_segment_list" {
+			c["targetValue"] = []any{v}
+		}
+	}
 }
 
 // MalformedEnvironment has fields with a wrong type. The Go SDK refuses the whole document, others accept it.

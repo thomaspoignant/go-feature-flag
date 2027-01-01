@@ -136,6 +136,11 @@ func TestUnreached(t *testing.T) {
 				{Part: "rule 1 → variation-1", Why: "its weight is 0", Certain: true},
 				{Part: "DEFAULT", Why: "rule 1 answers every user before it", Certain: true},
 			}},
+		{"the weights of a contextual bandit replace the ones of the rule", "growthbook",
+			strings.Replace(growthBook(`{"key": "e", "contextualVariations": [1, 2], "weights": [1, 0],
+				"contextualBanditRef": "b"}`), `"features"`, `"contextualBandits": {"b": {"banditVersion": 1, "contexts": [
+				{"leafId": 1, "condition": {"code": {"$regex": "^zz[0-9]{9}$"}}, "weights": [0, 1]}]}}, "features"`, 1),
+			[]prove.Unreached{{Part: "rule 1 → 2", Why: prove.NotFound}}},
 		{"a larger rollout before", "unleash", unleash(rollout(50) + "," + rollout(30)), []prove.Unreached{
 			{Part: "rule 2", Why: "every user who matches it also matches rule 1, which answers first", Certain: true},
 		}},

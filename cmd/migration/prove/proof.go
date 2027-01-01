@@ -460,7 +460,7 @@ func withoutIdentity(segment *flagfile.Segment) (free bool, reads []string) {
 
 // takes is true when a rule that matches a user always gives the answer, or sends the user after all the rules.
 func (p *proof) takes(r *flagfile.Rule) bool {
-	return r.OnMiss != flagfile.OnMissNext || r.Split == nil || r.Flag != "" && p.file.Flags[r.Flag] != nil ||
+	return r.OnMiss != flagfile.OnMissNext || r.Split == nil || delegates(p.file, r) ||
 		p.full(r.Split)
 }
 
