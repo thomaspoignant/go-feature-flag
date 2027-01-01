@@ -66,7 +66,7 @@ func (e *evaluator) Skip(flag string, user map[string]any) (why string, sdk bool
 	if a == nil || !a.Enabled || a.Config == nil || !a.draws(user) {
 		return "", false
 	}
-	if a.Gate != "" && !e.client.GetGateWithExposureLoggingDisabled(ParseUser(user), a.Gate).Value {
+	if a.Gate != "" && !e.clientFor(user).GetGateWithExposureLoggingDisabled(ParseUser(user), a.Gate).Value {
 		return "", false // the default value
 	}
 	return prove.Drawn, false

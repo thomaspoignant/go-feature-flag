@@ -107,7 +107,8 @@ func importOne(cmd *cobra.Command, v vendors.Vendor, env vendors.Environment, ba
 	if err != nil {
 		return err
 	}
-	// The name in the document comes first: conditions can read it, and the label of --key can be another one.
+	// The name in the document comes first: conditions can read it, and the label of --key can be another one. Without a
+	// name, the label is only shown: Import has noted what the conditions read.
 	file.Source.Environment = cmp.Or(file.Source.Environment, env.Name)
 	file.Source.Project = cmp.Or(file.Source.Project, env.Project)
 	file.Source.ImportedAt = time.Now().UTC().Truncate(time.Second)

@@ -15,6 +15,11 @@ var _ engine.Resolver = dialect{}
 // Resolve implements engine.Resolver. A disabled flag has "enabled: false" for everybody: the overrides of the segments
 // and of the identities are left out. Its value is the one of offVariation, or else of the default rule.
 func (dialect) Resolve(file *flagfile.File) (*flagfile.File, error) {
+	if name, ok := file.Extra[extraEnvironmentName]; ok {
+		if _, ok := name.(string); !ok {
+			return nil, fmt.Errorf("extra.%s must be a text", extraEnvironmentName)
+		}
+	}
 	return file.ResolveOff(func(f *flagfile.Flag) error {
 		var state map[string]any
 		if f.OffVariation == nil {

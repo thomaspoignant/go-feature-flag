@@ -290,7 +290,7 @@ func (st *state) lookup(e *engine.Eval, p *path) any {
 		case fieldKey:
 			v = text(file.Extra, extraAPIKey)
 		case fieldName:
-			v = file.Source.Environment
+			v = environmentName(file)
 		}
 		names = names[2:]
 	case "identity":

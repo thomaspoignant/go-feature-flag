@@ -297,7 +297,7 @@ const checkedWork = 15_000_000
 // require many others.
 func (run *run) fewer() int {
 	users := min(run.opts.Random, int(checkedWork/max(1, run.sizeOfAll)))
-	list, sampled := run.nestedSample(run.opts.Random)
+	list, _, sampled := run.nestedSample(run.opts.Random)
 	if cost := nestedCost(list, sampled, mostNested); cost > 0 {
 		users = min(users, int(run.nestedWork()/cost))
 	}

@@ -129,6 +129,10 @@ type Options struct {
 	// OnlyDifferences leaves NeverServed and Unreached empty: with thousands of rules, they take longer than the
 	// comparison. No user is aimed.
 	OnlyDifferences bool
+	// Rendered tells that Raw is the document made from File, and not an original. What the import makes from it can
+	// then be written in another way: FlagReport.Changed only has the flags that are drawn at random, or that give
+	// another answer to one of the users who were not compared, and the names of the variations do not count.
+	Rendered bool
 }
 
 // Difference is an answer that would change for a user.
@@ -157,6 +161,10 @@ type FlagReport struct {
 	Unreached []Unreached `json:"unreached,omitempty"`
 	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
 	NotCompared map[string]int64 `json:"notCompared,omitempty"`
+	// Changed lists what is not as the import makes it from Options.Raw, when some answers were not compared: the flag
+	// itself, or what it needs, like "the segment \"beta\"". An error there can be seen by no user, so the flag is in
+	// Report.Incomplete. It is empty when every answer was compared.
+	Changed []string `json:"changed,omitempty"`
 	// ValuesNotTried counts the values of the conditions of this flag that no compared user had, by reason. See
 	// Report.Values.
 	ValuesNotTried map[string]int64 `json:"valuesNotTried,omitempty"`
@@ -181,8 +189,8 @@ type Report struct {
 	Flags          map[string]*FlagReport `json:"flags"`
 	Differences    []Difference           `json:"differences,omitempty"`
 	// Incomplete lists the flags that were not compared at all, or not for every user because the evaluator of the
-	// vendor would take too long. Without a difference, nothing is known about the rest. The answers that a vendor
-	// draws at random are not a reason to be there.
+	// vendor would take too long, and the ones with a FlagReport.Changed. Without a difference, nothing is known about
+	// the rest. The answers that a vendor draws at random are not a reason to be there when nothing changed.
 	Incomplete []string `json:"incomplete,omitempty"`
 	// AimStopped tells that the clock stopped the search of aimed users. Another run can then find more of them.
 	AimStopped bool              `json:"aimStopped,omitempty"`
@@ -206,6 +214,7 @@ type worker struct {
 	number   int // of the user being compared
 	// skipped counts the users not compared by flag. See run.tryListed.
 	skipped map[string]int64
+	unlike  map[string]bool // see run.answersElse
 	// rollouts are the ones of run that left nobody out yet.
 	rollouts map[string][]rolloutRule
 }
@@ -271,6 +280,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	for i := range ws {
 		w := &worker{
 			reached: map[string]map[string]int{}, compared: map[string]map[string]bool{}, skipped: map[string]int64{},
+			unlike: map[string]bool{},
 		}
 		_, w.texts = ref.(ReasonText)
 		w.report.Flags = map[string]*FlagReport{}
@@ -289,9 +299,13 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	}
 	run := &run{
 		en: en, file: file, imported: imported, ref: ref, flags: flags, opts: opts, workers: ws, localOf: -1,
+		again:  sync.OnceValues(func() (*engine.Engine, error) { return engine.New(imported, vendor.Dialect()) }),
 		random: func(n int) map[string]any { return randomUser(contexts, opts.Seed, n, draws) },
 	}
-	run.size, run.needs = run.sizes(), needsOf(imported)
+	run.size, run.needs = run.sizes(), needsOf(file)
+	if err := run.costOfOriginal(); err != nil {
+		return nil, err
+	}
 	for _, n := range run.size {
 		run.sizeOfAll += n
 	}
@@ -312,16 +326,58 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 		return run.user(n), flags
 	})
 	if opts.OnlyDifferences {
-		return merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences), nil
+		r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
+		return r, run.conclude(r)
 	}
 	stopped := run.aim(time.Since(started))
 	r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
 	r.Aimed, r.AimStopped = int64(run.found), stopped
 	r.Beside = int64(len(run.aimed) - run.found)
 	run.explain(r)
+	run.onlySkipped(r)
 	run.countValues(r)
 	r.work = work{run.reasons.work.spent, run.searched}
-	return r, nil
+	return r, run.conclude(r)
+}
+
+// unlike evaluates a flag as the import makes it from Options.Raw. An error is not the same answer.
+func (run *run) unlike(key string, user map[string]any, answer engine.Answer, now time.Time) bool {
+	en, err := run.again()
+	if err != nil {
+		return true
+	}
+	other := run.ref.Normalize(run.imported, key, en.EvaluateAt(key, user, now))
+	return !reflect.DeepEqual(rounded(other), rounded(run.ref.Normalize(run.file, key, answer)))
+}
+
+// answersElse tells if our engine does not give the same answer with the two definitions of a flag, for a user who was
+// not compared. See Options.Rendered.
+func (run *run) answersElse(key string) bool {
+	return slices.ContainsFunc(run.workers, func(w *worker) bool { return w.unlike[key] })
+}
+
+// conclude looks at the definition of the flags with answers that were not compared, and lists the flags that are not
+// proven.
+func (run *run) conclude(r *Report) error {
+	var all *definitions
+	for _, key := range sortedKeys(r.Flags) {
+		fr := r.Flags[key]
+		if len(fr.NotCompared) > 0 {
+			if all == nil {
+				var err error
+				if all, err = newDefinitions(run.imported, run.file, !run.opts.Rendered); err != nil {
+					return err
+				}
+			}
+			if !run.opts.Rendered || fr.NotCompared[Drawn] > 0 || run.answersElse(key) {
+				fr.Changed = all.changed(key)
+			}
+		}
+		if fr.incomplete() {
+			r.Incomplete = append(r.Incomplete, key)
+		}
+	}
+	return nil
 }
 
 // run is what the users are compared with.
@@ -330,6 +386,7 @@ type run struct {
 	file *flagfile.File
 	// imported is what the import gives today, for the values that file no longer has.
 	imported *flagfile.File
+	again    func() (*engine.Engine, error) // the engine with imported, when it is needed
 	ref      Reference
 	flags    []string
 	opts     Options
@@ -346,9 +403,16 @@ type run struct {
 	// the gates that each rule of Statsig reads.
 	nested float64
 	needs  map[string][][]string
-	aimed  []aimedUser
-	found  int       // how many of aimed are for a part that nobody had reached
-	values []*listed // the conditions with values
+	// original has the work on the original, when file is another definition. An edit can make our engine stop at once
+	// where the evaluator of the vendor, which also has the original, goes on. It is nil when nothing changed.
+	original *nestedCounter
+	// plain is the limit for the answers that read few things several times, and references says which ones they are.
+	// See limitNested.
+	plain      float64
+	references map[string]float64
+	aimed      []aimedUser
+	found      int       // how many of aimed are for a part that nobody had reached
+	values     []*listed // the conditions with values
 	// searched is the work of the search of aimed users.
 	searched int64
 	reasons  *reasons
@@ -484,7 +548,7 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 	for _, f := range flags {
 		answer, nested := evaluate(f)
 		why, sdk := "", false
-		if run.tooLong(w.number, nested) {
+		if run.tooLong(f, w.number, nested) {
 			why = TooLong
 		} else if skipper != nil { // it can use the evaluator of the vendor
 			why, sdk = skipper.Skip(f, user)
@@ -505,6 +569,9 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 			ok = w.compare(f, "engine", user, want, ref.Normalize(file, f, answer), answer, maxDiff)
 		} else {
 			w.skip(f, why, sdk)
+			if run.opts.Rendered && why != Drawn && why != TooLong && !w.unlike[f] {
+				w.unlike[f] = run.unlike(f, user, answer, now)
+			}
 		}
 		if why == "" || sdk {
 			ok = w.compare(f, "sdk", user, want, ask(w.rendered, f, user, len(flags) == 1), answer, maxDiff) && ok
@@ -519,7 +586,7 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 
 // incomplete tells if the flag is in Report.Incomplete.
 func (fr *FlagReport) incomplete() bool {
-	if fr.NotCompared[TooLong] > 0 {
+	if fr.NotCompared[TooLong] > 0 || len(fr.Changed) > 0 {
 		return true
 	}
 	for why := range fr.NotCompared {
@@ -650,11 +717,6 @@ func merge(
 				}
 				r.Flags[f].NotCompared[why] += n
 			}
-		}
-	}
-	for _, f := range sortedKeys(r.Flags) {
-		if r.Flags[f].incomplete() {
-			r.Incomplete = append(r.Incomplete, f)
 		}
 	}
 	// Each worker keeps its first differences, so the first ones of all do not depend on the number of workers.

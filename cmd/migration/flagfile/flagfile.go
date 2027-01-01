@@ -39,7 +39,8 @@ type File struct {
 type Source struct {
 	Vendor  string `json:"vendor" yaml:"vendor"`
 	Project string `json:"project,omitempty" yaml:"project,omitempty"`
-	// Environment is the name in the document of the vendor. The segments of Flagsmith can read it.
+	// Environment is the name in the document of the vendor, or the label given to the import when it has none. The
+	// segments of Flagsmith can read it, except when extra.environmentName says what they read.
 	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
 	// Version is the version of the vendor's server, when the answers of its API depend on it.
 	Version    string    `json:"version,omitempty" yaml:"version,omitempty"`

@@ -3,6 +3,7 @@ package prove
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/engine"
@@ -10,7 +11,8 @@ import (
 )
 
 // The evaluators of the vendors remember nothing: when each flag requires the next two, their work doubles at each
-// level. This file limits it, and says for which flags.
+// level. This file limits it, and says for which flags. A flag that only needs many others, without this repetition, is
+// not limited: its work is the one of a long flag, and it grows with the document only.
 
 // TooLong is why some answers are not compared.
 const TooLong = "the evaluator of the vendor evaluates the same required flags or segments too many times"
@@ -22,36 +24,90 @@ const (
 	maxAimed = 10_000
 	// fewUsers is how many users are always compared, and how many are looked at to choose the limits.
 	fewUsers = 20
+	// plainTimes is how many times an evaluator can follow each reference between flags and segments for a plain answer.
+	// One is a tree, two leaves room for what is needed twice. The work that doubles is above it after a few levels.
+	plainTimes = 2
+	// plainEach is how many flags and segments the plain answers of one user can read, on average. It was measured with
+	// the Go SDK of LaunchDarkly: 0.1 to 0.2 microsecond for each, so about a millisecond for a user.
+	plainEach = 5_000
+	// slowerStatsig is for its SDK, which also gathers the gates read at each level. Above 50 gates for an answer,
+	// reference/statsig makes it skip that for most users.
+	slowerStatsig = 5
 )
 
 // nestedWork is how many required flags and segments the evaluators of the vendors can evaluate for all the users.
 func (run *run) nestedWork() float64 {
-	const slower = 5
 	all := 1e7
 	if run.opts.OnlyDifferences {
 		all = 3e6 // a few seconds
 	}
-	if run.en.File.Source.Vendor == vendorStatsig { // its SDK also gathers the gates read at each level
-		all /= slower
-	}
-	return all
+	return all / run.slower()
 }
 
-// nestedSample gives what the evaluators evaluate for each flag, for some of the users.
-func (run *run) nestedSample(users int) (list []float64, sampled int) {
-	if !run.en.Remembers() {
-		return nil, 1 // no flag requires another one
+func (run *run) slower() float64 {
+	if run.en.File.Source.Vendor == vendorStatsig {
+		return slowerStatsig
+	}
+	return 1
+}
+
+// isPlain tells if the evaluators read few things several times for an answer. See limitNested.
+func (run *run) isPlain(key string, nested float64) bool {
+	return nested <= plainTimes*run.references[key]
+}
+
+// referencesOf counts the references between flags and segments that an evaluator can follow from each flag, each one
+// once.
+func referencesOf(file *flagfile.File) map[string]float64 {
+	needs := map[part][]part{}
+	list := func(p part) []part {
+		found, ok := needs[p]
+		if !ok {
+			found = slices.DeleteFunc(needsOfPart(file, p), func(to part) bool {
+				return to.flag && file.Flags[to.key] == nil || !to.flag && file.Segments[to.key] == nil
+			})
+			needs[p] = found
+		}
+		return found
+	}
+	out := make(map[string]float64, len(file.Flags))
+	for key := range file.Flags {
+		first := part{flag: true, key: key}
+		seen, next := map[part]bool{first: true}, []part{first}
+		for len(next) > 0 {
+			from := next[len(next)-1]
+			next = next[:len(next)-1]
+			out[key] += float64(len(list(from)))
+			for _, to := range list(from) {
+				if !seen[to] {
+					seen[to] = true
+					next = append(next, to)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// nestedSample gives what the evaluators evaluate for each flag, for some of the users. The plain answers are apart.
+func (run *run) nestedSample(users int) (list, plain []float64, sampled int) {
+	if !run.remembers() {
+		return nil, nil, 1 // no flag requires another one
 	}
 	sampled = max(1, min(users, fewUsers))
 	for i := range min(users, sampled) {
 		evaluate := run.forUser(run.user(i*users/sampled), time.Now())
 		for _, key := range run.flags {
-			if _, n := evaluate(key); n > 0 {
+			switch _, n := evaluate(key); {
+			case n == 0:
+			case run.isPlain(key, n):
+				plain = append(plain, n)
+			default:
 				list = append(list, n)
 			}
 		}
 	}
-	return list, sampled
+	return list, plain, sampled
 }
 
 // nestedCost is the work for one user, with a limit for each answer. See tooLong.
@@ -65,36 +121,95 @@ func nestedCost(list []float64, sampled int, limit float64) (work float64) {
 }
 
 // limitNested chooses how much the evaluators can evaluate for one answer. There is no limit below mostNested when the
-// work for all the users is reasonable, so nothing is left out in most of the projects.
+// work for all the users is reasonable, so nothing is left out in most of the projects. The plain answers have their
+// own limit, which allows the same work for each user whatever the number of users: like a flag with many conditions,
+// they take longer with more users, and that is what was asked.
 func (run *run) limitNested(users int) {
-	least := 100.0
+	least := 10.0 // a lower limit compares fewer users, and every flag that loses some is named in the report
 	if run.opts.OnlyDifferences {
 		least = 3 // there are few users already
+	} else if run.remembers() {
+		run.references = referencesOf(run.en.File)
+		if run.original != nil {
+			for key, n := range referencesOf(run.imported) {
+				run.references[key] = max(run.references[key], n)
+			}
+		}
 	}
-	list, sampled := run.nestedSample(users)
-	run.nested = mostNested
-	for run.nested > least && float64(users)*nestedCost(list, sampled, run.nested) > run.nestedWork() {
-		run.nested = max(least, run.nested/2)
+	list, plain, sampled := run.nestedSample(users)
+	choose := func(list []float64, work float64) (limit float64) {
+		limit = mostNested
+		for limit > least && float64(users)*nestedCost(list, sampled, limit) > work {
+			limit = max(least, limit/2)
+		}
+		return limit
 	}
+	run.nested = choose(list, run.nestedWork())
+	run.plain = choose(plain, max(run.nestedWork(), float64(users)*plainEach/run.slower()))
 }
 
 // tooLong tells if the evaluators of the vendor would work too long for an answer. Some of the users are still
 // compared: the ones that take twice the limit for one user in two. It only depends on the user, not on the workers.
-func (run *run) tooLong(number int, nested float64) bool {
+func (run *run) tooLong(key string, number int, nested float64) bool {
+	limit := run.nested
+	if run.isPlain(key, nested) {
+		limit = run.plain
+	}
 	switch {
 	case number >= len(run.opts.Users)+run.opts.Random:
 		return nested > maxAimed
-	case nested <= run.nested:
+	case nested <= limit:
 		return false
 	}
-	return nested > mostNested || number%int(math.Ceil(nested/run.nested)) != 0
+	return nested > mostNested || number%int(math.Ceil(nested/limit)) != 0
 }
 
-// forUser is engine.ForUser, with what the evaluator of the vendor evaluates for each answer. The SDKs of Statsig read
-// all the conditions of a rule, also after one that is false or that they do not know, and our engine stops there.
+// forUser is engine.ForUser, with what the evaluator of the vendor evaluates for each answer: with the file, or with
+// the original when it is more.
 func (run *run) forUser(user map[string]any, now time.Time) func(key string) (engine.Answer, float64) {
-	evaluate := run.en.ForUser(user, now)
-	if run.needs == nil {
+	evaluate := (&nestedCounter{en: run.en, needs: run.needs}).forUser(user, now)
+	if run.original == nil {
+		return evaluate
+	}
+	before := run.original.forUser(user, now)
+	return func(key string) (engine.Answer, float64) {
+		a, nested := evaluate(key)
+		_, other := before(key)
+		return a, max(nested, other)
+	}
+}
+
+// costOfOriginal prepares run.original.
+func (run *run) costOfOriginal() error {
+	if run.opts.Rendered || run.opts.File == nil {
+		return nil // the same definition
+	}
+	en, err := run.again()
+	if err != nil || !en.Remembers() {
+		return err
+	}
+	all, err := newDefinitions(run.imported, run.file, true)
+	if err != nil || !all.anyChanged() {
+		return err
+	}
+	run.original = &nestedCounter{en: en, needs: needsOf(run.imported)}
+	return nil
+}
+
+// remembers tells if a flag requires another one.
+func (run *run) remembers() bool { return run.en.Remembers() || run.original != nil }
+
+// nestedCounter counts what the evaluator of the vendor evaluates with one file.
+type nestedCounter struct {
+	en    *engine.Engine
+	needs map[string][][]string // see needsOf
+}
+
+// forUser counts for a user. The SDKs of Statsig read all the conditions of a rule, also after one that is false or
+// that they do not know, and our engine stops there.
+func (c *nestedCounter) forUser(user map[string]any, now time.Time) func(key string) (engine.Answer, float64) {
+	evaluate := c.en.ForUser(user, now)
+	if c.needs == nil {
 		return evaluate
 	}
 	known := map[string]float64{}
@@ -104,7 +219,7 @@ func (run *run) forUser(user map[string]any, now time.Time) func(key string) (en
 			return n
 		}
 		known[key] = 0 // the SDK stops at a cycle
-		rules := run.needs[key]
+		rules := c.needs[key]
 		switch { // it reads the rules until the one that answers
 		case a.Reason == engine.ReasonOff:
 			rules = nil
@@ -124,7 +239,7 @@ func (run *run) forUser(user map[string]any, now time.Time) func(key string) (en
 	}
 	return func(key string) (engine.Answer, float64) {
 		a, _ := evaluate(key)
-		if len(run.needs[key]) == 0 {
+		if len(c.needs[key]) == 0 {
 			return a, 0
 		}
 		return a, count(key, a)

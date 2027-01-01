@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
 )
 
@@ -36,13 +38,22 @@ func ExitCode(err error) int {
 }
 
 // incomplete names the flags that are not proven.
-func incomplete(flags []string) error {
+func incomplete(r *prove.Report) error {
 	const most = 5
-	names := strings.Join(flags[:min(len(flags), most)], ", ")
-	if len(flags) > most {
-		names += fmt.Sprintf(" and %d others", len(flags)-most)
+	names := func(flags []string) string {
+		out := strings.Join(flags[:min(len(flags), most)], ", ")
+		if len(flags) > most {
+			out += fmt.Sprintf(" and %d others", len(flags)-most)
+		}
+		return out
 	}
-	return fmt.Errorf("%w: %s", ErrIncomplete, names)
+	err := fmt.Errorf("%w: %s", ErrIncomplete, names(r.Incomplete))
+	same := func(key string) bool { return len(r.Flags[key].Changed) == 0 }
+	changed := slices.DeleteFunc(slices.Clone(r.Incomplete), same)
+	if len(changed) > 0 {
+		err = fmt.Errorf("%w; among them, these ones also have another definition: %s", err, names(changed))
+	}
+	return err
 }
 
 // New returns the root command.

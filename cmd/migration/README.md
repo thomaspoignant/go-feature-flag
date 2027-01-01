@@ -64,24 +64,43 @@ answer of a rule after it. A percentage inside the conditions of a segment is no
 The groups of an experiment of Statsig, and its other rules, are also parts of the layer that serves it.
 
 When the last two are empty, and when every value of the conditions was tried, the report says "Every rule and every
-outcome that a user can reach was exercised at least once." This does not prove that every user gets the same answer: a difference that concerns very few users, such as two
-rules in another order or an operator that changed, can stay unseen when none of the compared users meets it. More users
-(`--random`, `--users`) and a larger `--aim` make this less likely. With `--json`, see `unreached` for each flag;
-`certain` is true for the first list.
+outcome that a user can reach was exercised at least once." This does not prove that every user gets the same answer: a
+difference that concerns very few users, such as two rules in another order or an operator that changed, can stay unseen
+when none of the compared users meets it. More users (`--random`, `--users`) and a larger `--aim` make this less likely.
+With `--json`, see `unreached` for each flag; `certain` is true for the first list.
 
 The evaluators of some vendors evaluate a required flag, or a nested segment, again each time that another one needs it.
 When each flag needs the next two, their work doubles at each level. This service evaluates each of them once, but `prove`
 and `check` can then compare these flags for a part of the users only, or not at all. They name them, and the exit code
 is 2. `prove` can compare a larger part with a smaller `--random`.
 
+`prove` compares a flag with many rules or segments for every user, and takes longer with more users. Only two cases are
+compared for a part of the users: flags or segments that need each other so that the work doubles at each level, and
+projects where one user needs more than about 5,000 reads of required flags and segments over all the flags (1,000 for
+Statsig, whose SDK is slower).
+
 | Exit code | `prove` and `check` |
 |---|---|
 | 0 | no difference was found; read the report for the parts and the values that no user reached |
 | 1 | an answer differs, the file is not valid, or the command failed |
-| 2 | no difference was found, but some flags were not compared, or not for every user, most often because the evaluator of the vendor would take too long |
+| 2 | no difference was found, but some flags are not proven: they were not compared; or not for every user, because the evaluator of the vendor would take too long; or some of their answers could not be compared, and their definition is not the one of the original |
 
-Answers that the vendor draws at random at each evaluation cannot be compared: they are in the report, and do not change
-the exit code.
+Answers that the vendor draws at random at each evaluation cannot be compared, and neither can the ones that its evaluator
+is the only one to give. No user can then show a mistake in them. So when an answer of a flag was not compared, `prove`
+imports the original again, in memory, and compares the definition of this flag, and of the flags, the segments and the
+settings that it needs, with the ones of the file. The order of the names, the comments, the `metadata` and the way to
+write a number do not count.
+
+- The definition is the same: the report says so, and random answers do not change the exit code.
+- It is not: the exit code is 2, or 1 when a difference was also seen, and the report names what changed (`changed` with
+  `--json`).
+
+This does not prove the import itself: a mistake that it makes in an answer that was not compared is in both definitions.
+A file that was imported by another version of this command can also have another definition; import it again to know.
+
+`check` does not know the original: an edit is there to change the answers, and is not a mistake. It follows the same rule
+with the document that the SDKs receive in place of the original, so the exit code is 2 when this document does not keep
+what you wrote in such a flag. Use `prove` to compare an edited file with the original.
 
 ## 3. Serve
 
@@ -218,7 +237,9 @@ OpenFeature providers do not know these fields.
   the users whose place is exactly the limit of a percentage, about 1 in 10,000 for each limit: the Go SDK even gives an
   option of 0% to the first place. Some malformed documents are refused, others are accepted with a warning.
 - Flagsmith: segments can read the name of the environment, which is `source.environment` in the flag file. Keep the name
-  that Flagsmith uses. Files imported before 1 January 2027 have the label given to `--key`: import them again.
+  that Flagsmith uses. When the document has no name, `source.environment` holds the label given to the import, for
+  display only, and `extra.environmentName: ""` says what the conditions on `$.environment.name` read. Files imported
+  before this field read the label: import them again if a segment uses the name.
 - Flagsmith: the traits of the users are not stored. SDKs in remote evaluation must send, with each request, every trait
   used by a segment.
 - Unleash, browsers without a proxy in front of the service: the address of a user is written `10.0.0.1`, as Edge does. An
@@ -275,6 +296,9 @@ OpenFeature providers do not know these fields.
   and `none` always does. The older Python SDK does not start with a `user_bucket` like this. The import warns.
 - Statsig, a trained autotune draws the group of the users who explore at random, at each evaluation. `prove` counts
   these answers apart and compares the others.
+- Statsig: when a flag needs more than 50 other gates, `prove` and `check` evaluate most users on a copy of the document
+  where the required gates are named `segment:…`, because the Go SDK is very slow otherwise. The names do not change its
+  answers, and about one user in 500 is still evaluated with the original document.
 - Unleash: what Unleash draws at random cannot be compared; `prove` counts those answers apart. The official SDKs do
   not agree with each other on some rare cases, listed in [vendors/unleash](vendors/unleash/doc.go).
 

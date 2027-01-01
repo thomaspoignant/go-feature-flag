@@ -44,7 +44,9 @@ Exit codes:
   0  no difference was found
   1  some answers differ, or the command failed
   2  no difference was found, but some flags are not proven: they were not compared, or not for every user, because the
-     evaluator of the vendor would take too long. Answers that the vendor draws at random do not count.`,
+     evaluator of the vendor would take too long, or some of their answers could not be compared and the flag is not
+     the one that the import makes from the original. Answers that the vendor draws at random do not count when the
+     flag is the same.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,
@@ -110,8 +112,8 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 	case report.Answers != report.Identical:
 		return ErrDifferent
 	case len(report.Incomplete) > 0:
-		return incomplete(report.Incomplete)
-	case report.Answers == 0:
+		return incomplete(report)
+	case report.Answers+report.NotCompared == 0:
 		return errors.New("nothing was compared")
 	}
 	return nil
@@ -174,11 +176,12 @@ func printReport(w io.Writer, r *prove.Report) {
 				tooLong = tooLong || why == prove.TooLong
 			}
 		}
+		printDefinitions(w, r)
 		if tooLong {
 			p("  With fewer users (--random), a larger part of them can be compared.")
 		}
 	}
-	if r.Answers > 0 {
+	if r.Answers+r.NotCompared > 0 {
 		printUnreached(w, r)
 	}
 	for _, warning := range r.Warnings {
@@ -190,6 +193,25 @@ func printReport(w io.Writer, r *prove.Report) {
 	for _, d := range r.Differences {
 		user, _ := json.Marshal(d.User)
 		p("  %s: %s\n    user     %s\n    expected %s\n    got      %s", d.Flag, d.Why, user, show(d.Expected), show(d.Got))
+	}
+}
+
+// printDefinitions says what is known about the flags with answers that were not compared.
+func printDefinitions(w io.Writer, r *prove.Report) {
+	var same []string
+	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
+		switch f := r.Flags[key]; {
+		case len(f.NotCompared) == 0:
+		case len(f.Changed) == 0:
+			same = append(same, key)
+		default:
+			_, _ = fmt.Fprintf(w, "  %s: no user can show a mistake in these answers, and this is not as the import makes it "+
+				"from the original: %s\n", key, strings.Join(f.Changed, ", "))
+		}
+	}
+	if len(same) > 0 {
+		_, _ = fmt.Fprintf(w, "  The definition of these flags is the one that the import makes from the original: %s\n",
+			strings.Join(same, ", "))
 	}
 }
 

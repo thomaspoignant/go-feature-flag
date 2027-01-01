@@ -34,8 +34,12 @@ Exit codes:
   0  the files are valid, and no difference was found
   1  a file is not valid, or some answers differ
   2  the files are valid and no difference was found, but some flags are not proven: they were not compared, or not for
-     every user, because the evaluator of the vendor would take too long. Answers that the vendor draws at random do not
-     count.`,
+     every user, because the evaluator of the vendor would take too long, or some of their answers could not be
+     compared and the document for the SDKs does not keep the flag as it is. Answers that the vendor draws at random do
+     not count when it does.
+
+This command does not know the original: an edit that the document keeps is an edit that you want. To compare with the
+original, see "migration prove".`,
 		Example: "  migration check production.yaml && cp production.yaml /etc/flags/",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -102,6 +106,7 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 	report, err := prove.Run(v, ref, prove.Options{
 		Raw: document, File: file, Random: max(20, min(checkUsers, checkAnswers/len(file.Flags))), MaxDifferences: 3,
 		OnlyDifferences: true, // it must stay fast
+		Rendered:        true,
 	})
 	if errors.Is(err, prove.ErrTooLong) {
 		return fmt.Errorf("%w: the answers were not compared with the ones of the SDKs, %w", ErrIncomplete, err)
@@ -114,7 +119,7 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 		cmd.Printf("  warning: these flags were not compared with the answers of the SDKs, or not for every user: %s\n",
 			strings.Join(list, ", "))
 		printReasons(cmd, report)
-		notProven = incomplete(list)
+		notProven = incomplete(report)
 	}
 	if len(report.Differences) == 0 {
 		return notProven
@@ -138,6 +143,9 @@ func printReasons(cmd *cobra.Command, r *prove.Report) {
 	for _, key := range r.Incomplete {
 		for why := range r.Flags[key].NotCompared {
 			reasons[why] = true
+		}
+		if changed := r.Flags[key].Changed; len(changed) > 0 {
+			cmd.Printf("    %s: the document for the SDKs does not keep this as it is: %s\n", key, strings.Join(changed, ", "))
 		}
 	}
 	for _, why := range slices.Sorted(maps.Keys(reasons)) {

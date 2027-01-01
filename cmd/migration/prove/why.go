@@ -31,6 +31,9 @@ func (run *run) explain(r *Report) {
 	for i, key := range keys {
 		run.reasons.share(reasonWork, len(keys)-i)
 		def, fr := run.en.File.Flags[key], r.Flags[key]
+		if def == nil {
+			continue
+		}
 		if def.Disable {
 			fr.Unreached = []Unreached{{Part: everyRule, Why: "the flag is switched off", Certain: true}}
 			continue
@@ -40,6 +43,31 @@ func (run *run) explain(r *Report) {
 		}
 		if def.DefaultRule != nil {
 			run.explainRule(key, fr, defaultRule, def.DefaultRule)
+		}
+	}
+}
+
+// onlySkipped adds what explain does not look at, like being switched off, when only users whose answer was not
+// compared had it.
+func (run *run) onlySkipped(r *Report) {
+	for _, key := range run.flags {
+		fr, parts := r.Flags[key], map[string]bool{}
+		for _, w := range run.workers {
+			for part := range w.reached[key] {
+				parts[part] = true
+			}
+		}
+		for _, w := range run.workers {
+			for part := range w.compared[key] {
+				delete(parts, part)
+			}
+		}
+		for _, part := range sortedKeys(parts) {
+			if !slices.ContainsFunc(fr.Unreached, func(u Unreached) bool {
+				return part == u.Part || strings.HasPrefix(part, u.Part+" ")
+			}) {
+				fr.Unreached = append(fr.Unreached, Unreached{Part: part, Why: NotCompared})
+			}
 		}
 	}
 }

@@ -37,7 +37,7 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 		updated = "2020-01-01T00:00:00Z" // SDKs refuse a document without a valid date
 	}
 	env := &nativeEnvironment{
-		ID: integer(file.Extra, "environmentId"), Name: file.Source.Environment, APIKey: apiKey, UpdatedAt: updated,
+		ID: integer(file.Extra, "environmentId"), Name: environmentName(file), APIKey: apiKey, UpdatedAt: updated,
 		FeatureStates: []*nativeState{}, IdentityOverrides: []nativeIdentity{},
 		Project: &nativeProject{
 			ID: integer(file.Extra, "projectId"), Name: file.Source.Project, HideDisabledFlags: flagged(file.Extra, extraHide),
@@ -89,6 +89,14 @@ func render(file *flagfile.File) (*nativeEnvironment, error) {
 		env.IdentityOverrides = append(env.IdentityOverrides, *identities[id])
 	}
 	return env, nil
+}
+
+// environmentName is the name that the conditions of the segments read.
+func environmentName(file *flagfile.File) string {
+	if name, ok := file.Extra[extraEnvironmentName].(string); ok {
+		return name
+	}
+	return file.Source.Environment
 }
 
 // flagOrder gives the names of the flags in the order of the document: the ones of the list of the file, then the

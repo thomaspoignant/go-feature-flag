@@ -119,7 +119,7 @@ func documentShape() *shape {
 		}, optional: []string{"identity_traits"},
 	}
 	return &shape{
-		name: "environment", filled: []string{"name", "updated_at"}, optional: []string{"identity_overrides"},
+		name: "environment", filled: []string{"updated_at"}, optional: []string{"identity_overrides"},
 		objects: map[string]*shape{"project": {
 			name: "project", filled: []string{"organisation"}, lists: map[string]*shape{"segments": segment},
 		}},
@@ -145,6 +145,10 @@ func malformed(raw []byte) []string {
 	for _, what := range slices.Sorted(maps.Keys(missing)) {
 		out = append(out, fmt.Sprintf("malformed document: %s (%d times). Official SDKs refuse such a document or do not "+
 			"agree on its answers; here the field is read as empty", what, missing[what]))
+	}
+	if root[fieldName] == nil {
+		out = append(out, "malformed document: the environment has no name. Here the conditions on $.environment.name read "+
+			"an empty text, like in the Go SDK; the Python and Node SDKs refuse the original document, or see no name at all")
 	}
 	if n := len(wholeWeight.FindAll(raw, -1)); n > 0 {
 		out = append(out, fmt.Sprintf("malformed document: percentage_allocation is written without decimals (%d times), "+

@@ -32,13 +32,16 @@ const methodSplit = "flagsmith"
 
 // Keys of the "extra" maps.
 const (
-	extraAPIKey     = "apiKey"
-	extraID         = "id"
-	extraKey        = "key"
-	extraServerOnly = "serverKeyOnly"
-	extraExperiment = "experiment"
-	extraHide       = "hideDisabledFlags"
-	extraComposite  = "useIdentityCompositeKeyForHashing"
+	extraAPIKey = "apiKey"
+	extraID     = "id"
+	extraKey    = "key"
+	// The name that conditions read, when it is not source.environment: only for a document without a name, because the
+	// import command then writes a label there.
+	extraEnvironmentName = "environmentName"
+	extraServerOnly      = "serverKeyOnly"
+	extraExperiment      = "experiment"
+	extraHide            = "hideDisabledFlags"
+	extraComposite       = "useIdentityCompositeKeyForHashing"
 	// The order in which SDKs list the flags and the segments of a user, when it is not the one of the ids.
 	extraFlagOrder    = "flagOrder"
 	extraSegmentOrder = "segmentOrder"
@@ -90,6 +93,9 @@ func environmentExtra(env *nativeEnvironment) map[string]any {
 	extra := map[string]any{
 		extraAPIKey: env.APIKey, "environmentId": float64(env.ID), "projectId": float64(env.Project.ID),
 		"updatedAt": env.UpdatedAt, extraHide: hide,
+	}
+	if env.Name == "" {
+		extra[extraEnvironmentName] = ""
 	}
 	if env.CompositeKey != nil {
 		extra[extraComposite] = *env.CompositeKey

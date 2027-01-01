@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
+	"github.com/thomaspoignant/go-feature-flag/cmd/migration/prove"
 	reference "github.com/thomaspoignant/go-feature-flag/cmd/migration/reference/statsig"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/server"
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/vendors"
@@ -115,6 +116,9 @@ func TestOfficialSDK(t *testing.T) {
 		for range 300 {
 			user := users(r)
 			for _, flag := range flags {
+				if why, _ := want.(prove.Skipper).Skip(flag, user); why != "" {
+					continue // a random answer
+				}
 				a, b := want.Evaluate(flag, user), got.Evaluate(flag, user)
 				require.True(t, reflect.DeepEqual(a, b), "%s for %v: want %v, got %v", flag, user, a, b)
 			}
@@ -301,6 +305,10 @@ func TestInitialize(t *testing.T) {
 					s["type"] = "dynamic_config"
 				}
 			}
+		}
+		autotunes, _ := d["cmab_configs"].(map[string]any)
+		for _, a := range autotunes {
+			a.(map[string]any)["sampleRate"] = 0 // the users who explore have random answers
 		}
 		switch seed % 4 {
 		case 1:

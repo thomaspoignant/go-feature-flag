@@ -59,6 +59,7 @@ func (*adapter) ShouldBeUsedForQueryingUpdates(_ string) bool { return false }
 
 type evaluator struct {
 	client *sdk.Client
+	quick  *sdk.Client     // nil for most of the documents, see clientFor
 	doc    *loadedDocument // nil when the client reads its document from somewhere else
 }
 
@@ -69,7 +70,9 @@ var quiet = sync.OnceFunc(func() {
 })
 
 // NewClient starts the SDK with a document that also has "id_list_contents".
-func NewClient(raw []byte) (*sdk.Client, error) {
+func NewClient(raw []byte) (*sdk.Client, error) { return newClient(raw, sdk.EvaluationCallbacks{}) }
+
+func newClient(raw []byte, callbacks sdk.EvaluationCallbacks) (*sdk.Client, error) {
 	quiet()
 	var d map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -107,6 +110,7 @@ func NewClient(raw []byte) (*sdk.Client, error) {
 	client, details := sdk.NewClientWithDetails("secret-reference", &sdk.Options{
 		LocalMode: true, DataAdapter: a, ConfigSyncInterval: time.Second, IDListSyncInterval: time.Second,
 		StatsigLoggerOptions: sdk.StatsigLoggerOptions{DisableAllLogging: true, DisableApiDiagnostics: true},
+		EvaluationCallbacks:  callbacks,
 		// Loading the tables is slow, do it only when they are used.
 		IPCountryOptions: sdk.IPCountryOptions{Disabled: !uses(specs, "ip_based")},
 		UAParserOptions:  sdk.UAParserOptions{Disabled: !uses(specs, "ua_based")},
@@ -129,7 +133,11 @@ func (Reference) New(raw []byte) (prove.Evaluator, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &evaluator{client: c, doc: parseDocument(raw)}, nil
+	quick, err := newQuick(raw)
+	if err != nil {
+		quick = nil // the answers are the same, only slower
+	}
+	return &evaluator{client: c, quick: quick, doc: parseDocument(raw)}, nil
 }
 
 // NewEvaluator reads the answers of a client of the SDK, whatever it is connected to.
@@ -144,7 +152,12 @@ func Size(name string, fallback int) int {
 }
 
 // Close implements prove.Evaluator.
-func (e *evaluator) Close() { e.client.Shutdown() }
+func (e *evaluator) Close() {
+	e.client.Shutdown()
+	if e.quick != nil {
+		e.quick.Shutdown()
+	}
+}
 
 // ParseUser reads the JSON format of a user. A field with a wrong type is left out: applications in Go cannot have one.
 func ParseUser(m map[string]any) sdk.User {
@@ -174,19 +187,19 @@ func ParseUser(m map[string]any) sdk.User {
 
 // Evaluate implements prove.Evaluator. The variation is the name of the group, the reason has the rule.
 func (e *evaluator) Evaluate(flag string, ctx map[string]any) prove.Outcome {
-	user := ParseUser(ctx)
+	user, client := ParseUser(ctx), e.clientFor(ctx)
 	kind, name, _ := strings.Cut(flag, ":")
 	switch kind {
 	case "gate":
-		g := e.client.GetGateWithExposureLoggingDisabled(user, name)
+		g := client.GetGateWithExposureLoggingDisabled(user, name)
 		return prove.Outcome{Value: g.Value, Variation: g.GroupName, Reason: reason(g.RuleID, g.IDType, "")}
 	case "layer":
-		l := e.client.GetLayerWithExposureLoggingDisabled(user, name)
+		l := client.GetLayerWithExposureLoggingDisabled(user, name)
 		return prove.Outcome{
 			Value: object(l.Value), Variation: l.GroupName, Reason: reason(l.RuleID, l.IDType, l.AllocatedExperimentName),
 		}
 	}
-	c := e.client.GetExperimentWithExposureLoggingDisabled(user, name)
+	c := client.GetExperimentWithExposureLoggingDisabled(user, name)
 	return prove.Outcome{Value: object(c.Value), Variation: c.GroupName, Reason: reason(c.RuleID, c.IDType, "")}
 }
 
