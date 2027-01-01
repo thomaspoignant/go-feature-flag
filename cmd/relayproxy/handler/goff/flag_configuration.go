@@ -2,10 +2,12 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v5"
+	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/helper"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
@@ -50,14 +52,18 @@ type FlagConfigurationResponse struct {
 // @Tags GO Feature Flag Evaluation API
 // @Description Making a **POST** request to the URL `/v1/flag/configuration` will give you the list of
 // @Description the flags to use them for local evaluation in your provider.
+// @Description
+// @Description If the API key is not linked to a flag set, the body of the 400 only contains a `message` field.
 // @Security    ApiKeyAuth
 // @Security    XApiKeyAuth
 // @Produce     json
 // @Accept      json
 // @Param 		data body FlagConfigurationRequest false "List of flags to get the configuration from."
+// @Param       includeParents query bool false "Also return the direct parents of the listed flags."
 // @Param       If-None-Match header string false "The request will be processed only if ETag doesn't match."
 // @Success     200  {object} FlagConfigurationResponse "Success"
 // @Success     304 {string} string "Etag: \"117-0193435c612c50d93b798619d9464856263dbf9f\""
+// @Failure     400 {object}  FlagConfigurationResponse "Invalid request, or API key not linked to a flag set"
 // @Failure     500 {object}  modeldocs.HTTPErrorDoc "Internal server error"
 // @Router      /v1/flag/configuration [post]
 func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
@@ -78,28 +84,29 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 		)
 	}
 
+	// Bind ignores the query parameters of a POST request, so includeParents is read separately.
+	includeParents, err := echo.QueryParamOr(c, "includeParents", false)
+	if err != nil {
+		return c.JSON(
+			http.StatusBadRequest,
+			FlagConfigurationResponse{
+				ErrorCode:    FlagConfigErrorInvalidRequest,
+				ErrorDetails: "includeParents must be a boolean (true or false)",
+			},
+		)
+	}
+
 	flagset, httpErr := helper.FlagSet(h.flagsetManager, helper.APIKey(c))
 	if httpErr != nil {
 		return httpErr
 	}
 
-	flags, err := flagset.GetFlagDefinitions()
+	flags, err := flagsForConfiguration(flagset, reqBody.Flags, includeParents)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, FlagConfigurationResponse{
 			ErrorCode:    FlagConfigErrorRetrievingFlags,
 			ErrorDetails: fmt.Sprintf("impossible to retrieve flag configuration: %s", err),
 		})
-	}
-
-	// filter if we have a list of flags in the request.
-	if len(reqBody.Flags) > 0 {
-		tmpFlags := map[string]flag.Flag{}
-		for _, flagKey := range reqBody.Flags {
-			if _, ok := flags[flagKey]; ok {
-				tmpFlags[flagKey] = flags[flagKey]
-			}
-		}
-		flags = tmpFlags
 	}
 
 	span.SetAttributes(attribute.Int("flagConfiguration.configurationSize", len(flags)))
@@ -113,4 +120,30 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 			Flags:                       flags,
 		},
 	)
+}
+
+// flagsForConfiguration returns every flag when flagKeys is empty.
+// Otherwise it returns the listed flags, plus their direct parents when includeParents is true.
+func flagsForConfiguration(
+	flagset *ffclient.GoFeatureFlag,
+	flagKeys []string,
+	includeParents bool,
+) (map[string]flag.Flag, error) {
+	if len(flagKeys) == 0 {
+		return flagset.GetFlagDefinitions()
+	}
+
+	flagsWithParents, err := flagset.GetListOfFlagsForEvaluation(flagKeys)
+	if err != nil {
+		return nil, err
+	}
+
+	flags := make(map[string]flag.Flag, len(flagsWithParents))
+	for key, current := range flagsWithParents {
+		flags[key] = current.Flag
+		if includeParents {
+			maps.Copy(flags, current.Parents)
+		}
+	}
+	return flags, nil
 }

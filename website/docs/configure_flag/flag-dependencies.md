@@ -240,4 +240,4 @@ What you have to update depends on [where your flags are evaluated](../concepts/
 - **Client providers and remote evaluation**: the relay proxy evaluates the flags, so you only need to update the relay proxy.
 - **In-process evaluation**: the provider evaluates the flags inside your application, so you need to update the relay proxy **and** the provider. If your provider does not support flag dependencies yet, use the remote evaluation.
 
-If you limit the flags loaded by an in-process provider (`evaluationFlagList` or equivalent), the parents must be loaded too. The Python provider adds them for you.
+If you limit the flags loaded by an in-process provider (`evaluationFlagList` or equivalent), the parents must be loaded too. From version `v1.62.0`, the relay proxy can add them when the provider asks for them with `includeParents=true`.

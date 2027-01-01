@@ -172,6 +172,51 @@ parents of a flag (`GOFF-IP-020`).
 Response headers you must handle: `ETag`, stored and echoed **verbatim including quotes**
 (`GOFF-IP-005`), and `Last-Modified`.
 
+When the list is not empty, add `includeParents=true`, so that the relay proxy also returns the
+direct parents of the listed flags (`GOFF-IP-023`):
+
+```http
+POST {endpoint}/v1/flag/configuration?includeParents=true
+```
+
+```json
+{ "flags": ["express-payment"] }
+```
+
+The response can then contain parents that are not in your list, here `new-checkout`:
+
+```json
+{
+  "flags": {
+    "express-payment": {
+      "variations": { "disabled": false, "enabled": true },
+      "defaultRule": { "variation": "enabled" },
+      "dependsOn": [{ "flag": "new-checkout", "variation": "enabled" }]
+    },
+    "new-checkout": {
+      "variations": { "disabled": false, "enabled": true },
+      "defaultRule": { "variation": "enabled" }
+    }
+  }
+}
+```
+
+Use them only as parents: evaluating one of them directly must yield `FLAG_NOT_FOUND`. The
+parameter requires the relay proxy `v1.62.0` or later. Older versions ignore it.
+
+Errors come in two shapes, and a `400` can have either of them:
+
+| Status | Body                                                              | Cause                                                             |
+| ------ | ----------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `400`  | `{"errorCode": "INVALID_REQUEST", "errorDetails": "..."}`         | The request body or the value of `includeParents` is invalid.     |
+| `400`  | `{"message": "..."}`                                              | The API key is valid, but it is not linked to a flag set.         |
+| `401`  | `{"message": "..."}`                                              | The API key is missing or unknown.                                |
+| `500`  | `{"errorCode": "RETRIEVING_FLAGS_ERROR", "errorDetails": "..."}`  | The relay proxy cannot read its flags.                            |
+
+Read `errorDetails` first, then `message`. During a refresh, keep the configuration and the `ETag`
+you already have (`GOFF-IP-024`). During initialization, a `401` ends in `PROVIDER_FATAL` and the
+others in `ERROR` (`GOFF-EVT-007` and `GOFF-EVT-008`).
+
 ### 4.2 Remote evaluation
 
 ```http
