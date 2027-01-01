@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,6 +45,33 @@ orphan:
   defaultRule:
     variation: new
 standalone:
+  variations:
+    new: new-checkout
+  defaultRule:
+    variation: new
+`
+
+// severalDependsOnFlags adds a child that shares its parent and a child that has two parents.
+const severalDependsOnFlags = dependsOnFlags + `
+sibling:
+  dependsOn:
+    - flag: parent
+      variation: enabled
+  variations:
+    new: new-checkout
+  defaultRule:
+    variation: new
+other-parent:
+  variations:
+    enabled: true
+  defaultRule:
+    variation: enabled
+two-parents:
+  dependsOn:
+    - flag: parent
+      variation: enabled
+    - flag: other-parent
+      variation: enabled
   variations:
     new: new-checkout
   defaultRule:
@@ -210,12 +238,20 @@ func Test_DependsOn_EvaluationEndpoints(t *testing.T) {
 // without them they would evaluate a child flag as if it had no parent.
 func Test_DependsOn_FlagConfigurationEndpoint(t *testing.T) {
 	baseURL := startDependsOnServer(t)
+	severalURL, _ := startServerWithFlags(t, severalDependsOnFlags)
 	dependsOnParent := []any{map[string]any{"flag": "parent", "variation": "enabled"}}
 	dependsOnMissingParent := []any{map[string]any{"flag": "missing-parent", "variation": "enabled"}}
+	dependsOnTwoParents := []any{
+		map[string]any{"flag": "parent", "variation": "enabled"},
+		map[string]any{"flag": "other-parent", "variation": "enabled"},
+	}
 
 	tests := []struct {
 		name string
-		body string
+		// baseURL is the server to call, the one serving dependsOnFlags if empty.
+		baseURL string
+		query   string
+		body    string
 		// want is the expected dependsOn of every returned flag, nil if the field is absent.
 		want map[string]any
 	}{
@@ -239,11 +275,82 @@ func Test_DependsOn_FlagConfigurationEndpoint(t *testing.T) {
 			body: `{"flags": ["child", "parent"]}`,
 			want: map[string]any{"parent": nil, "child": dependsOnParent},
 		},
+		{
+			name:  "includeParents=false: only the child",
+			query: "?includeParents=false",
+			body:  `{"flags": ["child"]}`,
+			want:  map[string]any{"child": dependsOnParent},
+		},
+		{
+			name:  "includeParents=true: the parent is added to the child",
+			query: "?includeParents=true",
+			body:  `{"flags": ["child"]}`,
+			want:  map[string]any{"parent": nil, "child": dependsOnParent},
+		},
+		{
+			name:  "includeParents=true: the parent is also listed",
+			query: "?includeParents=true",
+			body:  `{"flags": ["child", "parent"]}`,
+			want:  map[string]any{"parent": nil, "child": dependsOnParent},
+		},
+		{
+			name:  "includeParents=true: a parent that does not exist is left out",
+			query: "?includeParents=true",
+			body:  `{"flags": ["orphan"]}`,
+			want:  map[string]any{"orphan": dependsOnMissingParent},
+		},
+		{
+			name:  "includeParents=true: a requested flag that does not exist is left out",
+			query: "?includeParents=true",
+			body:  `{"flags": ["child", "unknown"]}`,
+			want:  map[string]any{"parent": nil, "child": dependsOnParent},
+		},
+		{
+			name:  "includeParents=true: the children of a listed parent are not added",
+			query: "?includeParents=true",
+			body:  `{"flags": ["parent"]}`,
+			want:  map[string]any{"parent": nil},
+		},
+		{
+			name:  "includeParents=true: a flag without parents",
+			query: "?includeParents=true",
+			body:  `{"flags": ["standalone"]}`,
+			want:  map[string]any{"standalone": nil},
+		},
+		{
+			name:    "includeParents=true: two children sharing a parent",
+			baseURL: severalURL,
+			query:   "?includeParents=true",
+			body:    `{"flags": ["child", "sibling"]}`,
+			want:    map[string]any{"parent": nil, "child": dependsOnParent, "sibling": dependsOnParent},
+		},
+		{
+			name:    "includeParents=true: a child with two parents",
+			baseURL: severalURL,
+			query:   "?includeParents=true",
+			body:    `{"flags": ["two-parents"]}`,
+			want:    map[string]any{"parent": nil, "other-parent": nil, "two-parents": dependsOnTwoParents},
+		},
+		{
+			name:  "includeParents=true: an empty list returns all the flags",
+			query: "?includeParents=true",
+			body:  `{"flags": []}`,
+			want: map[string]any{
+				"parent":     nil,
+				"child":      dependsOnParent,
+				"orphan":     dependsOnMissingParent,
+				"standalone": nil,
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, body := postJSON(t, baseURL+"/v1/flag/configuration", tt.body)
+			url := baseURL
+			if tt.baseURL != "" {
+				url = tt.baseURL
+			}
+			status, body := postJSON(t, url+"/v1/flag/configuration"+tt.query, tt.body)
 			require.Equal(t, http.StatusOK, status, string(body))
 
 			var res struct {
@@ -257,16 +364,84 @@ func Test_DependsOn_FlagConfigurationEndpoint(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+
+	t.Run("includeParents=true: same response as listing the parent explicitly", func(t *testing.T) {
+		_, explicit := postJSON(t, baseURL+"/v1/flag/configuration", `{"flags": ["child", "parent"]}`)
+		_, included := postJSON(t, baseURL+"/v1/flag/configuration?includeParents=true", `{"flags": ["child"]}`)
+		assert.Equal(t, string(explicit), string(included))
+	})
+
+	for _, body := range []string{`{"flags": ["child"]}`, `{}`} {
+		t.Run("includeParents is not a boolean: "+body, func(t *testing.T) {
+			status, content := postJSON(t, baseURL+"/v1/flag/configuration?includeParents=abc", body)
+			require.Equal(t, http.StatusBadRequest, status, string(content))
+			var res map[string]any
+			require.NoError(t, json.Unmarshal(content, &res))
+			assert.Equal(t, "INVALID_REQUEST", res["errorCode"])
+			assert.Equal(t, "includeParents must be a boolean (true or false)", res["errorDetails"])
+			assert.NotContains(t, res, "flags")
+		})
+	}
+}
+
+// Test_DependsOn_FlagConfigurationEndpoint_ETag checks that a provider polling only a child
+// receives the changes of its parent.
+func Test_DependsOn_FlagConfigurationEndpoint_ETag(t *testing.T) {
+	baseURL, flagFile := startServerWithFlags(t, dependsOnFlags)
+	poll := func(etag string) (*http.Response, string) {
+		req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/flag/configuration?includeParents=true",
+			strings.NewReader(`{"flags": ["child"]}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-None-Match", etag)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp, string(body)
+	}
+
+	resp, body := poll("")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	etag := resp.Header.Get("ETag")
+	require.NotEmpty(t, etag)
+
+	resp, body = poll(etag)
+	require.Equal(t, http.StatusNotModified, resp.StatusCode, body)
+
+	updated := strings.Replace(dependsOnFlags, `tier eq "beta"`, `tier eq "gold"`, 1)
+	require.NoError(t, os.WriteFile(flagFile, []byte(updated), 0o600))
+
+	// Wait for the new targeting and not only for a 200: the file can be read while it is written.
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(body, "gold") && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		resp, body = poll(etag)
+	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the change of the parent was not detected")
+	assert.Contains(t, body, "gold")
+	assert.NotEmpty(t, resp.Header.Get("ETag"))
+	assert.NotEqual(t, etag, resp.Header.Get("ETag"))
 }
 
 // startDependsOnServer starts a relay proxy that serves dependsOnFlags and returns its base URL.
 func startDependsOnServer(t *testing.T) string {
 	t.Helper()
-	flagFile := filepath.Join(t.TempDir(), "flags.yaml")
-	require.NoError(t, os.WriteFile(flagFile, []byte(dependsOnFlags), 0o600))
+	baseURL, _ := startServerWithFlags(t, dependsOnFlags)
+	return baseURL
+}
+
+// startServerWithFlags starts a relay proxy that serves flags, and returns its base URL and
+// the flag file, which is read again every second.
+func startServerWithFlags(t *testing.T, flags string) (baseURL, flagFile string) {
+	t.Helper()
+	flagFile = filepath.Join(t.TempDir(), "flags.yaml")
+	require.NoError(t, os.WriteFile(flagFile, []byte(flags), 0o600))
 	conf := testConfig(t)
 	conf.Retrievers = &[]retrieverconf.RetrieverConf{{Kind: "file", Path: flagFile}}
-	return startTestServer(t, conf)
+	conf.PollingInterval = 1000
+	return startTestServer(t, conf), flagFile
 }
 
 // postJSON sends the body and returns the status code and the body of the response.

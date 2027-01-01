@@ -732,7 +732,7 @@ const docTemplate = `{
                         "XApiKeyAuth": []
                     }
                 ],
-                "description": "Making a **POST** request to the URL ` + "`" + `/v1/flag/configuration` + "`" + ` will give you the list of\nthe flags to use them for local evaluation in your provider.",
+                "description": "Making a **POST** request to the URL ` + "`" + `/v1/flag/configuration` + "`" + ` will give you the list of\nthe flags to use them for local evaluation in your provider.\n\nIf the API key is not linked to a flag set, the body of the 400 only contains a ` + "`" + `message` + "`" + ` field.",
                 "consumes": [
                     "application/json"
                 ],
@@ -753,6 +753,12 @@ const docTemplate = `{
                         }
                     },
                     {
+                        "type": "boolean",
+                        "description": "Also return the direct parents of the listed flags.",
+                        "name": "includeParents",
+                        "in": "query"
+                    },
+                    {
                         "type": "string",
                         "description": "The request will be processed only if ETag doesn't match.",
                         "name": "If-None-Match",
@@ -770,6 +776,12 @@ const docTemplate = `{
                         "description": "Etag: \\\"117-0193435c612c50d93b798619d9464856263dbf9f\\",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request, or API key not linked to a flag set",
+                        "schema": {
+                            "$ref": "#/definitions/controller.FlagConfigurationResponse"
                         }
                     },
                     "500": {
