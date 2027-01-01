@@ -69,6 +69,8 @@ type Effect struct {
 	Lasting  float64  `json:"lasting,omitempty"`
 	// Period repeats the effect: it starts again that long after it started. Duration is how long it lasts each time.
 	Period Duration `json:"period,omitempty"`
+	// Jitter delays each repetition by up to this share of the rest of the period, 0 is regular.
+	Jitter float64 `json:"jitter,omitempty"`
 	// Share of the users that are affected, 0 is everybody.
 	Share float64 `json:"share"`
 	// Only restricts the effect to OnlyAnonymous or OnlyNew users, empty is everybody.
@@ -113,6 +115,8 @@ type Window struct {
 type Setup struct {
 	Steps        []float64     `json:"steps"`
 	StepDuration time.Duration `json:"stepDuration"`
+	// Baseline is how long the service is watched before the first step. 0 is the default of the plan.
+	Baseline time.Duration `json:"baseline"`
 	// Tick is the time between two reads of the telemetry, Lag the time a request needs to be readable.
 	Tick time.Duration `json:"tick"`
 	Lag  time.Duration `json:"lag"`
@@ -163,6 +167,7 @@ func (s Setup) WithDefaults() Setup {
 func (s Setup) Plan() engine.Plan {
 	return engine.Plan{
 		Steps: s.Steps, StepDuration: s.StepDuration, FalseRollback: s.FalseRollback, PerUser: s.PerUser,
+		Baseline: s.Baseline,
 		Metrics: []engine.MetricPlan{
 			{Name: metricErrors, Kind: engine.KindErrors},
 			{Name: metricLatency, Kind: engine.KindLatency},

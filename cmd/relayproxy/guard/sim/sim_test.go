@@ -193,6 +193,27 @@ func TestCatalogues(t *testing.T) {
 		assert.True(t, s.Harmful)
 		assert.Equal(t, family, s.Name)
 	}
+	for _, c := range []struct {
+		harmless, faults []string
+		healthy, faulty  func(*rand.Rand, string) sim.Scenario
+	}{
+		{sim.RecurringHarmless, sim.RecurringFaults, sim.RecurringHealthy, sim.RecurringFaulty},
+		{sim.SlowHarmless, sim.SlowFaults, sim.SlowHealthy, sim.SlowFaulty},
+	} {
+		for range 10 {
+			for _, family := range c.harmless {
+				s := c.healthy(rng, family)
+				assert.False(t, s.Harmful)
+				assert.NotEmpty(t, s.Effects)
+			}
+			for _, family := range c.faults {
+				s := c.faulty(rng, family)
+				assert.True(t, s.Harmful)
+				assert.Equal(t, family, s.Name)
+				assert.NotEmpty(t, s.Effects)
+			}
+		}
+	}
 	assert.Panics(t, func() { sim.Faulty(rng, "unknown") })
 }
 
@@ -261,6 +282,75 @@ func TestEffectsOverTime(t *testing.T) {
 				}
 			}
 			assert.InDeltaSlice(t, tt.want[:], got[:], 0.1)
+		})
+	}
+}
+
+// The delay of a repetition does not change from one run to the next, and the effect never lasts beyond its period.
+func TestJitter(t *testing.T) {
+	second := func(n float64) sim.Duration { return sim.Duration(n * float64(time.Second)) }
+	s := shop()
+	s.RPS, s.ErrorRate = 500, 0
+	runs := [2][]bool{}
+	for i := range runs {
+		w := sim.NewWorld(sim.Scenario{Service: s, Effects: []sim.Effect{
+			{Both: true, Errors: 1, Period: second(60), Duration: second(10), Jitter: 1}}}, 1)
+		for at := range 600 {
+			errors := w.Step(time.Duration(at)*time.Second, time.Second, 50).Samples["errors"]
+			runs[i] = append(runs[i], errors.Control.Bad > 0)
+		}
+	}
+	assert.Equal(t, runs[0], runs[1])
+	starts := map[int]bool{}
+	for period := range 10 {
+		sick := 0
+		for at, bad := range runs[0][period*60 : (period+1)*60] {
+			if bad {
+				if sick == 0 {
+					starts[at] = true
+				}
+				sick++
+			}
+		}
+		assert.InDelta(t, 10, sick, 1)
+	}
+	assert.Greater(t, len(starts), 5)
+}
+
+// The incidents of a service neither hold its releases for ever, nor hide what they do.
+func TestRecurring(t *testing.T) {
+	short := sim.Setup{Steps: []float64{5, 25, 50, 100}, StepDuration: 20 * time.Second, Baseline: 10 * time.Second}
+	for _, tt := range []struct {
+		name   string
+		of     func(*rand.Rand, string) sim.Scenario
+		family string
+		setup  sim.Setup
+		limit  time.Duration
+		// out of 12
+		undone, done [2]int
+	}{
+		{"healthy", sim.RecurringHealthy, "both", short, 15 * time.Minute, [2]int{0, 0}, [2]int{11, 12}},
+		{"healthy, scraped", sim.RecurringHealthy, "failures", scraped(short), 15 * time.Minute, [2]int{0, 0}, [2]int{11, 12}},
+		{"harm that recurs", sim.RecurringFaulty, "itself", sim.Setup{}, time.Hour, [2]int{9, 12}, [2]int{0, 2}},
+		{"shared harm", sim.RecurringFaulty, "shared", sim.Setup{}, time.Hour, [2]int{7, 12}, [2]int{0, 3}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			undone, done := 0, 0
+			for i := range uint64(12) {
+				s := tt.of(rand.New(rand.NewPCG(i, 9)), tt.family)
+				s.Service.RPS = min(s.Service.RPS, 100)
+				switch r := sim.Run(s, tt.setup, sim.NewGuarded(tt.setup), i, tt.limit, nil); {
+				case r.RolledBack:
+					undone++
+				case r.Completed:
+					done++
+				}
+			}
+			assert.GreaterOrEqual(t, undone, tt.undone[0])
+			assert.LessOrEqual(t, undone, tt.undone[1])
+			assert.GreaterOrEqual(t, done, tt.done[0])
+			assert.LessOrEqual(t, done, tt.done[1])
 		})
 	}
 }

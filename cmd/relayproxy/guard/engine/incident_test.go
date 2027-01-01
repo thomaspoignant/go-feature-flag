@@ -125,3 +125,203 @@ func TestAJobEveryFewMinutes(t *testing.T) {
 		})
 	}
 }
+
+// shopPlan has short steps: the incidents of a service can come back before each of them ends.
+func shopPlan() engine.Plan {
+	p := testPlan()
+	p.Steps, p.StepDuration, p.Baseline = []float64{5, 25, 50, 100}, 20*time.Second, 10*time.Second
+	return p
+}
+
+// Some services have an incident every minute. Waiting for a quiet moment would hold all their releases for ever: what
+// also happens without the new variation is not a reason to wait.
+func TestRecurringIncidentsDoNotHoldTheRelease(t *testing.T) {
+	for _, period := range []int{30, 45, 60, 75, 90, 150} {
+		for _, lasts := range []int{8, period / 3} {
+			done := 0
+			for phase := range 6 {
+				second := phase * period / 6
+				d := newDriver(shopPlan(), engine.State{}, healthyService())
+				d.before = func(float64) {
+					second++
+					d.service.errors = [2]float64{0.01, 0.01}
+					if second%period < lasts {
+						d.service.errors = [2]float64{0.3, 0.3}
+					}
+				}
+				d.until(final, 15*time.Minute)
+				if s := d.release.State(); assert.NotEqual(t, engine.StatusRolledBack, s.Status, s.Reason) &&
+					s.Status == engine.StatusCompleted {
+					done++
+				}
+			}
+			assert.GreaterOrEqual(t, done, 5, "%ds every %ds", lasts, period)
+		}
+	}
+}
+
+// A long incident without the new variation does not hide one that starts with the next step and never stops.
+func TestALongIncidentDoesNotHideTheNextOne(t *testing.T) {
+	p := testPlan()
+	p.StepDuration = 2 * time.Minute
+	second, after := 0, 0
+	d := newDriver(p, engine.State{}, healthyService())
+	d.before = func(percentage float64) {
+		second++
+		d.service.errors = [2]float64{0.01, 0.01}
+		// two incidents that have nothing to do with the release, then the harm
+		if (second > 60 && second < 75) || (second > 120 && second < 130) || (second > 180 && second < 450) || percentage >= 25 {
+			d.service.errors = [2]float64{0.3, 0.3}
+			if percentage >= 50 {
+				after++
+			}
+		}
+	}
+	d.until(final, time.Hour)
+	assert.NotEqual(t, engine.StatusCompleted, d.release.State().Status, d.release.State().Reason)
+	assert.Zero(t, after, "it does not climb")
+}
+
+// The incidents of the service do not excuse what the release adds to them.
+func TestHarmOnTopOfRecurringIncidents(t *testing.T) {
+	tests := []struct {
+		name       string
+		background float64 // share of failures during the incidents of the service, 15 seconds each minute
+		harm       func(second int, percentage float64) (shared, own float64)
+	}{
+		{"all the time", 0.3, func(_ int, percentage float64) (float64, float64) {
+			return at25(percentage, 0.3), 0
+		}},
+		{"deeper", 0.06, func(second int, percentage float64) (float64, float64) {
+			if second%60 >= 15 {
+				return 0, 0
+			}
+			return at25(percentage, 0.5), 0
+		}},
+		{"only the new variation", 0.3, func(_ int, percentage float64) (float64, float64) {
+			return 0, at25(percentage, 0.2)
+		}},
+		{"comes back, and nothing else does", 0, func(second int, percentage float64) (float64, float64) {
+			if second%50 >= 15 {
+				return 0, 0
+			}
+			return at25(percentage, 0.3), 0
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			undone := 0
+			for phase := range 6 {
+				second := phase * 10
+				p := testPlan()
+				p.Steps, p.StepDuration = []float64{5, 25, 50, 100}, 2*time.Minute
+				d := newDriver(p, engine.State{}, healthyService())
+				d.before = func(percentage float64) {
+					second++
+					shared, own := tt.harm(second, percentage)
+					if second%60 < 15 {
+						shared += tt.background
+					}
+					d.service.errors = [2]float64{0.01 + shared, 0.01 + shared + own}
+				}
+				d.until(final, time.Hour)
+				assert.NotEqual(t, engine.StatusCompleted, d.release.State().Status, "+%ds", 10*phase)
+				if d.release.State().Status == engine.StatusRolledBack {
+					undone++
+				}
+			}
+			assert.GreaterOrEqual(t, undone, 5)
+		})
+	}
+}
+
+func at25(percentage, harm float64) float64 {
+	if percentage < 25 {
+		return 0
+	}
+	return harm
+}
+
+// What hurts the whole service is served twice, for a few seconds: it started and stopped with the new variation. It is
+// enough when a regular incident would have been seen before, or comes too late after the second time.
+func TestSharedHarmIsServedTwice(t *testing.T) {
+	for _, step := range []time.Duration{20 * time.Second, time.Minute, 2 * time.Minute} {
+		for _, from := range []float64{5, 25, 50} {
+			t.Run(fmt.Sprintf("%s, from %g%%", step, from), func(t *testing.T) {
+				p := shopPlan()
+				p.StepDuration = step
+				d := newDriver(p, engine.State{}, healthyService())
+				d.service.rps = 60
+				harmed, last := 0, 0.0
+				times := 0
+				d.before = func(percentage float64) {
+					d.service.errors = [2]float64{0.01, 0.01}
+					if percentage >= from {
+						harmed++
+						d.service.errors = [2]float64{0.3, 0.3}
+						if last < from {
+							times++
+						}
+					}
+					last = percentage
+				}
+				assert.True(t, d.until(final, time.Hour))
+				assert.Equal(t, engine.StatusRolledBack, d.release.State().Status)
+				assert.Equal(t, 2, times)
+				assert.LessOrEqual(t, harmed, 25, "seconds")
+			})
+		}
+	}
+}
+
+// An unrelated incident that happens to come back with the new variation does not when it is withdrawn: it also comes
+// back without it.
+func TestAnIncidentInStepWithTheRelease(t *testing.T) {
+	for _, period := range []int{25, 30, 35, 40, 50, 60} {
+		second := 0
+		d := newDriver(shopPlan(), engine.State{}, healthyService())
+		d.before = func(percentage float64) {
+			if second++; d.release.State().Step == 0 {
+				second = -5 // the first incident comes right after the second step
+			}
+			d.service.errors = [2]float64{0.01, 0.01}
+			if second >= 0 && second%period < 8 {
+				d.service.errors = [2]float64{0.3, 0.3}
+			}
+		}
+		d.until(final, 15*time.Minute)
+		assert.Equal(t, engine.StatusCompleted, d.release.State().Status, "%ds: %s", period, d.release.State().Reason)
+	}
+}
+
+// A service that degrades little by little must not take each degradation for what is normal.
+func TestAServiceThatDegradesSlowly(t *testing.T) {
+	tests := []struct {
+		name    string
+		shared  func(level float64) float64
+		drift   float64 // failures added by an hour, whatever is served
+		undoing bool
+	}{
+		{"because of the release", func(level float64) float64 { return 0.3 * level }, 0, true},
+		{"a bit, without it", func(float64) float64 { return 0 }, 0.02, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testPlan()
+			p.StepDuration = 2 * time.Minute
+			level, second := 0.0, 0.0
+			d := newDriver(p, engine.State{}, healthyService())
+			d.before = func(percentage float64) {
+				if second++; percentage > 0 {
+					level += (1 - level) / 400
+				} else {
+					level *= 0.9
+				}
+				errors := 0.01 + tt.shared(level) + tt.drift*second/3600
+				d.service.errors = [2]float64{errors, errors}
+			}
+			assert.True(t, d.until(final, 2*time.Hour), d.last.Waiting)
+			assert.Equal(t, tt.undoing, d.release.State().Status == engine.StatusRolledBack, d.release.State().Reason)
+		})
+	}
+}

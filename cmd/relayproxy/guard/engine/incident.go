@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"slices"
 	"time"
 )
 
@@ -16,8 +17,12 @@ type incident struct {
 	probed       time.Time // when the new variation was withdrawn, zero before
 	cured        time.Time // when it stopped without the new variation, zero before
 	lastBad      time.Time // without the new variation
+	sick         time.Time // the last time that it was not cured without the new variation
 	served       time.Duration
+	known        int  // how many incidents the service had without the new variation before
+	returned     bool // it showed that the service has incidents too, which nobody knew
 	innocent     bool // it goes on without the new variation
+	persists     bool // it did not stop at all without it
 }
 
 // suspect adds up what the incidents of a metric say about the release. An incident that has nothing to do with it does
@@ -28,6 +33,8 @@ type suspect struct {
 	starts []start
 	// ended is the logarithm of the chance that they stopped so soon after it by themselves.
 	ended float64
+	// calm is how long the service was healthy before the first incident.
+	calm time.Duration
 	// quiet is how long the service stayed healthy the last time that the new variation was withdrawn.
 	quiet time.Duration
 }
@@ -48,6 +55,12 @@ const (
 	coincidence = 0.0015
 	// atOnce is the same when it happened only twice: some services have short incidents all the time.
 	atOnce = 0.0004
+	// twice is the same when it also stopped twice, and twiceSharply when it did at once both times: sharply is the
+	// chance to stop that soon. An unrelated incident does not know that the new variation was withdrawn.
+	// An incident that comes back regularly would have been seen before or after, if the service was healthy for calmer
+	// times longer than the time between the two.
+	twice, twiceSharply, sharply = 0.0008, 0.0045, 0.62
+	calmer                       = 1.75
 	// After mostCycles the new variation is not served again if a coincidence is unlikely.
 	mostCycles, unlikely = 4, 0.03
 	// patience is how long an incident that did not start with a step may last before the new variation is withdrawn.
@@ -66,7 +79,7 @@ const (
 	partly, falling              = 0.5, 0.85
 	// longestProbes is how long the service gets to recover at most, in number of Probe too.
 	longestProbes = 16
-	// slower is how much longer than the pace of the incidents the service has to stay healthy before the last trial.
+	// slower is how much longer than the pace of the incidents the service has to stay healthy before the next trial.
 	slower = 1.25
 	// worsened is how many times larger an incident becomes to be another one.
 	worsened = 2
@@ -91,15 +104,24 @@ func (s *suspect) chance() float64 {
 	return math.Exp(out)
 }
 
-// pace is the shortest time between two incidents: a job comes back after it, served or not.
-func (s *suspect) pace() time.Duration {
-	out := time.Duration(0)
-	for i := 1; i < len(s.starts); i++ {
-		if gap := s.starts[i].at.Sub(s.starts[i-1].at); out == 0 || gap < out {
-			out = gap
-		}
+// proven is true when serving the new variation once more would teach nothing: the incident started each time that it
+// was served, and stopped each time that it was withdrawn. healthy is for how long it did not come back since.
+func (s *suspect) proven(healthy time.Duration) bool {
+	if s.cycles < 2 || len(s.starts) < 2 {
+		return false
 	}
-	return out
+	if s.cycles == 2 && s.ended <= math.Log(sharply) && max(s.calm, healthy).Seconds() >= calmer*s.pace().Seconds() {
+		return s.chance() <= twiceSharply
+	}
+	return s.chance() <= twice
+}
+
+// pace is the time between the last two incidents: a job comes back after it, served or not.
+func (s *suspect) pace() time.Duration {
+	if n := len(s.starts); n > 1 {
+		return s.starts[n-1].at.Sub(s.starts[n-2].at)
+	}
+	return 0
 }
 
 // contradicted takes back what the last incident added, and what the one before did: this one did not stop.
@@ -135,22 +157,30 @@ func (r *Release) shared(at time.Time, d *Decision) bool {
 		in = r.newIncident(at)
 	}
 	r.goesOn(at)
-	if in.innocent && r.health[in.metric].excess() >= worsened*in.peak {
-		r.unrelated[in.metric] = false // it was much smaller without the new variation
-		r.newIncident(at)
-		in = r.incident
+	if in.innocent && (r.health[in.metric].excess() >= worsened*in.peak ||
+		(!in.persists && at.Sub(in.start) >= healthMemory)) {
+		r.unrelated[in.metric] = false // it was much smaller, or shorter, without the new variation
+		r.incident = nil
+		in = r.newIncident(at)
 	}
 	switch {
 	case in.innocent:
 		d.Waiting = "a service-wide incident that the release does not cause: " + symptom
 	case at.Sub(in.start) < attributable && strongest(d.Evidence) > 2*suspicious:
 		d.Waiting = "the new variation looks worse than the old one, confirming"
-	case len(r.suspects[in.metric].starts) == 0 && at.Sub(in.start) < patience:
+	case len(r.suspects[in.metric].starts) == 0 && at.Sub(in.start) < patience && !r.repeats(in.metric):
 		d.Waiting = "a service-wide incident, waiting to see if it lasts: " + symptom
 	default:
 		r.withdraw(at, d, symptom)
 	}
 	return true
+}
+
+// repeats is true when incidents come back while the new variation is served, and nobody knows if they would without
+// it.
+func (r *Release) repeats(metric int) bool {
+	b := &r.backgrounds[metric]
+	return b.worse > 0 || (b.seen == 0 && b.repeated > 1)
 }
 
 func (r *Release) withdraw(at time.Time, d *Decision, symptom string) {
@@ -161,9 +191,6 @@ func (r *Release) withdraw(at time.Time, d *Decision, symptom string) {
 		s.cycles >= mostCycles && s.chance() <= unlikely:
 		r.change(d, at, StatusRolledBack, r.state.Step,
 			"the whole service degrades each time the new variation is served: "+symptom)
-	case s.cycles >= mostCycles:
-		in.innocent, r.unrelated[in.metric] = true, true
-		d.Waiting = "a service-wide incident that comes and goes by itself: " + symptom
 	default:
 		r.proposed.excess = r.health[in.metric].excess()
 		r.change(d, at, StatusProbing, r.state.Step,
@@ -247,6 +274,8 @@ func (r *Release) probe(at time.Time, d *Decision) {
 		h.accept()
 		in.cured = at
 		r.quiet(at, d)
+	default:
+		in.sick = at
 	}
 }
 
@@ -257,21 +286,56 @@ func (r *Release) quiet(at time.Time, d *Decision) {
 	needed := min(in.served, firstQuiet)
 	if s.cycles > 0 {
 		needed = min(max(quietTimes*in.served, time.Duration(s.cycles)*leastQuiet), longestQuiet)
+		needed = max(needed, min(time.Duration(slower*float64(s.pace())), max(r.plan.MaxStepDuration, longestQuiet)))
 	}
-	if s.cycles >= mostCycles-1 {
-		needed = max(needed, min(time.Duration(slower*float64(s.pace())), r.plan.MaxStepDuration))
+	b := &r.backgrounds[in.metric]
+	if after := r.stopped(); b.now == nil && b.seen <= in.known && !in.returned && after.proven(at.Sub(in.start)) {
+		r.change(d, at, StatusRolledBack, r.state.Step,
+			"the whole service degrades each time the new variation is served, and recovers without it: "+
+				h.describe(h.before()+in.peak))
+		return
 	}
-	switch {
-	case h.symptom() != "" && h.excess() >= returned*in.peak:
+	if s.cycles == 0 && r.repeats(in.metric) {
+		needed = max(needed, min(time.Duration(usually*float64(b.gap)), longestQuiet))
+	}
+	switch back, waiting := r.cameBack(at); {
+	case waiting != "":
+		d.Waiting = waiting
+	case back:
 		r.proposed.innocent = true
 		r.change(d, at, StatusRamping, r.state.Step,
 			"the incident came back without the new variation, the release is not the cause")
-	case at.Sub(in.cured) >= needed:
+	case at.Sub(in.cured) >= needed && (h.symptom() == "" || at.Sub(in.cured) >= needed+leastQuiet):
 		r.change(d, at, StatusRamping, r.state.Step, "the service recovered, serving the new variation again to confirm")
 	default:
 		r.healthy += r.tick
 		d.Waiting = "the service recovered, checking that the incident does not come back without the new variation"
 	}
+}
+
+// cameBack is true when the incident of the probe also happens without the new variation. waiting says why it is not
+// known yet.
+func (r *Release) cameBack(at time.Time) (back bool, waiting string) {
+	in := r.incident
+	b, h := &r.backgrounds[in.metric], r.health[in.metric]
+	switch {
+	case b.usual():
+		in.known = b.seen + 1
+		return false, "the service has such incidents without the new variation too"
+	case b.now != nil && b.now.idle:
+		if at.Sub(b.now.start) < min(r.plan.MaxStepDuration, longestProbes*r.plan.Probe) {
+			return false, "the incident came back without the new variation, measuring how long it lasts"
+		}
+		return true, ""
+	case b.now == nil && b.seen > in.known:
+		if b.like(in.peak, in.probed.Sub(in.start)) {
+			return true, ""
+		}
+		in.returned = in.returned || in.known == 0
+		in.known = b.seen // the service has incidents, but this one was worse
+		return false, "the service has incidents without the new variation too, but smaller ones"
+	}
+	return h.symptom() != "" && h.excess() >= returned*in.peak, ""
 }
 
 // longestProbe is enough for any other controller to end its probe.
@@ -317,22 +381,33 @@ func (r *Release) adopt(next State) {
 		if in.cured.IsZero() {
 			in.cured = r.last
 		}
-		// what has lasted for long is unlikely to stop just now
-		blur := r.health[in.metric].blur(in.peak)
-		withdrawn := (max(in.lastBad.Sub(in.probed), r.plan.Settle) + blur).Seconds()
-		lasted := (max(in.probed.Sub(in.start), 0) + blur).Seconds()
-		s := &r.suspects[in.metric]
-		if n := len(s.starts); n > 0 && s.starts[n-1].at.Equal(in.start) {
-			s.starts[n-1].served = r.startedWithin(in.served+r.tick, blur) // its size is known now
-		}
-		s.cycles, s.quiet = s.cycles+1, r.last.Sub(in.cured)
-		s.ended += math.Log(withdrawn / (withdrawn + lasted))
+		r.suspects[in.metric] = r.stopped()
 		in.over = r.last
+	case r.backgrounds[in.metric].seen > in.known:
+		// This is what the service does without the new variation. It does not clear what is worse than that.
+		r.suspects[in.metric].contradicted()
+		r.incident = nil
 	default:
-		in.innocent, r.unrelated[in.metric] = true, true
+		in.innocent, r.unrelated[in.metric], in.persists = true, true, in.cured.IsZero()
 		r.largest[in.metric] = max(r.largest[in.metric], in.peak)
 		r.suspects[in.metric].contradicted()
 	}
+}
+
+// stopped is what is known once the incident stopped without the new variation.
+func (r *Release) stopped() suspect {
+	in, s := r.incident, r.suspects[r.incident.metric]
+	s.starts = slices.Clone(s.starts)
+	// what has lasted for long is unlikely to stop just now
+	blur := r.health[in.metric].blur(in.peak)
+	withdrawn := max(in.lastBad.Sub(in.probed), in.sick.Add(-healthWindow).Sub(in.probed), r.plan.Settle) + blur
+	lasted := max(in.probed.Sub(in.start), 0) + blur
+	if n := len(s.starts); n > 0 && s.starts[n-1].at.Equal(in.start) {
+		s.starts[n-1].served = r.startedWithin(in.served+r.tick, blur) // its size is known now
+	}
+	s.cycles, s.quiet = s.cycles+1, r.last.Sub(in.cured)
+	s.ended += math.Log(withdrawn.Seconds() / (withdrawn + lasted).Seconds())
+	return s
 }
 
 // adoptProbe starts a trial if this is what was proposed, or else blames a service-wide incident.
@@ -354,7 +429,8 @@ func (r *Release) adoptProbe(next State) {
 		return
 	}
 	r.goesOn(r.last)
-	in.probed, in.cured, in.lastBad, in.halfway = r.last, time.Time{}, time.Time{}, 0
+	in.probed, in.cured, in.lastBad, in.sick, in.halfway = r.last, time.Time{}, time.Time{}, time.Time{}, 0
+	in.known, in.returned = r.backgrounds[in.metric].seen, false
 	if r.proposed.excess > 0 {
 		in.excess = r.proposed.excess
 	}
@@ -385,10 +461,10 @@ func (r *Release) starts(at time.Time) {
 		a := start{at: at, served: r.startedWithin(r.inState+r.tick, h.blur(math.Max(h.excess(), in.peak))),
 			quiet: max(again, s.quiet).Seconds(), every: math.Inf(1)}
 		if r.onsets > 0 {
-			a.every = r.healthy.Seconds() / r.onsets
+			a.every = max(again.Seconds(), r.healthy.Seconds()/r.onsets)
 		}
 		if s.cycles == 0 {
-			a.quiet = (r.healthy + rare).Seconds()
+			a.quiet, s.calm = (r.healthy + rare).Seconds(), r.healthy
 		}
 		s.starts = append(s.starts, a)
 	}
@@ -414,10 +490,10 @@ func (r *Release) newIncident(at time.Time) *incident {
 // sick returns the metric that shows a degradation of the whole service, and its description.
 func (r *Release) sick() (int, string) {
 	if r.incident != nil {
-		return r.incident.metric, r.health[r.incident.metric].symptom()
+		return r.incident.metric, r.symptom(r.incident.metric)
 	}
-	for i, h := range r.health {
-		if s := h.symptom(); s != "" {
+	for i := range r.health {
+		if s := r.symptom(i); s != "" {
 			return i, s
 		}
 	}
@@ -428,6 +504,8 @@ func (r *Release) sick() (int, string) {
 func (r *Release) suspected() {
 	in := r.incident
 	for i, h := range r.health {
-		h.suspected = in != nil && in.metric == i && !in.innocent && !in.probed.IsZero()
+		h.suspected = r.backgrounds[i].usual() ||
+			(in != nil && in.metric == i && !in.innocent && !in.probed.IsZero()) ||
+			(in != nil && in.metric == i && !in.persists && in.over.IsZero())
 	}
 }

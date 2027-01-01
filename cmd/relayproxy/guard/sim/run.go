@@ -431,7 +431,9 @@ func (w *World) convert(s *engine.Sample) {
 func (e Effect) strengthAt(since time.Duration, percentage float64) float64 {
 	at := time.Duration(e.At)
 	if since >= at && e.Period > 0 {
+		period := int64((since - at) / time.Duration(e.Period))
 		since = at + (since-at)%time.Duration(e.Period)
+		since -= e.late(period)
 	}
 	if since < at || (e.Duration > 0 && since >= at+time.Duration(e.Duration)) {
 		return 0

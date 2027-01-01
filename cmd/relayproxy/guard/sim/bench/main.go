@@ -9,6 +9,8 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,10 @@ func main() {
 	harsh := flag.Bool("harsh", false, "draw the harsher catalogue")
 	people := flag.Bool("people", false, "draw the catalogue of users who are unlike each other")
 	tough := flag.Bool("tough", false, "draw the catalogue of what is easy to blame or to miss")
+	recurring := flag.Bool("recurring", false, "draw the catalogue of services that have incidents all the time")
+	slow := flag.Bool("slow", false, "draw the catalogue of services whose health changes slowly")
+	steps := flag.String("steps", "", "percentages, separated by commas")
+	baseline := flag.Duration("baseline", 0, "how long the service is watched before the first step")
 	relays := flag.Int("relays", 1, "number of controllers that run the release")
 	restart := flag.Duration("restart", 0, "restart a controller that long after the first probe")
 	restartEvery := flag.Duration("restart-every", 0, "restart a controller that often")
@@ -42,25 +48,58 @@ func main() {
 	verbose := flag.Bool("v", false, "print the releases that went wrong")
 	scenarios := flag.String("scenarios", "", "JSON array of scenarios to run instead of the generated ones")
 	out := flag.String("out", "", "write the results as JSON")
+	drawn := flag.String("drawn", "", "write the scenarios as JSON, -scenarios reads them")
 	limit := flag.Duration("limit", time.Hour, "how long a release is followed")
 	flag.Parse()
 
-	setup := sim.Setup{StepDuration: *step, PerUser: *perUser, Scrape: *scrape,
-		Relays: *relays, Restart: *restart, Skew: *skew, Dies: *dies,
+	setup := sim.Setup{Steps: percentages(*steps), StepDuration: *step, Baseline: *baseline, PerUser: *perUser,
+		Scrape: *scrape, Relays: *relays, Restart: *restart, Skew: *skew, Dies: *dies,
 		RestartEvery: *restartEvery, Unnamed: *unnamed, UnnamedEvery: *unnamedEvery}.WithDefaults()
 	var jobs []job
-	if *scenarios != "" {
+	switch {
+	case *scenarios != "":
 		jobs = readJobs(*scenarios, *seed)
-	} else {
+	case *recurring:
+		jobs = drawFamilies(sim.RecurringHarmless, sim.RecurringHealthy, *healthy, 1, *seed)
+		n := *faulty * len(sim.RecurringFaults)
+		jobs = append(jobs, drawFamilies(sim.RecurringFaults, sim.RecurringFaulty, n, 2, *seed)...)
+	case *slow:
+		jobs = drawFamilies(sim.SlowHarmless, sim.SlowHealthy, *healthy, 1, *seed)
+		n := *faulty * len(sim.SlowFaults)
+		jobs = append(jobs, drawFamilies(sim.SlowFaults, sim.SlowFaulty, n, 2, *seed)...)
+	default:
 		jobs = drawJobs(*harsh, *people, *tough, *healthy, *faulty, *seed)
 	}
+	results := run(jobs, setup, *policy, *limit)
+	report(jobs, results, *verbose)
+	if *drawn != "" {
+		all := make([]sim.Scenario, 0, len(jobs))
+		for _, j := range jobs {
+			all = append(all, j.scenario)
+		}
+		write(*drawn, all)
+	}
+	write(*out, results)
+}
+
+func write(file string, what any) {
+	if file == "" {
+		return
+	}
+	raw, _ := json.Marshal(what)
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		panic(err)
+	}
+}
+
+func run(jobs []job, setup sim.Setup, policy string, limit time.Duration) []sim.Result {
 	results := make([]sim.Result, len(jobs))
 	var wg sync.WaitGroup
 	next := make(chan int)
 	for range runtime.NumCPU() {
 		wg.Go(func() {
 			for i := range next {
-				results[i] = sim.Run(jobs[i].scenario, setup, newPolicy(*policy, setup), jobs[i].seed, *limit, nil)
+				results[i] = sim.Run(jobs[i].scenario, setup, newPolicy(policy, setup), jobs[i].seed, limit, nil)
 			}
 		})
 	}
@@ -69,13 +108,7 @@ func main() {
 	}
 	close(next)
 	wg.Wait()
-	report(jobs, results, *verbose)
-	if *out != "" {
-		raw, _ := json.Marshal(results)
-		if err := os.WriteFile(*out, raw, 0o600); err != nil {
-			panic(err)
-		}
-	}
+	return results
 }
 
 func newPolicy(name string, setup sim.Setup) sim.Policy {
@@ -107,6 +140,27 @@ func readJobs(file string, seed uint64) []job {
 			group = s.Name
 		}
 		jobs = append(jobs, job{s, seed + uint64(i), group})
+	}
+	return jobs
+}
+
+func percentages(list string) []float64 {
+	var out []float64
+	for s := range strings.SplitSeq(list, ",") {
+		if p, err := strconv.ParseFloat(s, 64); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func drawFamilies(families []string, of func(*rand.Rand, string) sim.Scenario, n int, stream, seed uint64) []job {
+	jobs := make([]job, 0, n)
+	for i := range n {
+		s := seed<<32 + stream<<24 + uint64(i)
+		r := rand.New(rand.NewPCG(s, stream)) //nolint:gosec // a simulation that can be repeated
+		sc := of(r, families[i%len(families)])
+		jobs = append(jobs, job{sc, s, sc.Name})
 	}
 	return jobs
 }

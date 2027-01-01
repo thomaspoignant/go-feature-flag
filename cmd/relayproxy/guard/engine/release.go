@@ -108,7 +108,9 @@ type Release struct {
 	// unrelated are the metrics of the incidents that went on without the new variation, on the current step.
 	unrelated []bool
 	// suspects are what the previous incidents of each metric say about the release, for all the steps.
-	suspects []suspect
+	suspects    []suspect
+	backgrounds []background // for each metric
+	well        bool         // the service was healthy for a moment since the new variation is served like now
 	// largest is how large the incidents that went on without the new variation became, for each metric.
 	largest []float64
 	healthy time.Duration // how long the service has been observed without an incident
@@ -161,6 +163,7 @@ func NewRelease(plan Plan, state State, tick time.Duration) *Release {
 		}
 	}
 	r.largest = make([]float64, len(metrics))
+	r.backgrounds = make([]background, len(metrics))
 	r.charges = make([]charge, len(metrics))
 	r.unrelated, r.suspects = make([]bool, len(metrics)), make([]suspect, len(metrics))
 	r.resume(r.state)
@@ -292,6 +295,7 @@ func (r *Release) Tick(o Observation) Decision {
 		}
 		r.lastData, r.seen = o.At, true
 	}
+	r.followBackground(o.At)
 	d := Decision{Next: r.state}
 	for _, m := range r.monitors {
 		d.Evidence = append(d.Evidence, m.evidence())
@@ -363,6 +367,7 @@ func (r *Release) observe(o Observation) bool {
 			r.checks[i].observe(o.At, due, r.plan)
 		}
 		m.observe(o.At, s, ph)
+		r.health[i].served = !r.exposed.IsZero()
 		if r.health[i].observe(o.At, s); r.health[i].sickSince.IsZero() {
 			m.remember(o.At, s)
 		}
@@ -575,9 +580,12 @@ func (r *Release) ramp(at time.Time, d *Decision) {
 		reason = fmt.Sprintf("only %.0f outcomes at %g%%, not enough to judge", r.samples, r.state.Percentage)
 	}
 	next, more := r.next()
+	usual := r.usualIncident()
 	switch {
 	case r.inState < r.plan.StepDuration:
 		d.Waiting = "observing the step"
+	case usual != "" && (!r.well || r.inState < r.plan.MaxStepDuration):
+		d.Waiting = "a service-wide incident, like those that the service has without the new variation: " + usual
 	case r.samples < r.plan.MinSamples &&
 		(r.inState < r.plan.MaxStepDuration || (r.samples == 0 && r.state.Percentage > silentStep)):
 		d.Waiting = fmt.Sprintf("%.0f outcomes of the new variation, %.0f are needed", r.samples, r.plan.MinSamples)

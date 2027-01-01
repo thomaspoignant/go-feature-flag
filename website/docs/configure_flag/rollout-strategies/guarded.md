@@ -258,6 +258,7 @@ Before each step a second, independent test compares the variations again. The p
 
 **The whole service is watched too.**
 A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back if the problem stops without the new variation and comes back with it, often enough to rule out a coincidence such as a job that runs every 5 minutes. Otherwise the release continues when the incident is over. If the service needs more than 10 minutes to recover, the relay proxy may not see that the release was the cause.
+Some services have short incidents all the time. The ones that start and end while nobody gets the new variation show what is usual for the service. Later incidents that are not much longer or deeper do not stop the release for long, worse ones are checked like any other. A relay proxy that restarts has to learn this again.
 
 **A few users can mislead.**
 At a small percentage, two slow users are enough to make a good variation look slow. When a difference of latency or conversion is proven but not large, the relay proxy checks it before the rollback. It withdraws the new variation for a moment (status `probing`), or shows it once to a few more users, never more than twice the current percentage and never above 50%. For a moment, the percentage can be between two steps.

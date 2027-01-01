@@ -15,6 +15,11 @@ func shop() sim.Service {
 
 func fast() sim.Setup { return sim.Setup{StepDuration: time.Minute} }
 
+func scraped(s sim.Setup) sim.Setup {
+	s.Scrape = 5 * time.Second
+	return s
+}
+
 func merge(a, b map[string]engine.Sample) map[string]engine.Sample {
 	out := map[string]engine.Sample{}
 	for name, s := range b {

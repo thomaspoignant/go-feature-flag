@@ -22,6 +22,8 @@ const (
 	healthMinNow  = 10
 	// slowShare is the share of slow requests that the health watches in the latency.
 	slowShare = 0.1
+	// drift is how many times larger the share of bad outcomes can become and still be normal.
+	drift = 1.5
 )
 
 // moment is a sample of both variations together, in the control fields.
@@ -37,10 +39,16 @@ type health struct {
 	temper    float64
 	minChange float64
 
-	window    []moment // the last seconds, the oldest first
-	past      Counts
-	pastAt    time.Time
+	window []moment // the last seconds, the oldest first
+	past   Counts
+	pastAt time.Time
+	// origin is the past before the new variation was served. What is normal may drift away from it, but not far: a
+	// service that degrades slowly would take each degradation for the next normal.
+	origin    Counts
+	served    bool
 	sickSince time.Time
+	// sick is the last time that the service was degraded: what is left of it does not become normal.
+	sick time.Time
 	// suspected is true while the release may have degraded the service: what it does now is not normal.
 	suspected bool
 
@@ -78,14 +86,18 @@ func (h *health) observe(at time.Time, s Sample) {
 	}
 	if h.symptom() == "" {
 		h.sickSince = time.Time{}
-	} else if h.sickSince.IsZero() {
-		h.sickSince = at
+	} else {
+		h.sick = at
+		if h.sickSince.IsZero() {
+			h.sickSince = at
+		}
 	}
 	if !h.suspected && !h.sickSince.IsZero() && at.Sub(h.sickSince) >= healthMemory {
-		h.past, h.sickSince = Counts{}, time.Time{} // it lasts for so long that it is the new normal
+		// it lasts for so long that it is the new normal
+		h.past, h.origin, h.sickSince, h.sick = Counts{}, Counts{}, time.Time{}, time.Time{}
 	}
 	for _, m := range h.window[:leaving] {
-		if h.sickSince.IsZero() && !h.suspected {
+		if h.sickSince.IsZero() && !h.suspected && m.at.After(h.sick) {
 			h.remember(m)
 		}
 	}
@@ -95,6 +107,9 @@ func (h *health) observe(at time.Time, s Sample) {
 func (h *health) remember(m moment) {
 	decay := math.Exp(-m.at.Sub(h.pastAt).Seconds() / healthMemory.Seconds())
 	h.pastAt = m.at
+	if !h.served || h.origin.ControlTotal < healthMinPast {
+		h.origin = h.origin.add(m.counts)
+	}
 	h.past = Counts{ControlTotal: h.past.ControlTotal*decay + m.counts.ControlTotal,
 		ControlBad: h.past.ControlBad*decay + m.counts.ControlBad}
 }
@@ -107,7 +122,7 @@ func (h *health) slower(s Sample) (float64, bool) {
 	}
 	if !slices.Equal(h.bounds, s.Bounds) {
 		h.bounds, h.learned, h.slow = slices.Clone(s.Bounds), make([]float64, len(s.Bounds)+1), -1
-		h.window, h.past, h.sickSince = nil, Counts{}, time.Time{}
+		h.window, h.past, h.origin, h.sickSince = nil, Counts{}, Counts{}, time.Time{}
 	}
 	var both []float64
 	for _, arm := range []Arm{s.Control, s.Treatment} {
@@ -143,12 +158,19 @@ func (h *health) accept() {
 	now := h.now()
 	more := math.Max(1, healthMinPast/math.Max(now.ControlTotal, 1))
 	h.past, h.sickSince = Counts{ControlTotal: now.ControlTotal * more, ControlBad: now.ControlBad * more}, time.Time{}
+	h.origin = h.past
 }
 
 // excess is how much the share of bad outcomes is above the past.
 func (h *health) excess() float64 { return h.now().ControlRate() - h.before() }
 
-func (h *health) before() float64 { return (h.past.ControlBad + 0.5) / (h.past.ControlTotal + 1) }
+func (h *health) before() float64 {
+	rate := func(c Counts) float64 { return (c.ControlBad + 0.5) / (c.ControlTotal + 1) }
+	if h.origin.ControlTotal < healthMinPast {
+		return rate(h.past)
+	}
+	return math.Min(rate(h.past), drift*rate(h.origin))
+}
 
 func (h *health) now() Counts {
 	now := Counts{}
@@ -204,11 +226,15 @@ func (h *health) symptom() string {
 	if !h.degraded(before, now) {
 		return ""
 	}
+	return h.describe(now.ControlRate())
+}
+
+func (h *health) describe(rate float64) string {
 	what := "failures"
 	if h.kind == KindLatency {
 		what = "slow requests"
 	}
-	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*now.ControlRate(), what, 100*before)
+	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*rate, what, 100*h.before())
 }
 
 func (h *health) degraded(before float64, now Counts) bool {
