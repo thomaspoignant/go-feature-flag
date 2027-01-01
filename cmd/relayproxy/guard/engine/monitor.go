@@ -23,7 +23,8 @@ type Sample struct {
 	Bounds    []float64 `json:"bounds,omitempty"`
 	// Users are the same outcomes, user by user, when the source knows them. Without them, a few users who are unlike the
 	// others cannot always be told from a harmful release. It is empty but not nil when the source knows the users, and
-	// none of these outcomes has one.
+	// none of these outcomes has one. For the errors they are all the requests, even if the arms count a user who fails
+	// once in a while, and the ones without a user are there too with User 0.
 	Users []Outcome `json:"-"`
 }
 
@@ -85,9 +86,15 @@ type monitor struct {
 
 	// conversion
 	visits visits
+	lag    lag
 	power  float64 // the evidence expected so far if lostConversions were lost
 
 	luck luck
+	// victims is only for the errors, since the step that began at stepped
+	victims victims
+	stepped time.Time
+	// crossovers are for the conversions, and for each measure of the latency
+	crossovers []crossover
 }
 
 type cut struct{ control, treatment int }
@@ -153,6 +160,8 @@ func (m *monitor) step() {
 		d.step()
 	}
 	m.luck.step()
+	m.victims.step(m.proof(m.victims.tally().fresh))
+	m.stepped = m.last
 }
 
 func (m *monitor) observe(at time.Time, s Sample, ph phase) {
@@ -168,6 +177,9 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	switch m.metric.Kind {
 	case KindErrors:
 		m.detectors[0].observe(at, counts(s), 1+m.metric.Tolerance)
+		if m.luck.known && ph.sinceStep >= m.plan.Settle {
+			m.victims.observe(s.Users, ph.percentage > 0)
+		}
 	case KindLatency:
 		m.observeLatency(at, s, ph)
 	case KindConversion:
@@ -191,12 +203,14 @@ func counts(s Sample) Counts {
 }
 
 func (m *monitor) observeConversion(at time.Time, s Sample, ph phase) {
+	m.lag.observe(ph, s.Treatment)
 	if s.Control.Total+s.Treatment.Total > 0 {
-		m.visits.remember(at, counts(s), m.metric.Delay)
+		m.visits.remember(at, counts(s), max(m.metric.Delay, m.lag.mean))
 	}
 	if ph.sinceStep < max(m.metric.Delay, m.plan.Settle) {
 		return // the users who just got the new variation did not have the time to convert
 	}
+	m.cross(s, ph, 1, func(o Outcome, _ int) float64 { return o.Bad })
 	expected, enough := m.visits.share()
 	if !enough {
 		return
@@ -250,7 +264,7 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 	if !slices.Equal(m.bounds, s.Bounds) {
 		m.bounds, m.history, m.cuts = slices.Clone(s.Bounds), make([]float64, len(s.Bounds)+1), nil
 		m.ledger = ledger{}
-		m.luck = luck{}
+		m.luck, m.crossovers = luck{}, nil
 		for _, d := range m.detectors {
 			d.forget() // the counts of different bounds do not add up
 		}
@@ -272,6 +286,9 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 			m.history[i] += b
 		}
 		m.history[len(m.bounds)] += s.Control.Total
+	}
+	if m.cuts != nil && ph.sinceStep >= m.plan.Settle {
+		m.cross(s, ph, 1+len(m.cuts), m.slowness)
 	}
 	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp ||
 		len(s.Control.Buckets) != len(m.bounds) || len(s.Treatment.Buckets) != len(m.bounds) {
@@ -357,6 +374,9 @@ func (m *monitor) chooseCuts() {
 		if c != m.cuts[i] {
 			m.detectors[i].forget() // the counts of two cuts do not add up
 			m.luck.forget(1 + i)
+			if 1+i < len(m.crossovers) {
+				m.crossovers[1+i] = crossover{}
+			}
 		}
 	}
 }
@@ -387,7 +407,7 @@ func (m *monitor) evidence() Evidence {
 			best = e
 		}
 	}
-	return best
+	return m.byUser(best)
 }
 
 func (m *monitor) judge(i int) Evidence {
@@ -395,13 +415,15 @@ func (m *monitor) judge(i int) Evidence {
 	s := d.suspicion()
 	e := Evidence{Metric: m.metric.Name, Kind: m.metric.Kind, Detail: m.details[i], Since: s.since, Counts: s.counts,
 		log: d.evidence(), suspicion: s.log}
-	e.OneIn = math.Exp(math.Min(e.log, 600)) / float64(len(m.detectors))
+	e.OneIn = oneIn(e.log) / float64(len(m.detectors))
 	if e.log >= m.threshold {
 		v := m.verdict(i, s)
 		e.conclude, e.tolerable, e.local, e.detector = v == harmful, v != harmful, v == local, i
 	}
 	return e
 }
+
+func oneIn(log float64) float64 { return math.Exp(math.Min(log, 600)) }
 
 // remember keeps the outcomes of both variations together. The ones of a service-wide incident would only blur them.
 func (m *monitor) remember(at time.Time, s Sample) {
@@ -458,7 +480,8 @@ func (m *monitor) verdict(i int, r run) verdict {
 	if m.luck.known && m.metric.Kind != KindErrors {
 		strangers := m.strangers(i)
 		switch unlucky := m.unlucky(i); {
-		case unlucky >= unluckyProof:
+		case unlucky >= unluckyProof, unlucky >= unluckyMuch && m.metric.Kind == KindLatency &&
+			c.TreatmentRate()-c.ControlRate() >= muchSlower:
 			return harmful
 		case strangers == nil && unlucky < unluckyEnough:
 			return harmless
@@ -466,6 +489,11 @@ func (m *monitor) verdict(i int, r run) verdict {
 			return local
 		}
 		c = *strangers
+	}
+	if m.luck.known && m.metric.Kind == KindErrors {
+		if _, proof := m.harmed(); proof < unluckyEnough && m.victims.few() {
+			return local // a user who always fails
+		}
 	}
 	start := r.since.Add(-time.Nanosecond)
 	with, before := window{start, m.last}, window{start.Add(-ledgerPast), start}
@@ -476,10 +504,13 @@ func (m *monitor) verdict(i int, r run) verdict {
 }
 
 // The evidence against the luck of the draw is a second opinion about what a detector or a check has already found:
-// unluckyEnough makes it doubtful, one chance in 20, and unluckyProof rules it out, one in 55.
+// unluckyEnough makes it doubtful, one chance in 20, and unluckyProof rules it out, one in 400: who got the new
+// variation is also what made the detector find something. In between a trial tells.
+// When most of the requests get slow it takes less: it is too much for the devices of a few users.
 const (
 	unluckyEnough = 3.0
-	unluckyProof  = 4.0
+	unluckyMuch   = 3.0
+	unluckyProof  = 6.0
 )
 
 // lucky is true when the source knows the users, and who got the new variation can explain what the new one looks like.

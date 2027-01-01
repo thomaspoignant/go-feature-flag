@@ -257,11 +257,14 @@ The percentage goes up when `stepDuration` is over, `minSamples` outcomes were s
 Before each step a second, independent test compares the variations again. The percentage never goes up while the new variation looks worse. If it still looks worse after two more `stepDuration` for errors, or three `maxStepDuration` for latency and conversion, the release is rolled back. A difference that comes and goes gets twice this time. The wait is only in memory: a relay proxy that restarts begins it again, so frequent restarts can keep such a release at its percentage.
 
 **The whole service is watched too.**
-A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back only if the problem stops and comes back with the new variation. Otherwise the release continues when the incident is over.
+A new variation can hurt everybody, for example when it overloads a shared database. If the whole service degrades, the relay proxy withdraws the new variation for a moment (status `probing`). It rolls back if the problem stops without the new variation and comes back with it, often enough to rule out a coincidence such as a job that runs every 5 minutes. Otherwise the release continues when the incident is over. If the service needs more than 10 minutes to recover, the relay proxy may not see that the release was the cause.
 
 **A few users can mislead.**
 At a small percentage, two slow users are enough to make a good variation look slow. When a difference of latency or conversion is proven but not large, the relay proxy checks it before the rollback. It withdraws the new variation for a moment (status `probing`), or shows it once to a few more users, never more than twice the current percentage and never above 50%. For a moment, the percentage can be between two steps.
 With traces, the relay proxy also compares the users and not only the requests, so it makes fewer mistakes than with Prometheus.
+
+**Too few users to tell.**
+With traces, a release can look worse and have too few users to prove it or to rule it out. It is then **held, without a time limit**: nobody else gets the new variation, which is withdrawn from time to time to compare the same users with and without it. `GET /admin/v1/guard/releases` says what it is waiting for. You can [stop or finish the release](#after-the-release) yourself at any moment.
 
 **A silent variation is a problem.**
 A variation that crashes may not report any error. If it stops reporting while the old one still does, it is rolled back.
@@ -290,7 +293,7 @@ A finished release does not move anymore, you can remove `guardedRollout` from t
 | Prometheus or the traces stop during the release                | The percentage is held after `blindAfter`. It is rolled back after `rollbackWhenBlind`, if you set it.                                     |
 | One metric cannot be read but the others can                    | The percentage does not move until every metric gives data again. A rollback is still possible with the others.                           |
 | The relay proxy stops                                           | The flag stays on the last approved percentage. **Nobody watches the release** until a relay proxy with `guard` enabled runs again.         |
-| The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again.                                                                              |
+| The relay proxy restarts                                        | It resumes from the `state` of the file, and measures again. What made a release look suspicious is forgotten.                                                                              |
 | The flag file cannot be written                                 | The percentage does not move. A rollback is retried every second, but **the new variation is still served** until it is written.            |
 | Somebody edits the file at the same time                        | The decision is applied to the new content. With the `file` retriever, an edit saved within the same microseconds as a decision can be lost. |
 | Somebody changes `guardedRollout` during the release            | It continues from the same step with the new settings, and measures again.                                                                 |

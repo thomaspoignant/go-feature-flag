@@ -24,6 +24,7 @@ const (
 
 // trialOf puts what a check found on trial.
 func (r *Release) trialOf(i int, d difference, e Evidence) *trial {
+	e.detector = d.detector(r.monitors[i])
 	e.Counts, e.Since = d.counts, r.checks[i].blocks[0].from
 	if e.Kind == KindLatency {
 		e.Detail = fmt.Sprintf("requests slower than %gs", r.checks[i].bounds[d.bound])
@@ -91,6 +92,9 @@ func (r *Release) harmlessFor(i int, d difference) bool {
 	if r.innocent(i, d.counts) {
 		return true
 	}
+	if m := r.monitors[i]; m.paired(d.detector(m)) {
+		return false // more users do not dilute the few ones who make the difference, trials compare them with themselves
+	}
 	s := r.second
 	switch {
 	case !s.asked || s.metric != i:
@@ -108,6 +112,9 @@ func (d difference) gap() float64 { return math.Abs(d.counts.TreatmentRate() - d
 // confirmed is true when the new users show the same difference, and who they are does not explain it.
 func (r *Release) confirmed(i int, d difference) bool {
 	m := r.monitors[i]
+	if m.paired(d.detector(m)) && m.unlucky(d.detector(m)) < unluckyProof {
+		return false
+	}
 	return r.second.asked && !r.second.answered && r.second.metric == i && r.sameOpinion(d) && !m.lucky(d.detector(m))
 }
 

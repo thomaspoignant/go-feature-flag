@@ -44,14 +44,19 @@ func TestTheUsersAreTheSameOutcomes(t *testing.T) {
 		w := sim.NewWorld(s, 1)
 		w.PerUser = perUser
 		for range 20 {
-			for name, sample := range w.Step(0, time.Second, 50).Samples {
-				if !perUser || name == "errors" {
+			tick := w.Step(0, time.Second, 50)
+			for name, sample := range tick.Samples {
+				if !perUser {
 					assert.Empty(t, sample.Users, name)
 					continue
 				}
 				total, bad := 0.0, 0.0
 				for _, o := range sample.Users {
 					total, bad = total+o.Total, bad+o.Bad
+				}
+				if name == "errors" { // a failing user is not counted again for a while, but all the requests are there
+					assert.Equal(t, tick.Control+tick.Treatment, total, name)
+					continue
 				}
 				assert.Equal(t, sample.Control.Total+sample.Treatment.Total, total, name)
 				assert.Equal(t, sample.Control.Bad+sample.Treatment.Bad, bad, name)

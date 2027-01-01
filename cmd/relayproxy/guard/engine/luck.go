@@ -80,3 +80,13 @@ func (l *luck) evidence(measure int, sign float64) float64 {
 	}
 	return max(l.whole[measure].evidence(sign), l.recent[measure].evidence(sign))
 }
+
+// sums are the outcomes of the users in the current step.
+func (l *luck) sums(measure int) Counts {
+	if measure >= len(l.whole) {
+		return Counts{}
+	}
+	before, after, _ := l.whole[measure].drawn()
+	return Counts{ControlTotal: before.total, ControlBad: before.value,
+		TreatmentTotal: after.total, TreatmentBad: after.value}
+}

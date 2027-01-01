@@ -26,6 +26,9 @@ type users struct {
 	past     excess // of the previous steps
 }
 
+// representative is how many users with as many visits as each other have to show how much users differ.
+const representative = 30
+
 // maxUsers is how many users are remembered, about 60 bytes each. Above it, half of them are forgotten: which ones only
 // depends on their identifier, so the others are a fair sample.
 const maxUsers = 20_000
@@ -101,6 +104,11 @@ func (u *users) drawn() (before, after seen, share float64) {
 func (u *users) step() {
 	before, after, share := u.drawn()
 	if after.total == 0 {
+		// Nobody had the new variation. The users who get it next are not to be found in the old one too.
+		for id, t := range u.known {
+			t.before = seen{}
+			u.known[id] = t
+		}
 		return
 	}
 	now, average := u.draw(before, after, share), before.add(after).rate()
@@ -136,6 +144,7 @@ func (u *users) draw(before, after seen, share float64) excess {
 
 // compare assumes that the users of the new variation differ from each other as much as the ones of the old variation.
 // The harm does not hide itself in the variance: a few users are enough when they are unlike all the others.
+// It takes enough of them: a few users do not tell how unlike the others can be. Many visits of one user are one user.
 func (u *users) compare(before, after seen) excess {
 	average := before.rate()
 	var squares, weights, most, heaviest, newWeights float64
@@ -149,7 +158,7 @@ func (u *users) compare(before, after seen) excess {
 		heaviest = math.Max(heaviest, t.after.total)
 		newWeights += t.after.total * t.after.total
 	}
-	if weights == 0 || after.total == 0 {
+	if weights == 0 || after.total == 0 || before.total*before.total < representative*weights {
 		return excess{}
 	}
 	return excess{sum: after.rate() - average, jump: most * heaviest / after.total,

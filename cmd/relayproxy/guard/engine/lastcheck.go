@@ -141,17 +141,28 @@ func (l *lastCheck) worse(minSamples float64) difference {
 		chance := l.chance(c)
 		certain := chance < lastCheckChance || l.score(c) > lastCheckScore
 		if certain || (c.TreatmentTotal < minSamples && chance < doubtfulChance) {
-			detail, name := "", l.metric.Name
-			if l.bounds != nil {
-				detail = fmt.Sprintf(" slower than %gs", l.bounds[i])
-			}
-			text := fmt.Sprintf("%s%s: %.2f%% (%.0f of %.0f) with the new variation, %.2f%% (%.0f of %.0f) with the old one",
-				name, detail, 100*c.TreatmentRate(), c.TreatmentBad, c.TreatmentTotal,
-				100*c.ControlRate(), c.ControlBad, c.ControlTotal)
-			return difference{text, certain, l.bounds != nil, i, c}
+			return difference{l.describe(i, c), certain, l.bounds != nil, i, c}
 		}
 	}
 	return difference{}
+}
+
+func (l *lastCheck) describe(bound int, c Counts) string {
+	detail := ""
+	if l.bounds != nil {
+		detail = fmt.Sprintf(" slower than %gs", l.bounds[bound])
+	}
+	return fmt.Sprintf("%s%s: %.2f%% (%.0f of %.0f) with the new variation, %.2f%% (%.0f of %.0f) with the old one",
+		l.metric.Name, detail, 100*c.TreatmentRate(), c.TreatmentBad, c.TreatmentTotal,
+		100*c.ControlRate(), c.ControlBad, c.ControlTotal)
+}
+
+// difference is the one of other counts than the last ones, beyond the tolerance or empty.
+func (l *lastCheck) difference(c Counts) difference {
+	if !l.beyondTolerance(c) {
+		return difference{}
+	}
+	return difference{text: l.describe(0, c), certain: true, counts: c}
 }
 
 // limit is the worst rate that is tolerated for the new variation.

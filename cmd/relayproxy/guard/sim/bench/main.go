@@ -30,6 +30,7 @@ func main() {
 	perUser := flag.Bool("traces", false, "telemetry from traces that carry the user, instead of counters")
 	harsh := flag.Bool("harsh", false, "draw the harsher catalogue")
 	people := flag.Bool("people", false, "draw the catalogue of users who are unlike each other")
+	tough := flag.Bool("tough", false, "draw the catalogue of what is easy to blame or to miss")
 	relays := flag.Int("relays", 1, "number of controllers that run the release")
 	restart := flag.Duration("restart", 0, "restart a controller that long after the first probe")
 	skew := flag.Duration("skew", 0, "how much the clock of each controller is ahead of the next one")
@@ -46,7 +47,7 @@ func main() {
 	if *scenarios != "" {
 		jobs = readJobs(*scenarios, *seed)
 	} else {
-		jobs = drawJobs(*harsh, *people, *healthy, *faulty, *seed)
+		jobs = drawJobs(*harsh, *people, *tough, *healthy, *faulty, *seed)
 	}
 	results := make([]sim.Result, len(jobs))
 	var wg sync.WaitGroup
@@ -105,7 +106,7 @@ func readJobs(file string, seed uint64) []job {
 	return jobs
 }
 
-func drawJobs(harsh, people bool, healthy, faulty int, seed uint64) []job {
+func drawJobs(harsh, people, tough bool, healthy, faulty int, seed uint64) []job {
 	healthyOf, faultyOf, faults := sim.Healthy, sim.Faulty, sim.Faults
 	if harsh {
 		healthyOf, faultyOf, faults = sim.HarshHealthy, sim.HarshFaulty, sim.HarshFaults
@@ -113,12 +114,20 @@ func drawJobs(harsh, people bool, healthy, faulty int, seed uint64) []job {
 	if people {
 		healthyOf, faultyOf, faults = sim.PeopleHealthy, sim.PeopleFaulty, sim.HarshFaults
 	}
+	if tough {
+		healthyOf, faultyOf, faults = sim.PeopleHealthy, sim.ToughFaulty, sim.ToughFaults
+	}
 	draw := func(s, stream uint64) *rand.Rand {
 		return rand.New(rand.NewPCG(s, stream)) //nolint:gosec // a simulation that can be repeated
 	}
 	jobs := make([]job, 0, healthy+faulty*len(faults))
 	for i := range healthy {
 		s := seed<<32 + uint64(i)
+		if tough {
+			family := sim.ToughHarmless[i%len(sim.ToughHarmless)]
+			jobs = append(jobs, job{sim.ToughHealthy(draw(s, 1), family), s, "healthy " + family})
+			continue
+		}
 		jobs = append(jobs, job{healthyOf(draw(s, 1)), s, "healthy"})
 	}
 	for f, family := range faults {

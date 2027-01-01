@@ -64,13 +64,18 @@ func (r *Release) doubt(at time.Time, d *Decision) bool {
 
 // try starts a trial if it can tell something.
 func (r *Release) try(at time.Time, d *Decision, t *trial) bool {
-	m := r.monitors[t.monitor]
 	if r.acquitted[t.monitor] || r.trials[t.monitor] >= trialsPerStep {
 		return false
 	}
+	return r.withdrawFor(at, d, t)
+}
+
+// withdrawFor withdraws the new variation if it can tell if what was found is a harm.
+func (r *Release) withdrawFor(at time.Time, d *Decision, t *trial) bool {
+	m := r.monitors[t.monitor]
 	t.claim, t.with = claim(t.evidence.Counts), window{t.evidence.Since.Add(-time.Nanosecond), at}
 	outcomes := m.crowd.rate(m.tick.Seconds()) * 2 * r.plan.Probe.Seconds()
-	if m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
+	if !m.paired(t.evidence.detector) && m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
 		return false
 	}
 	r.proposed.trial = t
@@ -99,6 +104,16 @@ func (r *Release) questionable(i int, c Counts) bool {
 	}
 }
 
+// enoughCrossed is the evidence that it takes when the users are compared with themselves: all the trials had their
+// chance, and before the end of this one each tick has its own.
+func enoughCrossed(trials int, over bool) float64 {
+	enough := crossedProof + math.Log(math.Max(float64(trials), 1))
+	if !over {
+		enough += crossedEarly
+	}
+	return enough
+}
+
 // judge ends the trial when the service with and without the new variation is known well enough.
 func (r *Release) judge(at time.Time, d *Decision) {
 	t := r.trial
@@ -116,6 +131,12 @@ func (r *Release) judge(at time.Time, d *Decision) {
 	support := m.ledger.support(t.claim, t.with, without, t.column)
 	acquitted := max(support, m.ledger.support(t.claim*smallerClaim, t.with, without, t.column)) <= -trialAcquits
 	over := r.inState >= r.trialTime(m)+m.delayed()
+	if m.paired(t.evidence.detector) {
+		// the visits of a user are not independent, only the users are
+		support, acquitted = m.crossed(t.evidence.detector, over)
+		convinced = enoughCrossed(r.trials[t.monitor], over)
+		doubt = convinced
+	}
 	switch {
 	case support >= convinced || (over && support > doubt) || (over && t.proven && !acquitted):
 		d.Cause = &t.evidence

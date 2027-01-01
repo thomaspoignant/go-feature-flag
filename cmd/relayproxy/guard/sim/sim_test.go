@@ -3,6 +3,7 @@ package sim_test
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,6 +184,14 @@ func TestCatalogues(t *testing.T) {
 			assert.NotEmpty(t, s.Effects)
 		}
 	}
+	for _, family := range sim.ToughHarmless {
+		assert.False(t, sim.ToughHealthy(rng, family).Harmful)
+	}
+	for _, family := range sim.ToughFaults {
+		s := sim.ToughFaulty(rng, family)
+		assert.True(t, s.Harmful)
+		assert.Equal(t, family, s.Name)
+	}
 	assert.Panics(t, func() { sim.Faulty(rng, "unknown") })
 }
 
@@ -213,4 +222,93 @@ func TestSkewedWriterDies(t *testing.T) {
 			assert.GreaterOrEqual(t, undone, 24)
 		})
 	}
+}
+
+// An effect can build up, fade out, leave something behind and come back.
+func TestEffectsOverTime(t *testing.T) {
+	second := func(n float64) sim.Duration { return sim.Duration(n * float64(time.Second)) }
+	tests := []struct {
+		name   string
+		effect sim.Effect
+		// want is the share of failures after 5, 25, 45 and 95 seconds. It is served until the 40th second.
+		want [4]float64
+	}{
+		{"at once", sim.Effect{Errors: 1}, [4]float64{1, 1, 0, 0}},
+		{"builds up", sim.Effect{Errors: 1, Buildup: second(20)}, [4]float64{0.2, 0.7, 0, 0}},
+		{"recovers", sim.Effect{Errors: 1, Recovery: second(20)}, [4]float64{1, 1, 0.8, 0.06}},
+		{"partly", sim.Effect{Errors: 1, Recovery: second(5), Lasting: 0.5}, [4]float64{1, 1, 0.7, 0.5}},
+		{"periodic", sim.Effect{Errors: 1, Period: second(20), Duration: second(8)}, [4]float64{1, 1, 0, 0}},
+		{"periodic, in between", sim.Effect{Errors: 1, At: second(10), Period: second(20), Duration: second(8)}, [4]float64{0, 0, 0, 0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := shop()
+			s.RPS, s.ErrorRate = 2000, 0
+			tt.effect.Shared = true
+			w := sim.NewWorld(sim.Scenario{Service: s, Harmful: true, Effects: []sim.Effect{tt.effect}}, 1)
+			got := [4]float64{}
+			for second := range 96 {
+				percentage := 50.0
+				if second >= 40 {
+					percentage = 0
+				}
+				errors := w.Step(time.Duration(second)*time.Second, time.Second, percentage).Samples["errors"]
+				for i, at := range []int{5, 25, 45, 95} {
+					if second == at {
+						got[i] = (errors.Control.Bad + errors.Treatment.Bad) / (errors.Control.Total + errors.Treatment.Total)
+					}
+				}
+			}
+			assert.InDeltaSlice(t, tt.want[:], got[:], 0.1)
+		})
+	}
+}
+
+// What was missed or blamed by mistake: see tough.go.
+func TestTough(t *testing.T) {
+	tests := []struct {
+		family string
+		undone [2]int // out of 8
+	}{
+		{"unlike", [2]int{0, 0}}, {"flapping", [2]int{0, 0}},
+		{"spiral", [2]int{5, 8}}, {"minority", [2]int{4, 8}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.family, func(t *testing.T) {
+			t.Parallel()
+			setup, undone := fast(), 0
+			setup.PerUser = true
+			for i := range uint64(8) {
+				rng := rand.New(rand.NewPCG(i, 7))
+				var s sim.Scenario
+				if slices.Contains(sim.ToughHarmless, tt.family) {
+					s = sim.ToughHealthy(rng, tt.family)
+				} else {
+					s = sim.ToughFaulty(rng, tt.family)
+				}
+				s.Service.RPS = min(s.Service.RPS, 60)
+				if sim.Run(s, setup, sim.NewGuarded(setup), i, time.Hour, nil).RolledBack {
+					undone++
+				}
+			}
+			assert.GreaterOrEqual(t, undone, tt.undone[0])
+			assert.LessOrEqual(t, undone, tt.undone[1])
+		})
+	}
+}
+
+// Conversions that come later than the delay of the metric count for the few users who are left with the old variation,
+// when the new one is served to most of them again: it is not a harm.
+func TestLateConversionsAfterAnIncident(t *testing.T) {
+	setup, done := fast(), 0
+	setup.PerUser = true
+	s := sim.ToughHealthy(rand.New(rand.NewPCG(6, 7)), "flapping")
+	s.Service.RPS = 60
+	assert.Greater(t, time.Duration(s.Service.ConversionDelay), 45*time.Second)
+	for i := range uint64(10) {
+		if sim.Run(s, setup, sim.NewGuarded(setup), i, time.Hour, nil).Completed {
+			done++
+		}
+	}
+	assert.GreaterOrEqual(t, done, 7)
 }

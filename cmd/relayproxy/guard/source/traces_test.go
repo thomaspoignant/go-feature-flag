@@ -191,9 +191,7 @@ func TestTraces_Attribution(t *testing.T) {
 				b.send(s)
 			}
 			o := b.poll(tt.wait)
-			m := o.Samples["m"]
-			m.Users = nil // see TestTraces_Users
-			o.Samples["m"] = m
+			o.Samples["m"] = withoutUsers(o.Samples["m"])
 			assert.Equal(t, map[string]engine.Sample{"m": tt.want}, o.Samples)
 			assert.Equal(t, tt.counts, [2]engine.Exposures{*o.Exposures, *o.Reports})
 
@@ -203,6 +201,12 @@ func TestTraces_Attribution(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutUsers leaves the arms, see TestTraces_Users.
+func withoutUsers(s engine.Sample) engine.Sample {
+	s.Users = nil
+	return s
 }
 
 func TestTraces_PerUser(t *testing.T) {
@@ -233,7 +237,7 @@ func TestTraces_PerUser(t *testing.T) {
 		b.poll(tt.after)
 		tt.do()
 		o := b.poll(2 * time.Second)
-		assert.Equal(t, arms(0, 0, tt.total, tt.bad), o.Samples["m"], tt.name)
+		assert.Equal(t, arms(0, 0, tt.total, tt.bad), withoutUsers(o.Samples["m"]), tt.name)
 		assert.Equal(t, tt.timed, o.Samples["latency"].Treatment.Total, tt.name)
 		assert.Equal(t, tt.reported, o.Reports.Treatment, tt.name)
 	}
@@ -264,7 +268,22 @@ func TestTraces_Users(t *testing.T) {
 	for _, o := range samples["latency"].Users {
 		assert.Positive(t, o.Seconds)
 	}
-	assert.Empty(t, samples["errors"].Users, "nobody reads them")
+	for range 2 {
+		next++
+		r := root(evaluated("b", "w"))
+		r.Attributes = attrs("http.response.status_code", 500)
+		b.send(export("web", next, r))
+	}
+	visit("b", "")
+	failed, all := b.poll(2 * time.Second).Samples["errors"], map[uint64]engine.Outcome{}
+	assert.Equal(t, 1.0, failed.Treatment.Bad, "a failing user is counted once")
+	for _, o := range failed.Users {
+		sum := all[o.User]
+		all[o.User] = engine.Outcome{Treatment: o.Treatment, Total: sum.Total + o.Total, Bad: sum.Bad + o.Bad}
+	}
+	assert.Equal(t, engine.Outcome{Treatment: true, Total: 1}, all[0], "nobody knows this user")
+	delete(all, 0)
+	assert.Equal(t, []engine.Outcome{{Treatment: true, Total: 2, Bad: 2}}, slices.Collect(maps.Values(all)), "all their requests")
 
 	assert.Empty(t, b.poll(time.Minute).Samples["m"].Users)
 	for range 5 {
@@ -347,7 +366,7 @@ func TestTraces_OpenTelemetryDemo(t *testing.T) {
 				}
 			}
 			o := b.poll(2 * time.Second)
-			assert.Equal(t, arms(0, 0, tt.bad, tt.bad), o.Samples["m"])
+			assert.Equal(t, arms(0, 0, tt.bad, tt.bad), withoutUsers(o.Samples["m"]))
 			assert.Equal(t, engine.Exposures{Treatment: 2}, *o.Exposures, "one exposure per trace")
 			assert.Equal(t, engine.Exposures{Treatment: 2}, *o.Reports)
 		})
@@ -360,7 +379,7 @@ func TestTraces_OpenTelemetryDemo(t *testing.T) {
 			r.Attributes = attrs("http.response.status_code", 422)
 			r.Status = &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR}
 			b.send(export("browser", 1, r))
-			assert.Equal(t, arms(0, 0, 1, 1), b.poll(2 * time.Second).Samples["m"])
+			assert.Equal(t, arms(0, 0, 1, 1), withoutUsers(b.poll(2 * time.Second).Samples["m"]))
 		}
 	})
 }
@@ -436,7 +455,7 @@ func TestTraces_JSON(t *testing.T) {
 			w := post(b.traces, "application/json; charset=utf-8", "", fmt.Appendf(nil, body, tt.parent))
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.JSONEq(t, `{}`, w.Body.String())
-			assert.Equal(t, tt.want, b.poll(2 * time.Second).Samples["m"])
+			assert.Equal(t, tt.want, withoutUsers(b.poll(2 * time.Second).Samples["m"]))
 		})
 	}
 
@@ -446,7 +465,7 @@ func TestTraces_JSON(t *testing.T) {
 		r := export("web", 1, root())
 		r.ScopeSpans[0].Spans[0].TraceId = []byte("\x5b\x8e\xff\xf7\x98\x03\x81\x03\xd2\x69\xb6\x33\x81\x3f\xc6\x0c")
 		b.send(r)
-		assert.Equal(t, arms(0, 0, 1, 1), b.poll(2 * time.Second).Samples["m"])
+		assert.Equal(t, arms(0, 0, 1, 1), withoutUsers(b.poll(2 * time.Second).Samples["m"]))
 	})
 }
 

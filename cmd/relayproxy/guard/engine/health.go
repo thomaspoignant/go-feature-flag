@@ -41,6 +41,8 @@ type health struct {
 	past      Counts
 	pastAt    time.Time
 	sickSince time.Time
+	// suspected is true while the release may have degraded the service: what it does now is not normal.
+	suspected bool
 
 	// What is slow is decided once, or the past and the present would not measure the same thing.
 	bounds  []float64
@@ -79,11 +81,11 @@ func (h *health) observe(at time.Time, s Sample) {
 	} else if h.sickSince.IsZero() {
 		h.sickSince = at
 	}
-	if !h.sickSince.IsZero() && at.Sub(h.sickSince) >= healthMemory {
+	if !h.suspected && !h.sickSince.IsZero() && at.Sub(h.sickSince) >= healthMemory {
 		h.past, h.sickSince = Counts{}, time.Time{} // it lasts for so long that it is the new normal
 	}
 	for _, m := range h.window[:leaving] {
-		if h.sickSince.IsZero() {
+		if h.sickSince.IsZero() && !h.suspected {
 			h.remember(m)
 		}
 	}
@@ -136,6 +138,13 @@ func (h *health) slower(s Sample) (float64, bool) {
 	return total - both[h.slow], true
 }
 
+// accept makes what happens now the new normal.
+func (h *health) accept() {
+	now := h.now()
+	more := math.Max(1, healthMinPast/math.Max(now.ControlTotal, 1))
+	h.past, h.sickSince = Counts{ControlTotal: now.ControlTotal * more, ControlBad: now.ControlBad * more}, time.Time{}
+}
+
 // excess is how much the share of bad outcomes is above the past.
 func (h *health) excess() float64 { return h.now().ControlRate() - h.before() }
 
@@ -147,6 +156,19 @@ func (h *health) now() Counts {
 		now = now.add(m.counts)
 	}
 	return now
+}
+
+// blur is how long an incident of this size can last before it is noticed: a large one is, almost at once. It is how
+// well its start and its end are known.
+func (h *health) blur(excess float64) time.Duration {
+	before, total := h.before(), h.now().ControlTotal
+	for d := time.Second; d < healthWindow; d += time.Second {
+		more := excess * float64(d) / float64(healthWindow)
+		if h.degraded(before, Counts{ControlTotal: total, ControlBad: total * (before + more)}) {
+			return d
+		}
+	}
+	return healthWindow
 }
 
 // cured is true when an incident, that added excess to the share of bad outcomes, is over.
@@ -179,17 +201,27 @@ func (h *health) symptom() string {
 		return ""
 	}
 	now, before := h.now(), h.before()
-	rate := now.ControlRate()
-	if rate < 2.5*before || rate-before < math.Max(0.03, 4*h.minChange) {
-		return ""
-	}
-	// log-likelihood ratio of a Poisson count: is the excess more than noise?
-	if now.ControlBad*math.Log(rate/before)-now.ControlTotal*(rate-before) < healthEvidence*h.temper {
+	if !h.degraded(before, now) {
 		return ""
 	}
 	what := "failures"
 	if h.kind == KindLatency {
 		what = "slow requests"
 	}
-	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*rate, what, 100*before)
+	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*now.ControlRate(), what, 100*before)
+}
+
+func (h *health) degraded(before float64, now Counts) bool {
+	rate := now.ControlRate()
+	if rate < 2.5*before || rate-before < math.Max(0.03, 4*h.minChange) {
+		return false
+	}
+	// log-likelihood ratio of a Poisson count: is the excess more than noise?
+	return now.ControlBad*math.Log(rate/before)-now.ControlTotal*(rate-before) >= healthEvidence*h.temper
+}
+
+// bad is true when the last tick was closer to an incident than to the past.
+func (h *health) bad(excess float64) bool {
+	last := h.window[len(h.window)-1].counts
+	return last.ControlRate()-h.before() > excess/2
 }

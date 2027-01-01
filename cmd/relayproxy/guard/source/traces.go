@@ -304,9 +304,7 @@ func (s *traceSource) reset() {
 	s.exposures, s.reports = engine.Exposures{}, engine.Exposures{}
 	for _, m := range s.metrics {
 		m.sample = engine.Sample{}
-		if m.kind != engine.KindErrors {
-			m.sample.Users = []engine.Outcome{}
-		}
+		m.sample.Users = []engine.Outcome{}
 		if m.kind == engine.KindLatency {
 			m.sample.Bounds = slices.Clone(durationBounds)
 			m.sample.Control.Buckets = make([]float64, len(durationBounds))
@@ -356,6 +354,16 @@ func (m *traceMetric) record(now time.Time, t *trace, o *outcome, treatment bool
 	a := &m.sample.Control
 	if treatment {
 		a = &m.sample.Treatment
+	}
+	if m.kind == engine.KindErrors {
+		all := engine.Outcome{User: user, Treatment: treatment, Total: 1}
+		if o.failed {
+			all.Bad = 1
+		}
+		if t.rank >= len(userAttributes) {
+			all.User = 0
+		}
+		m.sample.Users = append(m.sample.Users, all)
 	}
 	if m.kind != engine.KindConversion && now.Before(m.users[user]) {
 		return

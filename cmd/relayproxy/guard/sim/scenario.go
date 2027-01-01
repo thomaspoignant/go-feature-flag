@@ -62,6 +62,13 @@ type Effect struct {
 	// suffer.
 	FromLoad float64 `json:"fromLoad"`
 	Shared   bool    `json:"shared"`
+	// Buildup is how long the effect takes to be felt while it is caused, and Recovery how long it takes to fade out
+	// afterwards, like a queue that fills up. Lasting is the share of it that never fades out.
+	Buildup  Duration `json:"buildup,omitempty"`
+	Recovery Duration `json:"recovery,omitempty"`
+	Lasting  float64  `json:"lasting,omitempty"`
+	// Period repeats the effect: it starts again that long after it started. Duration is how long it lasts each time.
+	Period Duration `json:"period,omitempty"`
 	// Share of the users that are affected, 0 is everybody.
 	Share float64 `json:"share"`
 	// Only restricts the effect to OnlyAnonymous or OnlyNew users, empty is everybody.

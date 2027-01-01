@@ -55,6 +55,7 @@ type World struct {
 	ids      uint64
 	speeds   float64
 	later    []conversion
+	levels   []level // one per effect
 	now      time.Duration
 	// PerUser counts a failing user once, see Setup.
 	PerUser bool
@@ -64,7 +65,8 @@ type World struct {
 
 // NewWorld draws the users of the service.
 func NewWorld(s Scenario, seed uint64) *World {
-	w := &World{scenario: s, rng: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))} //nolint:gosec // a simulation
+	w := &World{scenario: s, levels: make([]level, len(s.Effects)),
+		rng: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))} //nolint:gosec // a simulation
 	w.speeds = s.Service.UserSpeed
 	if w.speeds == 0 {
 		w.speeds = 0.2
@@ -246,6 +248,7 @@ func (w *World) Step(since time.Duration, dt time.Duration, percentage float64) 
 	}
 	w.convert(&t.conversion)
 	if w.PerUser {
+		t.errors.Users = known(t.errors.Users, w.visited)
 		t.latency.Users, t.conversion.Users = known(t.latency.Users, w.timed), known(t.conversion.Users, w.visited)
 	}
 	out.Samples = map[string]engine.Sample{
@@ -264,6 +267,24 @@ func known(users []engine.Outcome, by engine.Identified) []engine.Outcome {
 	return users
 }
 
+// level is how much an effect that builds up is felt.
+type level struct{ now, most float64 }
+
+func (l *level) move(e Effect, cause float64, dt time.Duration) float64 {
+	toward, slowness := cause, time.Duration(e.Buildup)
+	if cause < l.now {
+		toward, slowness = max(cause, l.most*e.Lasting), time.Duration(e.Recovery)
+	}
+	if slowness > 0 {
+		toward = l.now + (toward-l.now)*(1-math.Exp(-dt.Seconds()/slowness.Seconds()))
+	}
+	l.now, l.most = toward, max(l.most, toward)
+	if l.now < 0.01 {
+		return 0
+	}
+	return l.now
+}
+
 // activeEffect is an effect that happens now, with a strength from 0 to 1.
 type activeEffect struct {
 	Effect
@@ -277,8 +298,11 @@ func (w *World) conditions(since, dt time.Duration, percentage float64) (traffic
 	if sc.Swing > 0 && sc.SwingPeriod > 0 {
 		traffic *= 1 + sc.Swing*math.Sin(2*math.Pi*since.Seconds()/time.Duration(sc.SwingPeriod).Seconds())
 	}
-	for _, e := range sc.Effects {
+	for i, e := range sc.Effects {
 		f := e.strengthAt(since, percentage)
+		if e.Buildup > 0 || e.Recovery > 0 {
+			f = w.levels[i].move(e, f, dt)
+		}
 		if f <= 0 {
 			continue
 		}
@@ -356,6 +380,16 @@ func (w *World) report(u *user, r request, t *telemetry) {
 	seen(&t.conversion, 1, converted, 0)
 	w.visited.Add(!u.habits.anonymous)
 	counted := !w.PerUser || u.habits.anonymous // each trace without a user is a user
+	if w.PerUser {
+		o := engine.Outcome{User: u.id, Treatment: r.treated, Total: 1}
+		if u.habits.anonymous {
+			o.User = 0
+		}
+		if failed {
+			o.Bad = 1
+		}
+		t.errors.Users = append(t.errors.Users, o)
+	}
 	if counted || w.now >= u.failedUntil {
 		e.Total++
 		if failed {
@@ -396,6 +430,9 @@ func (w *World) convert(s *engine.Sample) {
 
 func (e Effect) strengthAt(since time.Duration, percentage float64) float64 {
 	at := time.Duration(e.At)
+	if since >= at && e.Period > 0 {
+		since = at + (since-at)%time.Duration(e.Period)
+	}
 	if since < at || (e.Duration > 0 && since >= at+time.Duration(e.Duration)) {
 		return 0
 	}
