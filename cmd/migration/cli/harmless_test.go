@@ -362,6 +362,9 @@ func TestVisibility(t *testing.T) {
 			assert.Equal(t, tt.want, cli.ExitCode(err), "%s %v", out, err)
 			assert.Contains(t, out, tt.contains)
 			assert.NotContains(t, out, "client-key")
+			if tt.want == 1 {
+				assert.ErrorIs(t, err, cli.ErrNotReceived)
+			}
 			assert.Equal(t, tt.want == 0, strings.Contains(out, "Every flag, segment and setting is as the import makes it"))
 		})
 	}

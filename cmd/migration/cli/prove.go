@@ -20,6 +20,9 @@ import (
 // ErrDifferent is returned when at least one answer would change.
 var ErrDifferent = errors.New("some users would see something else")
 
+// ErrNotReceived is returned when every answer is the same, but some applications would not receive the same flags.
+var ErrNotReceived = errors.New("the answers are the same, but some applications would not receive the same flags")
+
 type proveOptions struct {
 	original, file, users string
 	asJSON                bool
@@ -112,8 +115,10 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 		printReport(cmd.OutOrStdout(), report)
 	}
 	switch {
-	case report.Answers != report.Identical || len(report.Visibility) > 0:
+	case report.Answers != report.Identical:
 		return ErrDifferent
+	case len(report.Visibility) > 0:
+		return ErrNotReceived
 	case len(report.Incomplete)+len(report.Changed) > 0:
 		return incomplete(report, "not as the import makes it from the original")
 	case report.Answers+report.NotCompared == 0:
