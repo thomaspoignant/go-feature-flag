@@ -35,3 +35,6 @@ func (Vendor) ToOpenFeature(a engine.Answer) (value any, variant string) {
 	}
 	return v.Payload.Value, a.Variation
 }
+
+// NothingServed is what isEnabled gives when no strategy matches, also in a file without defaultRule or offVariation.
+func (Vendor) NothingServed() (value any, variant string) { return false, variationDisabled }

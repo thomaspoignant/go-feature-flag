@@ -46,7 +46,7 @@ and the metadata do not count.
 
 Exit codes:
   0  no difference was found, and the file has the same definitions as the original
-  1  some answers differ, browsers or phones would not receive the same flags, or the command failed
+  1  some answers differ, some applications would not receive the same flags, or the command failed
   2  no difference was found, but this is not proven: a flag, a segment or a setting is not as the import makes it from
      the original, or some flags were not compared, or not for every user, because the evaluator of the vendor would
      take too long. Answers that the vendor draws at random do not count.`,
@@ -200,12 +200,12 @@ func printReport(w io.Writer, r *prove.Report) {
 	}
 }
 
-// printVisibility lists the flags that browsers and phones would begin or stop to receive.
+// printVisibility lists the flags that browsers, phones or the SDKs of a project would begin or stop to receive.
 func printVisibility(w io.Writer, r *prove.Report) {
 	if len(r.Visibility) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "\nBrowsers and phones would not receive the same flags:\n")
+	_, _ = fmt.Fprintf(w, "\nSome applications would not receive the same flags:\n")
 	for _, v := range r.Visibility {
 		if v.Flag == "" {
 			_, _ = fmt.Fprintf(w, "  %s, a setting of the environment, is not the same\n", v.Setting)
@@ -219,6 +219,9 @@ func printVisibility(w io.Writer, r *prove.Report) {
 func printDefinitions(w io.Writer, r *prove.Report) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
 	if len(r.Changed) == 0 {
+		if len(r.Visibility) > 0 {
+			return // see printVisibility
+		}
 		p("\nEvery flag, segment and setting is as the import makes it from the original.")
 		return
 	}

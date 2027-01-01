@@ -51,7 +51,7 @@ func newDefinitions(vendor vendors.Vendor, imported, file *flagfile.File, strict
 	}
 	a, b := imported.Source, file.Source
 	for _, name := range sortedKeys(imported.Extra, file.Extra) {
-		if strict && slices.Contains(publicKeys, name) {
+		if strict && slices.Contains(visibleSettings[a.Vendor], name) {
 			continue // see visibilityOf
 		}
 		// A segment, because sameText does not compare its notes when they do not count.
@@ -355,7 +355,7 @@ func (d *definitions) tree(v any) any {
 		return err
 	}
 	if def, ok := out.(map[string]any); ok {
-		delete(def, "metadata") // no answer depends on it
+		delete(def, "metadata") // no answer depends on it, and visibilityOf compares the project of Unleash
 	}
 	if !d.strict {
 		out = withoutNotes(out)

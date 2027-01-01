@@ -39,6 +39,7 @@ Exit codes:
      not count when it does.
 
 For files with long lists, or with flags that need many others, fewer users are generated, and the command says so.
+Not every value of a long list is tried.
 
 This command does not know the original: an edit that the document keeps is an edit that you want. To compare with the
 original, see "migration prove".`,

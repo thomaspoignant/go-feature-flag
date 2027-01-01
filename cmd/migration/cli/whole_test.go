@@ -113,9 +113,32 @@ func TestWholeFile(t *testing.T) {
 	after2099 := statsigValue(object{"type": "current_time", "field": nil, "operator": "after", "targetValue": 4102444800000})
 	unknown, known := fmt.Sprintf(flipt, "NEW_CONSTRAINT_COMPARISON_TYPE"), fmt.Sprintf(flipt, "STRING_CONSTRAINT_COMPARISON_TYPE")
 	off := strings.Replace(unleashProject(oneUser, ordinaryUnleash), `"enabled": true`, `"enabled": false`, 1)
-	flagsmith := strings.Replace(flagsmithValue, `"hide_disabled_flags": false`, `"hide_disabled_flags": true`, 1)
-	hide := func(v bool) func(f *flagfile.File) {
-		return func(f *flagfile.File) { f.Extra["hideDisabledFlags"] = v }
+	oneVariant := func(weight int) string { // the only variant of a random rollout: its users are not compared
+		return documentOf(object{"version": 2, "segments": []any{}, "features": []object{
+			{"name": "flag", "enabled": true, "variants": []object{{"name": "v0", "weight": weight, "weightType": "variable",
+				"stickiness": "default", "payload": object{"type": "string", "value": "x"}}},
+				"strategies": []object{{"name": "flexibleRollout",
+					"parameters": object{"rollout": "50", "stickiness": "random", "groupId": "g"}}}},
+			{"name": "ordinary", "enabled": true, "strategies": []object{{"name": "default"}}},
+		}})
+	}
+	weight := func(w float64) func(f *flagfile.File) {
+		return func(f *flagfile.File) {
+			found := 0
+			for i := range f.Flags["flag"].Targeting {
+				if split := f.Flags["flag"].Targeting[i].Split; split != nil {
+					for j := range split.Buckets {
+						split.Buckets[j].Weight, found = w, found+1
+					}
+				}
+			}
+			if d := f.Flags["flag"].DefaultRule; d != nil && d.Split != nil {
+				for j := range d.Split.Buckets {
+					d.Split.Buckets[j].Weight, found = w, found+1
+				}
+			}
+			require.Equal(t, 1, found)
+		}
 	}
 	tests := []struct {
 		name, vendor, document string
@@ -134,10 +157,6 @@ func TestWholeFile(t *testing.T) {
 			}
 		}, 2, `the flag "flag"`},
 		{"flagsmith, unedited", "flagsmith", flagsmithValue, nil, 0, ""},
-		{"flagsmith, disabled flags hidden", "flagsmith", flagsmithValue, hide(true), 2,
-			"the settings of the environment\n    hideDisabledFlags"},
-		{"flagsmith, disabled flags shown", "flagsmith", flagsmith, hide(false), 2,
-			"the settings of the environment\n    hideDisabledFlags"},
 		{"flipt, attachment", "flipt", unknown, func(f *flagfile.File) {
 			attachments, _ := f.Flags["flag"].Extra["attachments"].(map[string]any)
 			require.Contains(t, attachments, "a")
@@ -150,6 +169,13 @@ func TestWholeFile(t *testing.T) {
 		{"unleash, what a flag serves once it is off", "unleash", unleashProject(oneUser, ordinaryUnleash), func(f *flagfile.File) {
 			f.Flags["flag"].OffVariation = flagfile.Ptr("enabled")
 		}, 2, `the flag "flag"`},
+		{"unleash, weight of the only variant", "unleash", oneVariant(1000), weight(0), 2, `the flag "flag"`},
+		{"unleash, weight of the only variant, from 0", "unleash", oneVariant(0), weight(1000), 2, `the flag "flag"`},
+		{"unleash, another weight for the only variant", "unleash", oneVariant(1000), weight(500), 0, ""},
+		{"unleash, only variant without weight, unedited", "unleash", oneVariant(0), nil, 0, ""},
+		{"unleash, default project written", "unleash", off, func(f *flagfile.File) {
+			f.Flags["flag"].Metadata = map[string]any{"project": "default"}
+		}, 0, ""},
 		{"unleash, flag that is off, unedited", "unleash", off, nil, 0, ""},
 		{"configcat, new names", "configcat", configCatFlag, rename, 0, ""},
 		{"flagsmith, new names", "flagsmith", flagsmithValue, rename, 0, ""},

@@ -78,13 +78,16 @@ is 2. `prove` can compare a larger part with a smaller `--random`.
 Flags with many rules or segments, without this repetition, are compared for every user, and take longer with more users.
 In `prove`, they are only compared for a part of the users when this saves minutes: above about 2 billion reads of required
 flags and segments for all the users (400 million for Statsig, whose SDK is slower). `check` must stay
-fast: it generates fewer users instead, and says so. What few users reach is then maybe not tried; `prove` tries it.
+fast: it generates fewer users instead, and says so. What few users reach is then maybe not tried; `prove` tries it. `check`
+does not try every value of a long list either: `prove` compares the whole list with the original.
 
 Users cannot show everything: one wrong value in a list of 60,000, the value of a rule that starts next year, or an answer
 that cannot be compared. So `prove` also imports the original again, in memory, and compares the whole file with the
 result: every flag, every segment or group, and every setting of the environment. These do not count:
 
-- the order of the names, the comments, the `metadata`, and the way to write a number;
+- the order of the names, the comments, and the way to write a number;
+- the `metadata`, except the project of an Unleash flag. No answer depends on it, but the SDKs of Unleash and GrowthBook
+  receive it, so an application that reads the description or the type of a flag sees an edit;
 - the names of the variations: the import chooses them;
 - for Unleash, other ways to write the same thing, like the order of the conditions of a rule.
 
@@ -94,7 +97,7 @@ segment or the setting, and says what changed (`changed` with `--json`).
 | Exit code | `prove` | `check` |
 |---|---|---|
 | 0 | no difference was found, and the file has the same definitions as the original | the file is valid, and no difference was found |
-| 1 | an answer differs, browsers or phones would not receive the same flags, or the command failed | an answer differs, or the file is not valid |
+| 1 | an answer differs, some applications would not receive the same flags, or the command failed | an answer differs, or the file is not valid |
 | 2 | no difference was found, but a definition is not the one of the original, or some flags were not compared, or not for every user | no difference was found, but some flags were not compared, or not for every user, or the document for the SDKs does not keep them |
 
 After an edit that you wanted, `prove` ends with 1 or 2: look at what it lists. When nobody edited the file, another version
@@ -104,10 +107,11 @@ Answers that the vendor draws at random at each evaluation cannot be compared, a
 is the only one to give. The report counts them, and they do not change the exit code when the definition is the same. This
 does not prove the import itself: a mistake that it makes in an answer that was not compared is in both definitions.
 
-Servers receive every flag, but browsers and phones only the ones that you chose. `prove` also compares these settings,
-and a change is a difference, with the exit code 1: the client-side availability of LaunchDarkly, the server-side only
-flags of Flagsmith, and the target applications of Statsig, with the applications and the entities of its keys. They are
-`visibility` with `--json`.
+Most servers receive every flag, but browsers, phones and the Unleash SDKs that ask for a project only some of them.
+`prove` also compares these settings, and a change is a difference, with the exit code 1: the client-side availability of
+LaunchDarkly, the project of the flags of Unleash, the server-side only flags of Flagsmith and whether it hides the disabled
+ones, and the target applications of Statsig, with the applications and the entities of its keys. They are `visibility`
+with `--json`.
 
 `check` does not know the original: an edit is there to change the answers, and is not a mistake. For the flags with answers
 that were not compared, it looks at the document that the SDKs receive: the exit code is 2 when this document does not keep

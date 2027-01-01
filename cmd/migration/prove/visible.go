@@ -8,11 +8,11 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/cmd/migration/flagfile"
 )
 
-// The users of the report are evaluated as a server does, and servers receive every flag. Browsers and phones only
-// receive some of them, with these settings.
+// The users of the report are evaluated as a server that receives every flag. Browsers, phones, and the SDKs of Unleash
+// that ask for a project only receive some of them, with these settings.
 
 // VisibilityDifference is a setting that is not the same in the original and in the file, and that says who receives a
-// flag among the browsers, the phones and the other applications with a public key.
+// flag among the browsers, the phones, the other applications with a public key and the SDKs that ask for a project.
 type VisibilityDifference struct {
 	// Flag is empty for a setting of the environment. It has keys, so Expected and Got are then empty.
 	Flag     string `json:"flag,omitempty"`
@@ -21,9 +21,13 @@ type VisibilityDifference struct {
 	Got      any    `json:"got,omitempty"`
 }
 
-// publicKeys are the settings of Statsig that say what a public key can read.
-var publicKeys = []string{ //nolint:gochecknoglobals
-	"sdk_keys_to_app_ids", "hashed_sdk_keys_to_app_ids", "hashed_sdk_keys_to_entities",
+const hideDisabled = "hideDisabledFlags"
+
+// visibleSettings are the settings of the environment that only visibleIn compares: what a public key of Statsig can
+// read, and whether Flagsmith sends the disabled flags.
+var visibleSettings = map[string][]string{ //nolint:gochecknoglobals
+	vendorStatsig:   {"sdk_keys_to_app_ids", "hashed_sdk_keys_to_app_ids", "hashed_sdk_keys_to_entities"},
+	vendorFlagsmith: {hideDisabled},
 }
 
 // visibleFields are the extra fields of a flag that only visible compares.
@@ -42,7 +46,7 @@ func visibilityOf(imported, file *flagfile.File) (out []VisibilityDifference) {
 			}
 		}
 	}
-	was, is := visibleKeys(imported), visibleKeys(file)
+	was, is := visibleIn(imported), visibleIn(file)
 	for _, name := range sortedKeys(was) {
 		if !reflect.DeepEqual(was[name], is[name]) {
 			out = append(out, VisibilityDifference{Setting: name})
@@ -67,6 +71,12 @@ func visible(vendor string, def *flagfile.Flag) map[string]any {
 		return map[string]any{"browsers receive it": browsers, "phones receive it": phones}
 	case vendorFlagsmith:
 		return map[string]any{"only servers receive it": def.Extra["serverKeyOnly"] == true}
+	case vendorUnleash:
+		var project any = "default" // as the SDKs that ask for a project find it
+		if name, ok := def.Metadata["project"]; ok && name != nil && name != "" {
+			project = name
+		}
+		return map[string]any{"project of the SDKs that receive it": project}
 	case vendorStatsig:
 		apps := []string{}
 		list, _ := def.Extra["targetAppIDs"].([]any)
@@ -85,13 +95,14 @@ func visible(vendor string, def *flagfile.Flag) map[string]any {
 	return nil
 }
 
-// visibleKeys gives what the public keys of Statsig can read.
-func visibleKeys(file *flagfile.File) map[string]any {
-	if file.Source.Vendor != vendorStatsig {
-		return nil
-	}
+// visibleIn gives the visibleSettings of a file, with the value that they have when they are missing.
+func visibleIn(file *flagfile.File) map[string]any {
 	out := map[string]any{}
-	for _, name := range publicKeys {
+	for _, name := range visibleSettings[file.Source.Vendor] {
+		if name == hideDisabled {
+			out[name] = file.Extra[name] == true
+			continue
+		}
 		out[name] = nil
 		if v, err := written(file.Extra[name]); err == nil && !reflect.DeepEqual(v, map[string]any{}) {
 			out[name] = v

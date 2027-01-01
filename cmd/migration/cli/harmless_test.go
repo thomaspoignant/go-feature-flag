@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -310,6 +311,16 @@ func TestVisibility(t *testing.T) {
 		}
 	}
 	both := launchDarkly(`, "clientSideAvailability": {"usingMobileKey": true, "usingEnvironmentId": false}`)
+	hidden := strings.Replace(flagsmithValue, `"hide_disabled_flags": false`, `"hide_disabled_flags": true`, 1)
+	hide := func(v bool) func(f *flagfile.File) {
+		return func(f *flagfile.File) { f.Extra["hideDisabledFlags"] = v }
+	}
+	inProject := documentOf(object{"version": 2, "segments": []any{}, "features": []object{
+		{"name": "flag", "enabled": true, "project": "shop", "strategies": []object{{"name": "default"}}},
+	}})
+	project := func(name string) func(f *flagfile.File) {
+		return func(f *flagfile.File) { f.Flags["flag"].Metadata = map[string]any{"project": name} }
+	}
 	tests := []struct {
 		name, vendor, document string
 		edit                   func(f *flagfile.File)
@@ -335,6 +346,14 @@ func TestVisibility(t *testing.T) {
 				extra(key, "serverKeyOnly", true)(f)
 			}
 		}, 1, "only servers receive it: false expected, got true"},
+		{"flagsmith, disabled flags hidden", "flagsmith", flagsmithValue, hide(true), 1,
+			"hideDisabledFlags, a setting of the environment, is not the same"},
+		{"flagsmith, disabled flags shown", "flagsmith", hidden, hide(false), 1,
+			"hideDisabledFlags, a setting of the environment, is not the same"},
+		{"unleash, project", "unleash", inProject, project("shops"), 1,
+			"flag: project of the SDKs that receive it: shop expected, got shops"},
+		{"unleash, project removed", "unleash", inProject, func(f *flagfile.File) { f.Flags["flag"].Metadata = nil }, 1,
+			"shop expected, got default"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -343,6 +362,7 @@ func TestVisibility(t *testing.T) {
 			assert.Equal(t, tt.want, cli.ExitCode(err), "%s %v", out, err)
 			assert.Contains(t, out, tt.contains)
 			assert.NotContains(t, out, "client-key")
+			assert.Equal(t, tt.want == 0, strings.Contains(out, "Every flag, segment and setting is as the import makes it"))
 		})
 	}
 }

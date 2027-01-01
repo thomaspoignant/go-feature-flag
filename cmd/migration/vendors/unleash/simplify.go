@@ -203,7 +203,7 @@ func simpleSplit(flag string, s *flagfile.Split) (*string, *flagfile.Split) {
 	}
 	switch {
 	case overridden:
-	case len(out.Buckets) == 1:
+	case len(out.Buckets) == 1 && out.Buckets[0].Weight > 0: // nobody has a variant without a weight
 		return flagfile.Ptr(out.Buckets[0].Variation), nil
 	case len(out.Buckets) == 0 && s.Extra[extraFrom] == fromFlag:
 		return flagfile.Ptr(variationEnabled), nil

@@ -82,6 +82,11 @@ func textNode(s string) *yaml.Node {
 // wholeNumber matches the whole numbers that JSON writes in the same way, with an optional +.
 var wholeNumber = regexp.MustCompile(`^[-+]?[1-9][0-9]*$`)
 
+// empty tells if a document has nothing.
+func empty(document *yaml.Node) bool {
+	return len(document.Content) == 1 && document.Content[0].ShortTag() == "!!null" && document.Content[0].Value == ""
+}
+
 // fromYAML reads a YAML text. The library makes a float64 of the whole numbers that do not fit in 64 bits: here they
 // stay a json.Number with all their digits, as in a JSON file.
 func fromYAML(data []byte) (any, error) {
@@ -92,7 +97,11 @@ func fromYAML(data []byte) (any, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	switch err := decoder.Decode(&next); {
+	err := decoder.Decode(&next)
+	for err == nil && empty(&next) { // a separator at the end
+		err = decoder.Decode(&next)
+	}
+	switch {
 	case err == nil:
 		return nil, fmt.Errorf("line %d: a flag file has only one YAML document, remove the separator \"---\" before the "+
 			"second one, or what follows it", max(1, next.Line))

@@ -27,6 +27,13 @@ type AnswerConverter interface {
 	ToOpenFeature(a engine.Answer) (value any, variant string)
 }
 
+// OffAnswerer is implemented by vendors whose SDKs say that a flag is off when nothing in it gives an answer. For the
+// others, the application then uses its default value.
+type OffAnswerer interface {
+	// NothingServed gives the value and the variant of a flag that is off.
+	NothingServed() (value any, variant string)
+}
+
 // RequestFinder is implemented by vendors whose requests say more than a key to choose an environment.
 type RequestFinder interface {
 	// FindRequest gives the environment that a request can evaluate on the vendor's own routes, or nil.
@@ -138,6 +145,7 @@ func (s *Server) ofrepAll(w http.ResponseWriter, r *http.Request) {
 
 func toOFREP(v vendors.Vendor, key string, a engine.Answer) (ofrepAnswer, int) {
 	out := ofrepAnswer{Key: key}
+	off, offAnswers := v.(OffAnswerer)
 	switch {
 	case a.Reason == engine.ReasonNotFound:
 		out.ErrorCode, out.ErrorDetails = "FLAG_NOT_FOUND", "the flag does not exist"
@@ -145,13 +153,15 @@ func toOFREP(v vendors.Vendor, key string, a engine.Answer) (ofrepAnswer, int) {
 	case a.Reason == engine.ReasonError:
 		out.ErrorCode, out.ErrorDetails = "GENERAL", a.Error
 		return out, http.StatusBadRequest
-	case a.Variation == "":
+	case a.Variation == "" && !offAnswers:
 		// OFREP has no portable way to say "use the default value of the application" without an error.
 		out.ErrorCode, out.ErrorDetails = "FLAG_NOT_FOUND", "the flag serves the default value of the application"
 		return out, http.StatusNotFound
 	}
 	out.Value, out.Variant = a.Value, a.Variation
-	if c, converts := v.(AnswerConverter); converts {
+	if a.Variation == "" {
+		out.Value, out.Variant = off.NothingServed()
+	} else if c, converts := v.(AnswerConverter); converts {
 		out.Value, out.Variant = c.ToOpenFeature(a)
 	}
 	switch a.Reason {
