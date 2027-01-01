@@ -3,6 +3,9 @@ package flagfile
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -82,8 +85,18 @@ var wholeNumber = regexp.MustCompile(`^[-+]?[1-9][0-9]*$`)
 // fromYAML reads a YAML text. The library makes a float64 of the whole numbers that do not fit in 64 bits: here they
 // stay a json.Number with all their digits, as in a JSON file.
 func fromYAML(data []byte) (any, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	var document, next yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&document); errors.Is(err, io.EOF) {
+		return nil, nil //nolint:nilnil // an empty file
+	} else if err != nil {
+		return nil, err
+	}
+	switch err := decoder.Decode(&next); {
+	case err == nil:
+		return nil, fmt.Errorf("line %d: a flag file has only one YAML document, remove the separator \"---\" before the "+
+			"second one, or what follows it", max(1, next.Line))
+	case !errors.Is(err, io.EOF):
 		return nil, err
 	}
 	// The library only gives back texts, so the numbers go through it as a text that the file does not have.

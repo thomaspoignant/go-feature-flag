@@ -109,8 +109,8 @@ func TestSkippedAnswers(t *testing.T) {
 		require.NotNil(t, split)
 		return split
 	}
-	const same = "The definition of these flags is the one that the import makes from the original: "
-	const changed = "this is not as the import makes it from the original: "
+	const same = "Every flag, segment and setting is as the import makes it from the original."
+	const changed = "not as the import makes it from the original:\n  "
 	onlyRandom := unleashProject(byChance, "")
 	random := unleashProject(byChance, ordinaryUnleash)
 	variants := unleashProject(randomVariants, ordinaryUnleash)
@@ -125,10 +125,10 @@ func TestSkippedAnswers(t *testing.T) {
 		{"unleash, rule deleted", "unleash", random, deleteLast, 0, 2, changed},
 		{"unleash, switched off", "unleash", random, off, 0, 2, changed},
 		{"unleash, flag deleted", "unleash", random, func(_ *testing.T, f *flagfile.File) { delete(f.Flags, "flag") }, 0, 2, changed},
-		{"unleash, unedited", "unleash", random, nil, 0, 0, same + "flag"},
+		{"unleash, unedited", "unleash", random, nil, 0, 0, same},
 		{"unleash, metadata", "unleash", random, func(_ *testing.T, f *flagfile.File) {
 			f.Flags["flag"].Metadata = map[string]any{"owner": "me"}
-		}, 0, 0, same + "flag"},
+		}, 0, 0, same},
 		{"unleash, part that the SDKs cannot receive", "unleash", random, func(_ *testing.T, f *flagfile.File) {
 			f.Flags["flag"].Targeting[0].If.Split.Seed = flagfile.Ptr(int64(3)) // Unleash has none
 		}, 2, 2, changed},
@@ -142,8 +142,8 @@ func TestSkippedAnswers(t *testing.T) {
 					def.VariationOrder[i] = "z"
 				}
 			}
-		}, 0, 0, same + "flag"},
-		{"unleash, only random flags", "unleash", onlyRandom, nil, 0, 0, same + "flag"},
+		}, 0, 0, same},
+		{"unleash, only random flags", "unleash", onlyRandom, nil, 0, 0, same},
 		{"unleash, only random flags, share", "unleash", onlyRandom, share("flag"), 0, 2, changed},
 		{"unleash, weight of a variant", "unleash", variants, func(_ *testing.T, f *flagfile.File) {
 			rule := f.Flags["flag"].Targeting[0]
@@ -157,13 +157,13 @@ func TestSkippedAnswers(t *testing.T) {
 		{"unleash, random rule after a user, deleted", "unleash", afterUser, deleteLast, 0, 2, changed},
 		{"unleash, random rule after a user, unedited", "unleash", afterUser, nil, 0, 0, same},
 		{"unleash, required flag", "unleash", neededByChance, share("parent"), 0, 2, changed + `the flag "parent"`},
-		{"unleash, required flag, unedited", "unleash", neededByChance, nil, 0, 0, same + "flag, parent"},
+		{"unleash, required flag, unedited", "unleash", neededByChance, nil, 0, 0, same},
 		{"unleash, segment", "unleash", segmentByChance, func(_ *testing.T, f *flagfile.File) {
 			f.Segments["1"].Rules[0].If.Values = []any{"b"} // the users with both letters, or none, see no difference
 		}, 0, 1, changed + `the segment "1"`},
 		{"unleash, another flag of the file", "unleash", random, func(_ *testing.T, f *flagfile.File) {
 			f.Flags["ordinary"].Targeting = nil
-		}, 0, 1, same + "flag"},
+		}, 0, 1, changed + `the flag "ordinary"`},
 		{"statsig, value", "statsig", autotune, func(_ *testing.T, f *flagfile.File) {
 			f.Flags["autotune:flag"].Variations["A"] = map[string]any{"v": 7.0}
 		}, 0, 1, changed},

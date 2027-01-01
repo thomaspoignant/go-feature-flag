@@ -38,6 +38,8 @@ Exit codes:
      compared and the document for the SDKs does not keep the flag as it is. Answers that the vendor draws at random do
      not count when it does.
 
+For files with long lists, or with flags that need many others, fewer users are generated, and the command says so.
+
 This command does not know the original: an edit that the document keeps is an edit that you want. To compare with the
 original, see "migration prove".`,
 		Example: "  migration check production.yaml && cp production.yaml /etc/flags/",
@@ -114,12 +116,14 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 	if err != nil {
 		return fmt.Errorf("the document for the SDKs is not valid: %w", err)
 	}
+	if report.Fewer {
+		cmd.Printf("  only %d users were generated, because these flags take long to evaluate: what few users reach was "+
+			"maybe not tried\n", report.Users)
+	}
 	var notProven error
-	if list := report.Incomplete; len(list) > 0 {
-		cmd.Printf("  warning: these flags were not compared with the answers of the SDKs, or not for every user: %s\n",
-			strings.Join(list, ", "))
+	if len(report.Incomplete)+len(report.Changed) > 0 {
 		printReasons(cmd, report)
-		notProven = incomplete(report)
+		notProven = incomplete(report, "the document for the SDKs does not keep this as it is")
 	}
 	if len(report.Differences) == 0 {
 		return notProven
@@ -139,17 +143,22 @@ func sameAnswers(cmd *cobra.Command, v vendors.Vendor, file *flagfile.File, docu
 
 // printReasons says why some answers were not compared.
 func printReasons(cmd *cobra.Command, r *prove.Report) {
+	if len(r.Incomplete) > 0 {
+		cmd.Printf("  warning: these flags were not compared with the answers of the SDKs, or not for every user: %s\n",
+			strings.Join(r.Incomplete, ", "))
+	}
 	reasons := map[string]bool{}
 	for _, key := range r.Incomplete {
 		for why := range r.Flags[key].NotCompared {
 			reasons[why] = true
 		}
-		if changed := r.Flags[key].Changed; len(changed) > 0 {
-			cmd.Printf("    %s: the document for the SDKs does not keep this as it is: %s\n", key, strings.Join(changed, ", "))
-		}
 	}
 	for _, why := range slices.Sorted(maps.Keys(reasons)) {
 		cmd.Printf("    %s\n", why)
+	}
+	if len(r.Changed) > 0 {
+		cmd.Printf("  warning: some answers were not compared, and the document for the SDKs does not keep this as it is:\n")
+		printChanges(cmd.OutOrStdout(), r.Changed)
 	}
 }
 

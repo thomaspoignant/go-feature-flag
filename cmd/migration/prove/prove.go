@@ -130,8 +130,8 @@ type Options struct {
 	// comparison. No user is aimed.
 	OnlyDifferences bool
 	// Rendered tells that Raw is the document made from File, and not an original. What the import makes from it can
-	// then be written in another way: FlagReport.Changed only has the flags that are drawn at random, or that give
-	// another answer to one of the users who were not compared, and the names of the variations do not count.
+	// then be written in another way: Report.Changed only has the flags that are drawn at random, or that give another
+	// answer to one of the users who were not compared, and what they need.
 	Rendered bool
 }
 
@@ -161,13 +161,6 @@ type FlagReport struct {
 	Unreached []Unreached `json:"unreached,omitempty"`
 	// NotCompared counts the answers that could not be compared, by reason. See Skipper.
 	NotCompared map[string]int64 `json:"notCompared,omitempty"`
-	// Changed lists what is not as the import makes it from Options.Raw, when some answers were not compared, or when no
-	// compared user reached a part of the flag: the flag itself, or what it needs, like "the segment \"beta\"". Maybe no
-	// user showed an error there, so the flag is in Report.Incomplete. It is empty when every part was compared.
-	Changed []string `json:"changed,omitempty"`
-	// UnreachedBefore lists the parts of the flag in Options.Raw that no compared user reached, when it is not the same
-	// flag in Options.File: a rule that is no longer there is not in Unreached.
-	UnreachedBefore []string `json:"unreachedBefore,omitempty"`
 	// ValuesNotTried counts the values of the conditions of this flag that no compared user had, by reason. See
 	// Report.Values.
 	ValuesNotTried map[string]int64 `json:"valuesNotTried,omitempty"`
@@ -194,9 +187,14 @@ type Report struct {
 	// Visibility has the settings that say which browsers and phones receive a flag, when they are not the same.
 	Visibility []VisibilityDifference `json:"visibility,omitempty"`
 	// Incomplete lists the flags that were not compared at all, or not for every user because the evaluator of the
-	// vendor would take too long, and the ones with a FlagReport.Changed. Without a difference, nothing is known about
-	// the rest. The answers that a vendor draws at random are not a reason to be there when nothing changed.
+	// vendor would take too long. Nothing is known about the rest. The answers that a vendor draws at random are not a
+	// reason to be there.
 	Incomplete []string `json:"incomplete,omitempty"`
+	// Changed lists what is not as the import makes it from Options.Raw: the flags, the segments and the settings. It is
+	// not proven when no compared user shows a difference. See also Options.Rendered.
+	Changed []Change `json:"changed,omitempty"`
+	// Fewer tells that fewer users than Options.Random were generated, because of Options.OnlyDifferences.
+	Fewer bool `json:"fewer,omitempty"`
 	// AimStopped tells that the clock stopped the search of aimed users. Another run can then find more of them.
 	AimStopped bool              `json:"aimStopped,omitempty"`
 	Warnings   []vendors.Warning `json:"warnings,omitempty"`
@@ -215,7 +213,6 @@ type worker struct {
 	report   Report
 	reached  map[string]map[string]int  // number of the first user who reached each part
 	compared map[string]map[string]bool // the parts reached by a user whose answer was compared
-	before   map[string]map[string]bool // the same with the original, for the flags in run.edited
 	texts    bool                       // see ReasonText
 	want     Evaluator
 	rendered Evaluator
@@ -288,7 +285,7 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	for i := range ws {
 		w := &worker{
 			reached: map[string]map[string]int{}, compared: map[string]map[string]bool{}, skipped: map[string]int64{},
-			unlike: map[string]bool{}, before: map[string]map[string]bool{},
+			unlike: map[string]bool{},
 		}
 		_, w.texts = ref.(ReasonText)
 		w.report.Flags = map[string]*FlagReport{}
@@ -317,9 +314,6 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	if err := run.costOfOriginal(); err != nil {
 		return nil, err
 	}
-	if err := run.findEdited(); err != nil {
-		return nil, err
-	}
 	for _, n := range run.size {
 		run.sizeOfAll += n
 	}
@@ -340,7 +334,9 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 		return run.user(n), flags
 	})
 	if opts.OnlyDifferences {
+		run.compareSkipped(opts.Random)
 		r := merge(ws, vendor.Name(), ref.Version(), warnings, opts.MaxDifferences)
+		r.Fewer = run.opts.Random < opts.Random
 		return r, run.conclude(r)
 	}
 	stopped := run.aim(time.Since(started))
@@ -349,7 +345,6 @@ func Run(vendor vendors.Vendor, ref Reference, opts Options) (*Report, error) { 
 	r.Beside = int64(len(run.aimed) - run.found)
 	run.explain(r)
 	run.onlySkipped(r)
-	run.onlyBefore(r)
 	run.countValues(r)
 	if !opts.Rendered {
 		r.Visibility = visibilityOf(imported, file)
@@ -374,56 +369,41 @@ func (run *run) answersElse(key string) bool {
 	return slices.ContainsFunc(run.workers, func(w *worker) bool { return w.unlike[key] })
 }
 
-// conclude looks at the definition of the flags with answers that were not compared, and lists the flags that are not
-// proven.
+// conclude lists what is not proven: the flags that were not compared, and what has another definition.
 func (run *run) conclude(r *Report) error {
 	for _, key := range sortedKeys(r.Flags) {
-		fr := r.Flags[key]
-		if fr.notProven() {
-			all, err := run.definitions()
-			if err != nil {
-				return err
-			}
-			if !run.opts.Rendered {
-				fr.Changed = all.changed(key, nil)
-			} else if fr.NotCompared[Drawn] > 0 || run.answersElse(key) {
-				// What the document loses in a required flag is a difference in its own answers.
-				fr.Changed = all.changed(key, func(flag string) bool {
-					need := r.Flags[flag]
-					return need != nil && need.Compared > 0 && len(need.NotCompared) == 0
-				})
-			}
-		}
-		if fr.incomplete() {
+		if r.Flags[key].incomplete() {
 			r.Incomplete = append(r.Incomplete, key)
 		}
 	}
-	return nil
-}
-
-// notProven tells if a mistake in the flag could be seen by nobody.
-func (fr *FlagReport) notProven() bool {
-	return len(fr.NotCompared)+len(fr.UnreachedBefore) > 0 ||
-		slices.ContainsFunc(fr.Unreached, func(u Unreached) bool { return !u.Certain })
-}
-
-// findEdited prepares run.edited.
-func (run *run) findEdited() error {
-	if run.opts.Rendered || run.opts.File == nil || run.opts.OnlyDifferences {
-		return nil
+	if run.opts.File == nil {
+		return nil // it is the one of the import
 	}
-	all, err := run.definitions()
-	if err != nil || !all.anyChanged() {
+	if !run.opts.Rendered {
+		all, err := run.definitions()
+		if err == nil {
+			r.Changed = all.all()
+		}
 		return err
 	}
-	if _, err := run.again(); err != nil {
-		return err
+	// What the document loses in a required flag is a difference in its own answers.
+	proven := func(flag string) bool {
+		need := r.Flags[flag]
+		return need != nil && need.Compared > 0 && len(need.NotCompared) == 0
 	}
-	run.edited = map[string][]string{}
-	for _, key := range run.flags {
-		both := run.file.Flags[key] != nil && run.imported.Flags[key] != nil
-		if changed := all.changed(key, nil); len(changed) > 0 && both {
-			run.edited[key] = changed
+	seen := map[string]bool{}
+	for _, key := range sortedKeys(r.Flags) {
+		if r.Flags[key].NotCompared[Drawn] == 0 && !run.answersElse(key) {
+			continue
+		}
+		all, err := run.definitions()
+		if err != nil {
+			return err
+		}
+		for _, c := range all.changed(key, proven) {
+			if !seen[c.Part] {
+				seen[c.Part], r.Changed = true, append(r.Changed, c)
+			}
 		}
 	}
 	return nil
@@ -434,11 +414,9 @@ type run struct {
 	en   *engine.Engine
 	file *flagfile.File
 	// imported is what the import gives today, for the values that file no longer has.
-	imported *flagfile.File
-	again    func() (*engine.Engine, error) // the engine with imported, when it is needed
-	// definitions compares imported and file, and edited has the flags that are not the same, with what changed.
-	definitions func() (*definitions, error)
-	edited      map[string][]string
+	imported    *flagfile.File
+	again       func() (*engine.Engine, error) // the engine with imported, when it is needed
+	definitions func() (*definitions, error)   // compares imported and file
 	ref         Reference
 	flags       []string
 	opts        Options
@@ -597,12 +575,6 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 	same, now := true, time.Now()
 	evaluate := run.forUser(user, now)
 	skipper, _ := w.want.(Skipper)
-	var original func(string) (engine.Answer, float64)
-	if len(run.edited) > 0 {
-		if en, err := run.again(); err == nil {
-			original = en.ForUser(user, now)
-		}
-	}
 	for _, f := range flags {
 		answer, nested := evaluate(f)
 		why, sdk := "", false
@@ -616,14 +588,6 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 			w.rollouts[f] = slices.DeleteFunc(w.rollouts[f], func(r rolloutRule) bool {
 				return w.compared[f][target{rule: r.rule, out: true}.label()]
 			})
-		}
-		if original != nil && run.edited[f] != nil && why == "" {
-			if w.before[f] == nil {
-				w.before[f] = map[string]bool{}
-			}
-			before, _ := original(f)
-			rule, outcome := labels(before)
-			w.before[f][rule], w.before[f][outcome] = true, true
 		}
 		ok := true
 		var want Outcome
@@ -652,7 +616,7 @@ func (w *worker) user(run *run, flags []string, user map[string]any) {
 
 // incomplete tells if the flag is in Report.Incomplete.
 func (fr *FlagReport) incomplete() bool {
-	if fr.NotCompared[TooLong] > 0 || len(fr.Changed) > 0 {
+	if fr.NotCompared[TooLong] > 0 {
 		return true
 	}
 	for why := range fr.NotCompared {

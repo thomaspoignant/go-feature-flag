@@ -72,34 +72,6 @@ func (run *run) onlySkipped(r *Report) {
 	}
 }
 
-// onlyBefore fills FlagReport.UnreachedBefore.
-func (run *run) onlyBefore(r *Report) {
-	for key, changed := range run.edited {
-		fr, was, is := r.Flags[key], run.imported.Flags[key], run.file.Flags[key]
-		if was.Disable {
-			continue
-		}
-		reached := func(label string) bool {
-			return slices.ContainsFunc(run.workers, func(w *worker) bool { return w.before[key][label] })
-		}
-		alone := len(changed) == 1 && changed[0] == part{flag: true, key: key}.String()
-		same := alone && sameWritten(was.Requires, is.Requires) // until a rule that changed
-		for _, t := range targets(run.imported, was) {
-			label := t.label()
-			if t.variation == "" {
-				same = same && t.rule < len(is.Targeting) && sameWritten(ruleOf(was, t.rule), ruleOf(is, t.rule))
-			}
-			// A rule that nobody can reach, and that did not change, is not a doubt.
-			if reached(label) || same && slices.ContainsFunc(fr.Unreached, func(u Unreached) bool {
-				return u.Certain && (u.Part == label || strings.HasPrefix(label, u.Part+" "))
-			}) {
-				continue
-			}
-			fr.UnreachedBefore = append(fr.UnreachedBefore, label)
-		}
-	}
-}
-
 func (run *run) explainRule(key string, fr *FlagReport, i int, rule *flagfile.Rule) {
 	missing := func(t target) bool { return len(run.notReached(key, []target{t})) > 0 }
 	add := func(t target, why string, certain, served bool) {

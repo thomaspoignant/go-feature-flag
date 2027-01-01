@@ -40,13 +40,16 @@ each outcome of a split that nobody reached yet, and they are compared in the sa
 The report lists what is still not reached. For some parts the reason is certain: a weight of 0, a rule hidden by
 another one, conditions that contradict each other. For the others no user was found: they are not proven.
 
+Users cannot show everything, so the original is also imported again, in memory, and the whole file is compared with the
+result: every flag, every segment and every setting. The order of the names, the names of the variations, the comments
+and the metadata do not count.
+
 Exit codes:
-  0  no difference was found
+  0  no difference was found, and the file has the same definitions as the original
   1  some answers differ, browsers or phones would not receive the same flags, or the command failed
-  2  no difference was found, but some flags are not proven: they were not compared, or not for every user, because the
-     evaluator of the vendor would take too long, or a part of them was compared for no user and the flag is not the
-     one that the import makes from the original. Answers that the vendor draws at random do not count when the flag is
-     the same.`,
+  2  no difference was found, but this is not proven: a flag, a segment or a setting is not as the import makes it from
+     the original, or some flags were not compared, or not for every user, because the evaluator of the vendor would
+     take too long. Answers that the vendor draws at random do not count.`,
 		Example: `  migration prove --original production.original.json --file production.yaml --random 1000000
   migration prove --original production.original.json --file production.yaml --users users.ndjson --random 0`,
 		Args: cobra.NoArgs,
@@ -111,8 +114,8 @@ func runProve(cmd *cobra.Command, o proveOptions) error {
 	switch {
 	case report.Answers != report.Identical || len(report.Visibility) > 0:
 		return ErrDifferent
-	case len(report.Incomplete) > 0:
-		return incomplete(report)
+	case len(report.Incomplete)+len(report.Changed) > 0:
+		return incomplete(report, "not as the import makes it from the original")
 	case report.Answers+report.NotCompared == 0:
 		return errors.New("nothing was compared")
 	}
@@ -212,30 +215,29 @@ func printVisibility(w io.Writer, r *prove.Report) {
 	}
 }
 
-// printDefinitions says what is known about the flags with answers that were not compared, or with a part that no
-// compared user reached.
+// printDefinitions says if the file is the one that the import makes from the original.
 func printDefinitions(w io.Writer, r *prove.Report) {
-	var same []string
-	title := "\nThe definition of the flags with answers that were not compared, or parts that no user reached:\n"
-	p := func(format string, args ...any) {
-		_, _ = fmt.Fprintf(w, title+format, args...)
-		title = ""
+	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
+	if len(r.Changed) == 0 {
+		p("\nEvery flag, segment and setting is as the import makes it from the original.")
+		return
 	}
-	for _, key := range slices.Sorted(maps.Keys(r.Flags)) {
-		switch f := r.Flags[key]; {
-		case len(f.Changed) > 0:
-			p("  %s: a mistake can be there without any difference above, and this is not as the import makes it from the "+
-				"original: %s\n", key, strings.Join(f.Changed, ", "))
-			if len(f.UnreachedBefore) > 0 {
-				p("    parts of the original that no compared user reached: %s\n", strings.Join(f.UnreachedBefore, ", "))
-			}
-		case len(f.NotCompared) > 0:
-			same = append(same, key)
+	if r.Answers == r.Identical {
+		p("\nNo compared user shows a difference, but this is not as the import makes it from the original:")
+	} else {
+		p("\nThis is not as the import makes it from the original:")
+	}
+	printChanges(w, r.Changed)
+	p("  If nobody edited this, another version of this command made the file: import the original again, with\n"+
+		"  migration import %s --input <original> --out <another folder>", r.Vendor)
+}
+
+func printChanges(w io.Writer, changes []prove.Change) {
+	for _, c := range changes {
+		_, _ = fmt.Fprintf(w, "  %s\n", c.Part)
+		for _, what := range c.What {
+			_, _ = fmt.Fprintf(w, "    %s\n", what)
 		}
-	}
-	if len(same) > 0 {
-		p("  The definition of these flags is the one that the import makes from the original: %s\n",
-			strings.Join(same, ", "))
 	}
 }
 
@@ -277,7 +279,7 @@ func printUnreached(w io.Writer, r *prove.Report) {
 			strings.Join(notCompared, "\n"))
 	}
 	printValues(w, r)
-	if len(notFound)+len(notCompared) == 0 && r.ValuesTried == r.Values && len(r.Incomplete) == 0 {
+	if len(notFound)+len(notCompared) == 0 && r.ValuesTried == r.Values && len(r.Incomplete)+len(r.Changed) == 0 {
 		p("\nEvery rule and every outcome that a user can reach was exercised at least once.")
 	}
 	if len(notFound) > 0 {

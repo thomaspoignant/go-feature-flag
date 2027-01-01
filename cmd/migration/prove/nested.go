@@ -30,8 +30,6 @@ const (
 	// plainWork is how many flags and segments the plain answers of all the users can read. It was measured with the Go
 	// SDK of LaunchDarkly: 0.1 to 0.2 microsecond for each, so several minutes of one processor.
 	plainWork = 2e9
-	// plainCheck is the same for Options.OnlyDifferences, a few seconds: fewer users are then generated, see fewer.
-	plainCheck = 3e7
 	// slowerStatsig is for its SDK, which also gathers the gates read at each level. Above 50 gates for an answer,
 	// reference/statsig makes it skip that for most users.
 	slowerStatsig = 5
@@ -208,7 +206,7 @@ func (run *run) costOfOriginal() error {
 	if err != nil || !en.Remembers() {
 		return err
 	}
-	if all, err := run.definitions(); err != nil || !all.anyChanged() {
+	if all, err := run.definitions(); err != nil || len(all.all()) == 0 {
 		return err
 	}
 	run.original = &nestedCounter{en: en, needs: needsOf(run.imported)}

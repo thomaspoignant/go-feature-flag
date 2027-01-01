@@ -40,13 +40,14 @@ the document we send to its SDKs. All must give the same value, variation and re
 their cause. The command fails when an answer differs. With `--users`, give one evaluation context in JSON per line.
 Everything runs on your machine: this command makes no network connection.
 
-Generated users (`--random`) miss some rules: the ones that need several unusual attributes, or an outcome of 0.1%. So
-the command then builds users for each rule and each outcome of a split that nobody reached. It changes one attribute at
-a time until our engine reaches the part, and compares these users like the others, on both paths. It also tries the values
-of the conditions one by one, for a user whose answer depends on them, and values beside them: just under, just over, or
-with another case. This takes at most about as long as the generated users, or a few seconds; `--aim 5` spends five times
-more, `--aim 0` nothing. There is none with `--random 0`. The report says how many of the values were tried, and lists
-the flags with values that were not: a wrong one among them can be missed. A larger `--aim` tries more of them.
+Generated users (`--random`) miss some rules: the ones that need several unusual attributes, or an outcome of 0.1%. So the
+command then builds users for each rule and each outcome of a split that nobody reached. It changes one attribute at a time
+until our engine reaches the part, and compares these users like the others, on both paths. It also tries the values of the
+conditions one by one, for a user whose answer depends on them, and values beside them: just under, just over, or with
+another case. The members of a saved group of GrowthBook are values too. This takes at most about as long as the generated
+users, or a few seconds; `--aim 5` spends five times more, `--aim 0` nothing. There is none with `--random 0`. The report
+says how many of the values were tried, and lists the flags with values that were not: a wrong one among them can be missed.
+A larger `--aim` tries more of them.
 
 What is still not reached is in the report, in three lists:
 
@@ -76,37 +77,41 @@ is 2. `prove` can compare a larger part with a smaller `--random`.
 
 Flags with many rules or segments, without this repetition, are compared for every user, and take longer with more users.
 In `prove`, they are only compared for a part of the users when this saves minutes: above about 2 billion reads of required
-flags and segments for all the users (400 million for Statsig, whose SDK is slower). `check` generates fewer users instead.
+flags and segments for all the users (400 million for Statsig, whose SDK is slower). `check` must stay
+fast: it generates fewer users instead, and says so. What few users reach is then maybe not tried; `prove` tries it.
 
-| Exit code | `prove` and `check` |
-|---|---|
-| 0 | no difference was found; read the report for the parts and the values that no user reached |
-| 1 | an answer differs, browsers or phones would not receive the same flags (`prove`), the file is not valid, or the command failed |
-| 2 | no difference was found, but some flags are not proven: they were not compared; or not for every user, because the evaluator of the vendor would take too long; or a part of them was compared for no user, and their definition is not the one of the original |
+Users cannot show everything: one wrong value in a list of 60,000, the value of a rule that starts next year, or an answer
+that cannot be compared. So `prove` also imports the original again, in memory, and compares the whole file with the
+result: every flag, every segment or group, and every setting of the environment. These do not count:
+
+- the order of the names, the comments, the `metadata`, and the way to write a number;
+- the names of the variations: the import chooses them;
+- for Unleash, other ways to write the same thing, like the order of the conditions of a rule.
+
+Everything else does, like the order of a list, even when no answer depends on it today. The report names the flag, the
+segment or the setting, and says what changed (`changed` with `--json`).
+
+| Exit code | `prove` | `check` |
+|---|---|---|
+| 0 | no difference was found, and the file has the same definitions as the original | the file is valid, and no difference was found |
+| 1 | an answer differs, browsers or phones would not receive the same flags, or the command failed | an answer differs, or the file is not valid |
+| 2 | no difference was found, but a definition is not the one of the original, or some flags were not compared, or not for every user | no difference was found, but some flags were not compared, or not for every user, or the document for the SDKs does not keep them |
+
+After an edit that you wanted, `prove` ends with 1 or 2: look at what it lists. When nobody edited the file, another version
+of this command made it: import the original again, and compare the new file.
 
 Answers that the vendor draws at random at each evaluation cannot be compared, and neither can the ones that its evaluator
-is the only one to give. And no user was found for some parts. No user can then show a mistake in them. So when an answer
-of a flag was not compared, or when no compared user reached a part of it, in the file or in the original, `prove` imports
-the original again, in memory, and compares the definition of this flag, and of the flags, the segments and the settings
-that it needs, with the ones of the file. The order of the names, the comments, the `metadata` and the way to write a
-number do not count. Nor do the names of the variations for LaunchDarkly, Statsig and Unleash, which the import chooses,
-and for Unleash everything that gives the same answers, like the order of the conditions of a rule.
-
-- The definition is the same: the report says so, and neither random answers nor these parts change the exit code.
-- It is not: the exit code is 2, or 1 when a difference was also seen, and the report names what changed (`changed` with
-  `--json`), and the parts of the original that nobody reached (`unreachedBefore`). Your edit can be right: look at it.
-
-This does not prove the import itself: a mistake that it makes in an answer that was not compared is in both definitions.
-A file that was imported by another version of this command can also have another definition; import it again to know.
+is the only one to give. The report counts them, and they do not change the exit code when the definition is the same. This
+does not prove the import itself: a mistake that it makes in an answer that was not compared is in both definitions.
 
 Servers receive every flag, but browsers and phones only the ones that you chose. `prove` also compares these settings,
 and a change is a difference, with the exit code 1: the client-side availability of LaunchDarkly, the server-side only
 flags of Flagsmith, and the target applications of Statsig, with the applications and the entities of its keys. They are
 `visibility` with `--json`.
 
-`check` does not know the original: an edit is there to change the answers, and is not a mistake. It follows the same rule
-for the answers that were not compared, with the document that the SDKs receive in place of the original: the exit code is 2
-when this document does not keep what you wrote in such a flag. Use `prove` to compare an edited file with the original.
+`check` does not know the original: an edit is there to change the answers, and is not a mistake. For the flags with answers
+that were not compared, it looks at the document that the SDKs receive: the exit code is 2 when this document does not keep
+what you wrote. Use `prove` to compare an edited file with the original.
 
 ## 3. Serve
 
@@ -219,7 +224,8 @@ needed to be exact: ordered buckets, the vendor's bucketing method, typed condit
 OpenFeature providers do not know these fields.
 
 In YAML, keep the quotes around texts that look like a number, a date or a boolean, like `"7941503e10"` or `"12:30:45"`.
-The import writes them. If another tool saves the file, check that it kept them, or use JSON.
+The import writes them. If another tool saves the file, check that it kept them, or use JSON. A file has only one YAML
+document: a second one after `---` is refused.
 
 ## Limits
 

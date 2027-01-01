@@ -216,3 +216,33 @@ func TestQuotes(t *testing.T) {
 		}
 	}
 }
+
+// Only the first document would be read.
+func TestSeveralDocuments(t *testing.T) {
+	const one = "formatVersion: 1\nsource: {vendor: unleash}\nflags: {}\n"
+	const refused = "a flag file has only one YAML document"
+	tests := []struct{ name, text, err string }{
+		{"one", one, ""},
+		{"a separator before", "---\n" + one, ""},
+		{"a comment and a separator before", "# flags\n---\n" + one, ""},
+		{"an end", one + "...\n", ""},
+		{"comments after", one + "# the end\n", ""},
+		{"separator in a text", one + "extra:\n  a: |\n    x\n    ---\n    y\n", ""},
+		{"two", one + "---\n" + one, refused},
+		{"an empty one after", one + "---\n", refused},
+		{"an empty one before", "---\n---\n" + one, refused},
+		{"two, the first one in JSON", `{"formatVersion": 1, "flags": {}}` + "\n---\n" + one, "invalid"},
+		{"something that is not YAML after", one + "---\n{", "invalid flag file"},
+		{"empty", "", "unsupported flag file version 0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := flagfile.Parse([]byte(tt.text))
+			if tt.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}

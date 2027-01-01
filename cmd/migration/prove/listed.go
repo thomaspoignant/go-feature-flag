@@ -298,22 +298,49 @@ const checkedWork = 15_000_000
 func (run *run) fewer() int {
 	users := min(run.opts.Random, int(checkedWork/max(1, run.sizeOfAll)))
 	list, plain, cycles, sampled := run.nestedSample(run.opts.Random)
-	cost := nestedCost(list, sampled, mostNested)
+	cost := nestedCost(append(list, plain...), sampled, mostNested)
 	if run.en.File.Source.Vendor == vendorStatsig {
 		cost += float64(cycles*cycleCost) / float64(sampled)
 	}
 	if cost > 0 {
 		users = min(users, int(run.nestedWork()/cost))
 	}
-	if cost := nestedCost(plain, sampled, mostNested); cost > 0 {
-		users = min(users, int(plainCheck/run.slower()/cost))
-	}
 	return min(run.opts.Random, max(fewUsers, users))
+}
+
+// compareSkipped looks for other users when fewer were generated, for the flags without any answer that could be
+// compared: being in Report.Incomplete must not depend on the speed.
+func (run *run) compareSkipped(asked int) {
+	const batch = 50
+	for work := int64(0); run.done < len(run.opts.Users)+asked && work < checkedWork; {
+		var left []string
+		for _, key := range run.flags {
+			all := &FlagReport{NotCompared: map[string]int64{}}
+			for _, w := range run.workers {
+				fr := w.report.Flags[key]
+				all.engine += fr.engine
+				for why, n := range fr.NotCompared {
+					all.NotCompared[why] += n
+				}
+			}
+			if all.NotCompared[TooLong] == 0 && all.incomplete() {
+				left = append(left, key)
+				work += batch * (run.size[key] + int64(run.references[key]))
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+		first := run.done
+		run.compare(min(batch, len(run.opts.Users)+asked-first), func(n int) (map[string]any, []string) {
+			return run.random(first + n), left
+		})
+	}
 }
 
 // segmentsOf lists the segments that a condition names.
 func segmentsOf(file *flagfile.File, c *flagfile.Condition) []string {
-	if !strings.Contains(c.Op, "egment") && c.Op != "savedGroup" {
+	if !strings.Contains(c.Op, "egment") && c.Op != "savedGroup" && !isInGroup(c) {
 		return nil
 	}
 	var out []string
@@ -385,6 +412,10 @@ func (l *collector) walk(c, or *flagfile.Condition, w where) {
 		for i := range c.Any {
 			l.walk(&c.Any[i], c, w)
 		}
+	case isInGroup(c):
+		for _, name := range names {
+			l.addMembers(name, c, w)
+		}
 	case strings.Contains(c.Op, "egment") || len(names) > 0:
 		for _, name := range names {
 			if w.seen[name] {
@@ -399,6 +430,30 @@ func (l *collector) walk(c, or *flagfile.Condition, w where) {
 	case c.Split == nil && flagRead(c) == "" && len(c.Values) > 0:
 		l.add(c, or, w)
 	}
+}
+
+// isInGroup finds "$inGroup" and "$notInGroup" of GrowthBook: they compare their attribute with the list of a group.
+func isInGroup(c *flagfile.Condition) bool { return c.Op == "inGroup" || c.Op == "notInGroup" }
+
+// addMembers adds the members of a group, for the attribute of the condition that names it.
+func (l *collector) addMembers(name string, c *flagfile.Condition, w where) {
+	group := l.file.Segments[name]
+	if len(group.Rules) != 1 || group.Rules[0].If == nil || group.Rules[0].If.Op != "in" {
+		return // only a list has members
+	}
+	same := fmt.Sprintf("group %q %q", name, c.Attribute)
+	if first := l.joined[same]; first != nil {
+		l.known[c] = first
+	} else {
+		members := group.Rules[0].If
+		values := append(valuesIn(l.file.Source.Vendor, members), l.lost.of("segment "+name, members)...)
+		if len(values) == 0 {
+			return
+		}
+		found := &listed{c: c, values: values, hidden: w.once && l.uses[name] == 1}
+		l.joined[same], l.known[c], l.list = found, found, append(l.list, found)
+	}
+	l.add(c, nil, w)
 }
 
 func (l *collector) add(c, or *flagfile.Condition, w where) {

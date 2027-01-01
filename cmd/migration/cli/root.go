@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -22,9 +21,9 @@ const (
 	exitIncomplete = 2
 )
 
-// ErrIncomplete is returned when no difference was found, but some flags were not compared, or only for a part of the
-// users.
-var ErrIncomplete = errors.New("no difference found, some flags could not be compared")
+// ErrIncomplete is returned when no difference was found, but the flags are not proven: some were not compared, or only
+// for a part of the users, or their definition is not the one of the original.
+var ErrIncomplete = errors.New("no difference found, but this is not proven")
 
 // ExitCode is the exit code of the program for the error of a command.
 func ExitCode(err error) int {
@@ -37,23 +36,32 @@ func ExitCode(err error) int {
 	return exitFailed
 }
 
-// incomplete names the flags that are not proven.
-func incomplete(r *prove.Report) error {
+// incomplete names what is not proven. changed says what the other definitions are.
+func incomplete(r *prove.Report, changed string) error {
 	const most = 5
-	names := func(flags []string) string {
-		out := strings.Join(flags[:min(len(flags), most)], ", ")
-		if len(flags) > most {
-			out += fmt.Sprintf(" and %d others", len(flags)-most)
+	names := func(list []string) string {
+		out := strings.Join(list[:min(len(list), most)], ", ")
+		if len(list) > most {
+			out += fmt.Sprintf(" and %d others", len(list)-most)
 		}
 		return out
 	}
-	err := fmt.Errorf("%w: %s", ErrIncomplete, names(r.Incomplete))
-	same := func(key string) bool { return len(r.Flags[key].Changed) == 0 }
-	changed := slices.DeleteFunc(slices.Clone(r.Incomplete), same)
-	if len(changed) > 0 {
-		err = fmt.Errorf("%w; among them, these ones also have another definition: %s", err, names(changed))
+	var why []string
+	if len(r.Incomplete) > 0 {
+		why = append(why, "some flags could not be compared: "+names(r.Incomplete))
 	}
-	return err
+	if len(r.Changed) > 0 {
+		why = append(why, changed+": "+names(partsOf(r.Changed)))
+	}
+	return fmt.Errorf("%w: %s", ErrIncomplete, strings.Join(why, "; "))
+}
+
+func partsOf(changes []prove.Change) []string {
+	out := make([]string, len(changes))
+	for i, c := range changes {
+		out[i] = c.Part
+	}
+	return out
 }
 
 // New returns the root command.

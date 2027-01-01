@@ -40,15 +40,15 @@ func simpleFlag(key string, def *flagfile.Flag) *flagfile.Flag {
 		return nil
 	}
 	out := *def
-	if off := def.OffVariation; off == nil || !def.Disable { // it is not used when the flag is enabled
+	if def.OffVariation == nil {
 		out.OffVariation = flagfile.Ptr(variationDisabled)
 	}
-	if def.Disable && isVariation(out.OffVariation, variationDisabled) {
-		out.Requires, out.Targeting, out.DefaultRule = nil, nil, nil
-		return &out
+	// The flags with another offVariation are enabled for the SDKs, see Resolve. What the other ones have is only used
+	// once they are enabled, but it must be right then.
+	out.Disable = def.Disable && isVariation(out.OffVariation, variationDisabled)
+	if def.Disable {
+		out.OffVariation = flagfile.Ptr(variationDisabled)
 	}
-	// The flags with another offVariation are enabled for the SDKs, see Resolve.
-	out.Disable, out.OffVariation = false, flagfile.Ptr(variationDisabled)
 	if on, ok := def.Extra[extraImpression].(bool); ok && !on {
 		out.Extra = without(def.Extra, extraImpression)
 	}
@@ -66,11 +66,7 @@ func simpleFlag(key string, def *flagfile.Flag) *flagfile.Flag {
 	}
 	out.Targeting, out.DefaultRule = nil, nil
 	for i := range rules {
-		r := simpleRule(key, &rules[i])
-		out.Targeting = append(out.Targeting, r)
-		if r.If == nil { // the next ones serve nobody
-			break
-		}
+		out.Targeting = append(out.Targeting, simpleRule(key, &rules[i]))
 	}
 	// Without an answer, the flag is off too.
 	if n := len(out.Targeting); n > 0 && out.Targeting[n-1].If == nil &&
@@ -163,7 +159,7 @@ func simpleValues(op string, values []string) []string {
 // simpleRollout is nil when everybody is in the rollout.
 func simpleRollout(s *flagfile.Split) *flagfile.Split {
 	out := *s
-	if noGroup, _ := s.Extra[extraNoGroupID].(bool); noGroup || len(s.Buckets) != 1 || s.Buckets[0].Weight <= 0 {
+	if noGroup, _ := s.Extra[extraNoGroupID].(bool); noGroup || len(s.Buckets) != 1 || s.Buckets[0].Weight < 0 {
 		return &flagfile.Split{Method: methodRollout} // nobody
 	}
 	out.Extra, out.Buckets = nil, []flagfile.Bucket{{Weight: s.Buckets[0].Weight}}
@@ -197,9 +193,6 @@ func simpleSplit(flag string, s *flagfile.Split) (*string, *flagfile.Split) {
 		overrides, err := parseOverrides(b.Extra[extraOverrides])
 		if err != nil {
 			return nil, s
-		}
-		if b.Weight == 0 && len(overrides) == 0 {
-			continue
 		}
 		simple := flagfile.Bucket{Variation: b.Variation, Weight: b.Weight}
 		if len(overrides) > 0 {

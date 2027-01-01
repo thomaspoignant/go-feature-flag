@@ -21,6 +21,18 @@ type VisibilityDifference struct {
 	Got      any    `json:"got,omitempty"`
 }
 
+// publicKeys are the settings of Statsig that say what a public key can read.
+var publicKeys = []string{ //nolint:gochecknoglobals
+	"sdk_keys_to_app_ids", "hashed_sdk_keys_to_app_ids", "hashed_sdk_keys_to_entities",
+}
+
+// visibleFields are the extra fields of a flag that only visible compares.
+var visibleFields = map[string][]string{ //nolint:gochecknoglobals
+	vendorLaunchDarkly: {"clientSide", "clientSideAvailability"},
+	vendorFlagsmith:    {"serverKeyOnly"},
+	vendorStatsig:      {"targetAppIDs"},
+}
+
 // visibilityOf compares these settings, for the flags in both files.
 func visibilityOf(imported, file *flagfile.File) (out []VisibilityDifference) {
 	compare := func(flag string, want, got map[string]any) {
@@ -79,7 +91,7 @@ func visibleKeys(file *flagfile.File) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
-	for _, name := range []string{"sdk_keys_to_app_ids", "hashed_sdk_keys_to_app_ids", "hashed_sdk_keys_to_entities"} {
+	for _, name := range publicKeys {
 		out[name] = nil
 		if v, err := written(file.Extra[name]); err == nil && !reflect.DeepEqual(v, map[string]any{}) {
 			out[name] = v

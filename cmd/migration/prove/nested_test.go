@@ -105,7 +105,8 @@ func TestNestedLimitOfEditedFile(t *testing.T) {
 			assert.False(t, report.Exact())
 			assert.Contains(t, report.Incomplete, prefix+"flag-000")
 			assert.Less(t, report.Flags[prefix+"flag-000"].Compared, int64(10), "only the users that the SDK refuses")
-			assert.Equal(t, []string{`the flag "` + prefix + `flag-039"`}, report.Flags[prefix+"flag-000"].Changed)
+			require.Len(t, report.Changed, 1)
+			assert.Equal(t, `the flag "`+prefix+`flag-039"`, report.Changed[0].Part)
 		})
 	}
 }

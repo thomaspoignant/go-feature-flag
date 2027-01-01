@@ -411,4 +411,15 @@ func (ps *places) of(attribute, kind string) []place {
 	return out
 }
 
-func sortedKeys[T any](m map[string]T) []string { return slices.Sorted(maps.Keys(m)) }
+func sortedKeys[T any](all ...map[string]T) []string {
+	if len(all) == 1 {
+		return slices.Sorted(maps.Keys(all[0]))
+	}
+	seen := map[string]bool{}
+	for _, m := range all {
+		for key := range m {
+			seen[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}

@@ -200,7 +200,7 @@ func TestEditOfUnreachedPart(t *testing.T) {
 			def.Targeting[0].Variation = flagfile.Ptr(def.VariationOrder[0])
 		}, 2, `the flag "flag"`},
 		{"rule deleted", "launchdarkly", rareRule(), func(f *flagfile.File) { f.Flags["flag"].Targeting = nil }, 2,
-			"parts of the original that no compared user reached: rule 1"},
+			`the flag "flag"` + "\n    targeting: removed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -259,19 +259,32 @@ func TestCheckOfLargeProjects(t *testing.T) {
 		return object{"has_updates": true, "time": 1, "dynamic_configs": []any{}, "layer_configs": []any{},
 			"feature_gates": gates}
 	}
+	chain := object{}
+	for i := range 300 {
+		def := object{"key": fmt.Sprintf("f%d", i), "version": 1, "on": true, "salt": "s", "offVariation": 0,
+			"variations": []any{false, true}, "fallthrough": object{"variation": 1}, "rules": []any{}}
+		if i > 0 {
+			def["prerequisites"] = []object{{"key": fmt.Sprintf("f%d", i-1), "variation": 1}}
+		}
+		chain[fmt.Sprintf("f%d", i)] = def
+	}
+	const fewer = "users were generated"
 	tests := []struct {
 		name, vendor string
 		document     any
+		contains     string
 	}{
-		{"flags on many segments", "launchdarkly", object{"flags": flags, "segments": segments}},
-		{"a gate on many gates", "statsig", statsig(gates)},
-		{"gates in a circle", "statsig", statsig(circle)},
+		{"flags on many segments", "launchdarkly", object{"flags": flags, "segments": segments}, ""},
+		{"a gate on many gates", "statsig", statsig(gates), fewer},
+		{"gates in a circle", "statsig", statsig(circle), fewer},
+		{"a long chain", "launchdarkly", object{"flags": chain, "segments": object{}}, fewer},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, file := imported(t, tt.vendor, documentOf(tt.document), nil)
 			out, err := run(t, "check", file)
 			assert.NoError(t, err, out)
+			assert.Contains(t, out, tt.contains)
 		})
 	}
 }

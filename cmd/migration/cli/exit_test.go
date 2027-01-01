@@ -95,7 +95,7 @@ func TestExitCodes(t *testing.T) {
 			assert.Equal(t, tt.check, cli.ExitCode(err), "%s %v", out, err)
 			if tt.check == 2 {
 				assert.Contains(t, out, "valid")
-				require.ErrorContains(t, err, "no difference found, some flags could not be compared")
+				require.ErrorContains(t, err, "no difference found, but this is not proven")
 			}
 			aim := tt.aim
 			if aim == "" {
