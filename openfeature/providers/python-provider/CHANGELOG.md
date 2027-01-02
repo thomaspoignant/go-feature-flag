@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.6.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.5.0...openfeature/providers/python-provider/v1.6.0) (2027-01-02)
+
+
+### 🚀 New Features
+
+* **python-provider:** bump WASM to 0.4.0 ([#6811](https://github.com/thomaspoignant/go-feature-flag/issues/6811)) ([17a5abe](https://github.com/thomaspoignant/go-feature-flag/commit/17a5abeb9275db3c82f7701adc8af36ab6c67812))
+
+
+### 🔧 Chores
+
+* Bump k8s.io/api from 0.37.3 to 0.37.4 ([#6712](https://github.com/thomaspoignant/go-feature-flag/issues/6712)) ([2a58a99](https://github.com/thomaspoignant/go-feature-flag/commit/2a58a997226d07d52ae568f155053b89d3f45050))
+
+
+### 📚 Documentation
+
+* explain flag dependencies with dependsOn ([#6804](https://github.com/thomaspoignant/go-feature-flag/issues/6804)) ([9191932](https://github.com/thomaspoignant/go-feature-flag/commit/91919326e4db87431fcf437415e041841aef93f1))
+
 ## [1.5.0](https://github.com/thomaspoignant/go-feature-flag/compare/openfeature/providers/python-provider/v1.4.0...openfeature/providers/python-provider/v1.5.0) (2026-12-13)
 
 
