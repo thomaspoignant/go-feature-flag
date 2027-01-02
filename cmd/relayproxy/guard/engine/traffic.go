@@ -14,7 +14,8 @@ type traffic struct {
 	reported Counts // what was reported since the step
 	block    Counts // served (or expected) and reported since the last test
 	blockAt  time.Time
-	missing  int // how many blocks in a row found that the new variation is silent
+	missing  int    // how many blocks in a row found that the new variation is silent
+	control  Counts // the same as the block, with a short memory: only the old variation counts
 }
 
 const (
@@ -25,6 +26,9 @@ const (
 	silentBlocks = 2
 	// silentFloor is the share of the exposures that can have no outcome without being suspicious.
 	silentFloor = 0.1
+	// silentMemory is the weight of the past at each block to know how silent the old variation is, and silentPrior how
+	// much of it counts in the last block: it may be too short to tell, or the first one of an incident.
+	silentMemory, silentPrior = 0.7, 5
 	// silentTemper discounts the exposures without outcome, several can come from the same user.
 	silentTemper = 1.5
 	// exposedOdds is tolerated when an exposure can have any number of outcomes, trafficOdds when the exposures are
@@ -76,9 +80,26 @@ func (m *monitor) observeTraffic(at time.Time, s Sample, e *Exposures, ph phase)
 	}
 	if b, over := m.endBlock(at); over && t.always.ControlTotal >= trafficMinimum {
 		// An exposure has one outcome: count the ones of the new variation that have none.
+		// When the old variation is silent too, the telemetry or the whole service is the reason.
 		m.detectors[0].observeShare(at, b, share{harmful: b.TreatmentBad, harmless: b.TreatmentTotal - b.TreatmentBad,
-			expected: silentFloor, temper: silentTemper}, 1)
+			expected: t.excused(b), temper: silentTemper}, 1)
 	}
+}
+
+// excused is the most that can be missing with the old variation at the same time.
+func (t *traffic) excused(b Counts) float64 {
+	t.control = t.control.scale(silentMemory).add(b)
+	past := Counts{ControlBad: t.control.ControlBad + silentFloor, ControlTotal: t.control.ControlTotal + 1}
+	now := Counts{ControlBad: b.ControlBad + silentPrior*past.ControlRate(), ControlTotal: b.ControlTotal + silentPrior}
+	most := silentFloor
+	for _, c := range []Counts{past, now} {
+		rate := c.ControlRate()
+		if rate > silentFloor {
+			rate += 2 * math.Sqrt(rate*(1-rate)/c.ControlTotal)
+		}
+		most = math.Max(most, rate)
+	}
+	return math.Min(most, 1-neverZero)
 }
 
 func served(s Sample, e Exposures) Counts {
@@ -109,7 +130,7 @@ func (m *monitor) endBlock(at time.Time) (Counts, bool) {
 	t.block, t.blockAt = Counts{}, at
 	switch {
 	case b.TreatmentTotal < 1:
-	case b.TreatmentRate() > 2*silentFloor:
+	case b.TreatmentRate() > math.Max(2*silentFloor, b.ControlRate()+silentFloor):
 		t.missing++
 	default:
 		t.missing = 0

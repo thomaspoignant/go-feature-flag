@@ -112,6 +112,9 @@ func (d difference) gap() float64 { return math.Abs(d.counts.TreatmentRate() - d
 // confirmed is true when the new users show the same difference, and who they are does not explain it.
 func (r *Release) confirmed(i int, d difference) bool {
 	m := r.monitors[i]
+	if m.counted() && m.sales.value < m.threshold {
+		return false // they could only be late
+	}
 	if m.paired(d.detector(m)) && m.unlucky(d.detector(m)) < unluckyProof {
 		return false
 	}

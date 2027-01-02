@@ -53,6 +53,7 @@ const (
 	faultErrors     = "errors"
 	faultSlow       = "slow"
 	faultConversion = "conversion"
+	faultCrash      = "crash"
 	faultSilent     = "silent"
 	faultLeak       = "leak"
 	faultLoad       = "load"
@@ -61,7 +62,7 @@ const (
 
 // Faults are the families of harmful releases of Faulty.
 var Faults = []string{
-	faultErrors, "crash", faultSlow, faultConversion, faultSilent,
+	faultErrors, faultCrash, faultSlow, faultConversion, faultSilent,
 	"partial", faultLeak, faultLoad, faultShared,
 }
 
@@ -78,7 +79,7 @@ func Faulty(r *rand.Rand, family string) Scenario {
 	switch family {
 	case faultErrors:
 		e.Errors = between(r, 0.05, 0.5)
-	case "crash":
+	case faultCrash:
 		e.Errors = 0.5 + 0.5*r.Float64()
 	case faultSlow:
 		e.Slower = between(r, 2, 10)

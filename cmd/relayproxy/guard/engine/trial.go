@@ -31,8 +31,12 @@ const (
 	smallerClaim = 0.5
 	// trialsPerStep is how many times a metric can withdraw the new variation on a step.
 	trialsPerStep = 2
+	// salesTrials is the same when the conversions can be late, if the last ones left an evidence that is promising.
+	salesTrials, promising = 6, 2.0
 	// trialPower is the evidence that a trial must be able to bring to be worth it.
 	trialPower = 2.5
+	// salesPower is the same for the conversions that can be late: what the trials bring adds up.
+	salesPower = 2.0
 	// trialProbes is how long a trial lasts at most, in number of Probe. The harm is over while it does.
 	trialProbes = 4
 	// muchSlower is the additional share of slow requests that needs no confirmation.
@@ -55,7 +59,11 @@ func (r *Release) settled(m *monitor) time.Duration { return r.plan.Settle + m.m
 // doubt starts a trial for the first metric with an evidence that is worth it.
 func (r *Release) doubt(at time.Time, d *Decision) bool {
 	for i, m := range r.monitors {
-		if e := d.Evidence[i]; e.local && r.try(at, d, &trial{monitor: i, evidence: e, column: m.column(e.detector)}) {
+		e := d.Evidence[i]
+		if m.counted() && m.sales.value >= promising {
+			e.Since, e.Counts, e.local = m.sales.since, m.sales.counts, true
+		}
+		if e.local && r.try(at, d, &trial{monitor: i, evidence: e, column: m.column(e.detector)}) {
 			return true
 		}
 	}
@@ -64,10 +72,18 @@ func (r *Release) doubt(at time.Time, d *Decision) bool {
 
 // try starts a trial if it can tell something.
 func (r *Release) try(at time.Time, d *Decision, t *trial) bool {
-	if r.acquitted[t.monitor] || r.trials[t.monitor] >= trialsPerStep {
+	if r.acquitted[t.monitor] || r.trials[t.monitor] >= r.monitors[t.monitor].mostTrials() {
 		return false
 	}
 	return r.withdrawFor(at, d, t)
+}
+
+// mostTrials is more when each of them tells a bit more about the conversions that are lost or late.
+func (m *monitor) mostTrials() int {
+	if m.counted() && m.sales.value >= promising {
+		return salesTrials
+	}
+	return trialsPerStep
 }
 
 // withdrawFor withdraws the new variation if it can tell if what was found is a harm.
@@ -75,7 +91,16 @@ func (r *Release) withdrawFor(at time.Time, d *Decision, t *trial) bool {
 	m := r.monitors[t.monitor]
 	t.claim, t.with = claim(t.evidence.Counts), window{t.evidence.Since.Add(-time.Nanosecond), at}
 	outcomes := m.crowd.rate(m.tick.Seconds()) * 2 * r.plan.Probe.Seconds()
-	if !m.paired(t.evidence.detector) && m.ledger.power(t.claim, t.with, outcomes, t.column) < trialPower {
+	power, least := math.Inf(1), trialPower
+	switch {
+	case m.counted() && len(m.sales.blocks) > 0:
+		c := t.evidence.Counts
+		kept := min(m.sales.lost.kept, c.TreatmentRate()/math.Max(c.ControlRate(), neverZero))
+		power, least = m.sales.returning(kept), salesPower
+	case !m.paired(t.evidence.detector):
+		power = m.ledger.power(t.claim, t.with, outcomes, t.column)
+	}
+	if power < least {
 		return false
 	}
 	r.proposed.trial = t
@@ -140,8 +165,17 @@ func (r *Release) judge(at time.Time, d *Decision) {
 		convinced = enoughCrossed(r.trials[t.monitor], over)
 		doubt = convinced
 	}
+	proven := t.proven
+	if m.counted() {
+		// The conversions of the new variation that still come tell how late they are.
+		if proven = m.sales.value >= m.threshold; proven {
+			support = convinced
+		} else {
+			support = 0
+		}
+	}
 	switch {
-	case support >= convinced || (over && support > doubt) || (over && t.proven && !acquitted):
+	case support >= convinced || (over && support > doubt) || (over && proven && !acquitted):
 		d.Cause = &t.evidence
 		after := ", and the service is better without it"
 		if support <= 0 {

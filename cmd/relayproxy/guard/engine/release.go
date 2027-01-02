@@ -84,6 +84,7 @@ type Release struct {
 	// duration is measured with the times of the observations of this process.
 	created  time.Time
 	last     time.Time
+	before   float64   // the percentage before the current one, 0 when this process does not know it
 	entered  time.Time // when this process learned about the current state
 	exposed  time.Time // when the new variation was first served, zero before
 	arrivals arrivals
@@ -236,6 +237,7 @@ func (r *Release) Commit(next State) {
 	r.resume(next)
 	if next.Percentage != r.state.Percentage {
 		r.rose = next.Percentage > r.state.Percentage
+		r.before = r.state.Percentage
 		for _, m := range r.monitors {
 			m.step()
 		}
@@ -368,7 +370,7 @@ func (r *Release) followWithdrawal(o Observation) {
 }
 
 func (r *Release) observe(o Observation) bool {
-	ph := phase{percentage: r.state.Percentage, sinceStep: r.inState}
+	ph := phase{percentage: r.state.Percentage, before: r.before, sinceStep: r.inState}
 	if !r.exposed.IsZero() {
 		ph.sinceStart = o.At.Sub(r.exposed)
 	}
@@ -396,17 +398,7 @@ func (r *Release) observe(o Observation) bool {
 			traffic, counted = s, true
 			r.samples += s.Treatment.Total
 		}
-		due := s
-		if m.metric.Kind == KindConversion {
-			due = m.lag.due(s, r.tick)
-		}
-		sameTime := !m.mixed(ph)
-		if m.metric.Kind == KindConversion {
-			sameTime = r.inState > r.settled(m)
-		}
-		if r.state.Percentage > 0 && sameTime {
-			r.checks[i].observe(o.At, due, r.plan)
-		}
+		s = r.compared(i, o.At, s, ph)
 		m.observe(o.At, s, ph)
 		r.health[i].served = !r.exposed.IsZero()
 		if r.health[i].observe(o.At, s); r.health[i].sickSince.IsZero() {
@@ -419,6 +411,33 @@ func (r *Release) observe(o Observation) bool {
 		}
 	}
 	return fresh
+}
+
+// compared gives the sample of a metric to its last check, and returns what the detectors can compare of it.
+func (r *Release) compared(i int, at time.Time, s Sample, ph phase) Sample {
+	m, served := r.monitors[i], r.state.Percentage > 0
+	if m.metric.Kind != KindConversion {
+		if served && !m.mixed(ph) {
+			r.checks[i].observe(at, s, r.plan)
+		}
+		return s
+	}
+	m.lag.observe(ph, s.Treatment)
+	due := m.lag.due(s, r.tick)
+	if s.Users != nil {
+		s = m.cohort.credit(s, r.state.Percentage)
+		due = s
+	} else {
+		m.sales.observe(at, counts(s), m.metric.Tolerance, conversionTemper, m.threshold)
+	}
+	switch {
+	case !served || r.inState <= r.settled(m):
+	case m.counted():
+		r.checks[i].take(m.sales.compared(r.entered.Add(r.settled(m))), r.plan)
+	default:
+		r.checks[i].observe(at, due, r.plan)
+	}
+	return s
 }
 
 // stale returns a metric whose last sample is older than usual: nobody gets the new variation without a fresh look.
@@ -560,6 +579,9 @@ func (r *Release) concluded(at time.Time, d *Decision) bool {
 			if r.questionable(i, e.Counts) && r.state.Status == StatusRamping &&
 				r.try(at, d, &trial{monitor: i, evidence: e, column: r.monitors[i].column(e.detector), proven: true}) {
 				return true
+			}
+			if e.late {
+				continue
 			}
 			d.Cause = &d.Evidence[i]
 			r.change(d, at, StatusRolledBack, r.state.Step, d.Cause.String())

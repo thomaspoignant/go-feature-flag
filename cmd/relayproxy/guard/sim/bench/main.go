@@ -36,6 +36,8 @@ func main() {
 	recurring := flag.Bool("recurring", false, "draw the catalogue of services that have incidents all the time")
 	slow := flag.Bool("slow", false, "draw the catalogue of services whose health changes slowly")
 	spells := flag.Bool("spells", false, "draw the catalogue of harm and incidents that come and go, use -baseline 8m")
+	silences := flag.Bool("silences", false, "draw the catalogue where both variations stop reporting for a while")
+	ordinary := flag.Bool("ordinary", false, "draw the catalogue of everyday services")
 	withdrawal := flag.Duration("withdrawal", 0, "how late a lower percentage is served")
 	steps := flag.String("steps", "", "percentages, separated by commas")
 	baseline := flag.Duration("baseline", 0, "how long the service is watched before the first step")
@@ -57,27 +59,43 @@ func main() {
 	setup := sim.Setup{Steps: percentages(*steps), StepDuration: *step, Baseline: *baseline, PerUser: *perUser,
 		Scrape: *scrape, Relays: *relays, Restart: *restart, Skew: *skew, Dies: *dies,
 		RestartEvery: *restartEvery, Unnamed: *unnamed, UnnamedEvery: *unnamedEvery, Withdrawal: *withdrawal}.WithDefaults()
-	var jobs []job
-	families := func(harmless, faults []string, healthyOf, faultyOf func(*rand.Rand, string) sim.Scenario) {
-		jobs = drawFamilies(harmless, healthyOf, *healthy, 1, *seed)
-		jobs = append(jobs, drawFamilies(faults, faultyOf, *faulty*len(faults), 2, *seed)...)
-	}
+	jobs := catalogue{
+		recurring: *recurring, slow: *slow, ordinary: *ordinary, silences: *silences, spells: *spells,
+	}.draw(*healthy, *faulty, *seed)
 	switch {
 	case *scenarios != "":
 		jobs = readJobs(*scenarios, *seed)
-	case *recurring:
-		families(sim.RecurringHarmless, sim.RecurringFaults, sim.RecurringHealthy, sim.RecurringFaulty)
-	case *slow:
-		families(sim.SlowHarmless, sim.SlowFaults, sim.SlowHealthy, sim.SlowFaulty)
-	case *spells:
-		families(sim.SpellsHarmless, sim.SpellsFaults, sim.SpellsHealthy, sim.SpellsFaulty)
-	default:
+	case jobs == nil:
 		jobs = drawJobs(*harsh, *people, *tough, *healthy, *faulty, *seed)
 	}
 	results := run(jobs, setup, *policy, *limit)
 	report(jobs, results, *verbose)
 	writeScenarios(*drawn, jobs)
 	write(*out, results)
+}
+
+// catalogue is the one that is drawn family by family, if any.
+type catalogue struct{ recurring, slow, ordinary, silences, spells bool }
+
+func (c catalogue) draw(healthy, faulty int, seed uint64) []job {
+	families := func(harmless, faults []string, healthyOf, faultyOf func(*rand.Rand, string) sim.Scenario) []job {
+		return append(drawFamilies(harmless, healthyOf, healthy, 1, seed),
+			drawFamilies(faults, faultyOf, faulty*len(faults), 2, seed)...)
+	}
+	switch {
+	case c.recurring:
+		return families(sim.RecurringHarmless, sim.RecurringFaults, sim.RecurringHealthy, sim.RecurringFaulty)
+	case c.slow:
+		return families(sim.SlowHarmless, sim.SlowFaults, sim.SlowHealthy, sim.SlowFaulty)
+	case c.ordinary:
+		return families(sim.OrdinaryHarmless, sim.OrdinaryFaults, sim.OrdinaryHealthy, sim.OrdinaryFaulty)
+	case c.silences:
+		return families(sim.SilencesHarmless, sim.SilencesFaults, sim.SilencesHealthy, sim.SilencesFaulty)
+	case c.spells:
+		return families(sim.SpellsHarmless, sim.SpellsFaults, sim.SpellsHealthy, sim.SpellsFaulty)
+	default:
+		return nil
+	}
 }
 
 func writeScenarios(file string, jobs []job) {

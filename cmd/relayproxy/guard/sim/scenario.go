@@ -47,6 +47,16 @@ type Service struct {
 	Anonymous float64 `json:"anonymous,omitempty"`
 	// ConversionDelay is the average time between a request and its conversion.
 	ConversionDelay Duration `json:"conversionDelay,omitempty"`
+	// ConversionShape is how that time is spread, see ShapeExponential. ConversionSpread is its sigma, and
+	// ConversionLater the share of the conversions that do not come at once when there are two times.
+	ConversionShape  string  `json:"conversionShape,omitempty"`
+	ConversionSpread float64 `json:"conversionSpread,omitempty"`
+	ConversionLater  float64 `json:"conversionLater,omitempty"`
+	// ConversionSwing is how much its average changes over ConversionPeriod.
+	ConversionSwing  float64  `json:"conversionSwing,omitempty"`
+	ConversionPeriod Duration `json:"conversionPeriod,omitempty"`
+	// ConversionBefore is true when the visits of before the release convert too.
+	ConversionBefore bool `json:"conversionBefore,omitempty"`
 }
 
 // Effect is something that happens during the release.
@@ -102,7 +112,11 @@ type Scenario struct {
 	// Swing is the amplitude of the traffic over SwingPeriod, 0.5 goes from half to one and a half of the average.
 	Swing       float64  `json:"swing"`
 	SwingPeriod Duration `json:"swingPeriod"`
-	Effects     []Effect `json:"effects"`
+	// SwingStart is the share of the period that is over when the release starts.
+	SwingStart float64 `json:"swingStart,omitempty"`
+	// Scrape replaces the one of the setup for counters.
+	Scrape  Duration `json:"scrape,omitempty"`
+	Effects []Effect `json:"effects"`
 	// Harmful is true when at least one effect is a reason to undo the release.
 	Harmful bool `json:"harmful"`
 	// Blackouts are when the metrics store does not answer, counted from the first exposed user.

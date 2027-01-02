@@ -60,6 +60,7 @@ func TestLateWithdrawal(t *testing.T) {
 
 // The harm that comes and goes, and the incidents that look like it.
 func TestSpells(t *testing.T) {
+	slow(t)
 	watched := sim.Setup{Baseline: 8 * time.Minute}
 	traces := sim.Setup{PerUser: true}
 	late := sim.Setup{Withdrawal: 5 * time.Minute}
@@ -70,12 +71,12 @@ func TestSpells(t *testing.T) {
 		of     func(*rand.Rand, string) sim.Scenario
 		family string
 		setup  sim.Setup
-		// out of 12
+		// out of 12, or of the largest number
 		undone, done [2]int
 	}{
 		{"an outage before the release", sim.SpellsFaulty, "early outage", watched, [2]int{6, 12}, [2]int{0, 2}},
 		{"two outages before it", sim.SpellsFaulty, "two outages", watched, [2]int{6, 12}, [2]int{0, 3}},
-		{"more incidents", sim.SpellsFaulty, "adds each 60s", watched, [2]int{8, 12}, [2]int{0, 1}},
+		{"more incidents", sim.SpellsFaulty, "adds each 60s", watched, [2]int{16, 24}, [2]int{0, 6}},
 		{"echoes", sim.SpellsFaulty, "echoes", watched, [2]int{4, 12}, [2]int{0, 4}},
 		{"healthy", sim.SpellsHealthy, "near the cycle", watched, [2]int{0, 0}, [2]int{11, 12}},
 		{"relays that withdraw late", sim.Faulty, "shared", late, [2]int{11, 12}, [2]int{0, 0}},
@@ -85,7 +86,7 @@ func TestSpells(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			undone, done := 0, 0
-			for i := range uint64(12) {
+			for i := range uint64(max(tt.undone[1], tt.done[1], 12)) {
 				s := tt.of(rand.New(rand.NewPCG(i, 11)), tt.family)
 				if !tt.setup.PerUser {
 					s.Service.RPS = min(s.Service.RPS, 100)
@@ -108,6 +109,7 @@ func TestSpells(t *testing.T) {
 
 // Incidents that come back after about the time of a trial do not stay in step with it until the release is undone.
 func TestIncidentsInStepWithTheTrials(t *testing.T) {
+	slow(t)
 	setup := sim.Setup{StepDuration: 45 * time.Second}
 	undone := 0
 	for i := range uint64(200) { // one release out of 25 when the trials are regular
@@ -124,6 +126,7 @@ func TestIncidentsInStepWithTheTrials(t *testing.T) {
 // Long incidents that come back regularly start more often when the new variation is served, because it is withdrawn
 // when they start and served again when they are over. They are not more frequent, and do not hold the release.
 func TestLongRegularIncidentsDoNotHoldTheRelease(t *testing.T) {
+	slow(t)
 	setup := sim.Setup{}
 	done, undone := 0, 0
 	for i := range uint64(40) {

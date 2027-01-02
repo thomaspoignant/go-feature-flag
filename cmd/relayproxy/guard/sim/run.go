@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"container/heap"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -54,7 +55,7 @@ type World struct {
 	fresh    int
 	ids      uint64
 	speeds   float64
-	later    []conversion
+	later    pending
 	levels   []level     // one per effect
 	causes   [][]float64 // the same, tick by tick, for the ones that have an echo
 	now      time.Duration
@@ -78,6 +79,9 @@ func NewWorld(s Scenario, seed uint64) *World {
 		w.users[i] = w.newUser()
 	}
 	w.index()
+	if s.Service.ConversionBefore {
+		w.before()
+	}
 	return w
 }
 
@@ -298,7 +302,7 @@ func (w *World) conditions(since, dt time.Duration, percentage float64) (traffic
 	sc := w.scenario
 	traffic = sc.Service.RPS * dt.Seconds()
 	if sc.Swing > 0 && sc.SwingPeriod > 0 {
-		traffic *= 1 + sc.Swing*math.Sin(2*math.Pi*since.Seconds()/time.Duration(sc.SwingPeriod).Seconds())
+		traffic *= 1 + sc.Swing*math.Sin(2*math.Pi*(sc.SwingStart+since.Seconds()/time.Duration(sc.SwingPeriod).Seconds()))
 	}
 	for i, e := range sc.Effects {
 		from := since
@@ -381,12 +385,11 @@ func (w *World) report(u *user, r request, t *telemetry) {
 		if sv.Sated > 0 {
 			u.rested = w.now + time.Duration(w.rng.ExpFloat64()*float64(sv.Sated))
 		}
-		if sv.ConversionDelay == 0 {
+		if sv.ConversionDelay == 0 && sv.ConversionShape == ShapeExponential {
 			c.Bad++
 			converted = 1
 		} else {
-			delay := time.Duration(w.rng.ExpFloat64() * float64(sv.ConversionDelay))
-			w.later = append(w.later, conversion{w.now + delay, r.treated, u.id, u.habits.anonymous})
+			heap.Push(&w.later, conversion{w.now + w.reportedAfter(w.now), r.treated, u.id, u.habits.anonymous})
 		}
 	}
 	seen(&t.conversion, 1, converted, 0)
@@ -424,10 +427,8 @@ func (w *World) report(u *user, r request, t *telemetry) {
 
 // convert counts the conversions of the earlier requests.
 func (w *World) convert(s *engine.Sample) {
-	w.later = slices.DeleteFunc(w.later, func(c conversion) bool {
-		if c.at > w.now {
-			return false
-		}
+	for len(w.later) > 0 && w.later[0].at <= w.now {
+		c, _ := heap.Pop(&w.later).(conversion)
 		if w.PerUser && !c.anonymous {
 			s.Users = append(s.Users, engine.Outcome{User: c.user, Treatment: c.treated, Bad: 1})
 		}
@@ -436,8 +437,7 @@ func (w *World) convert(s *engine.Sample) {
 		} else {
 			s.Control.Bad++
 		}
-		return true
-	})
+	}
 }
 
 func (e Effect) strengthAt(since time.Duration, percentage float64) float64 {

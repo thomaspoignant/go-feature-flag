@@ -46,6 +46,7 @@ type Evidence struct {
 	conclude  bool
 	local     bool // a few users could explain it
 	detector  int
+	late      bool // the conversions could only be late
 	tolerable bool // the difference is certain, but too small or too local to undo a release
 }
 
@@ -59,6 +60,7 @@ func (e Evidence) String() string {
 // phase is the position of a tick in the release.
 type phase struct {
 	percentage float64
+	before     float64 // the percentage before this one
 	sinceStep  time.Duration
 	sinceStart time.Duration
 }
@@ -87,6 +89,8 @@ type monitor struct {
 	// conversion
 	visits visits
 	lag    lag
+	cohort cohort
+	sales  sales
 	power  float64 // the evidence expected so far if lostConversions were lost
 
 	luck luck
@@ -162,6 +166,7 @@ func (m *monitor) step() {
 	m.luck.step()
 	m.victims.step(m.proof(m.victims.tally().fresh))
 	m.stepped = m.last
+	m.sales.step(m.last)
 }
 
 func (m *monitor) observe(at time.Time, s Sample, ph phase) {
@@ -177,8 +182,8 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	mixed := m.mixed(ph)
 	switch m.metric.Kind {
 	case KindErrors:
-		if !mixed {
-			m.detectors[0].observe(at, counts(s), 1+m.metric.Tolerance)
+		if since := m.sinceChange(ph); since > 0 {
+			m.detectors[0].observe(at, counts(lately(s, since)), 1+m.metric.Tolerance)
 		}
 		if m.luck.known && ph.sinceStep >= m.plan.Settle && !mixed {
 			m.victims.observe(s.Users, ph.percentage > 0)
@@ -200,6 +205,38 @@ func (m *monitor) mixed(ph phase) bool {
 	return every > 0 && ph.sinceStep < m.plan.Settle+every
 }
 
+// leastSince is the smallest part of a scrape that tells something.
+const leastSince = 0.2
+
+// sinceChange is how much of the outcomes of the old variation comes from after the last change of the percentage, 0
+// when it is too little.
+func (m *monitor) sinceChange(ph phase) float64 {
+	if !m.mixed(ph) {
+		return 1
+	}
+	since := (ph.sinceStep - m.plan.Settle).Seconds() / m.delayed().Seconds()
+	if since < leastSince || ph.percentage >= 100 || ph.percentage < ph.before {
+		return 0 // after a withdrawal, the outcomes of the new variation are the ones of before
+	}
+	after := since * (100 - ph.percentage) // it had more of the requests before
+	return after / (after + (1-since)*(100-ph.before))
+}
+
+// lately leaves the old variation with the outcomes of after the change only, and with all its bad ones: if an incident
+// made them, it may have come after the change too, when the new variation met it the most.
+func lately(s Sample, since float64) Sample {
+	if since >= 1 {
+		return s
+	}
+	before := s.Control.Total * (1 - since)
+	s.Control.Total = math.Max(s.Control.Total-before, s.Control.Bad)
+	s.Control.Buckets = slices.Clone(s.Control.Buckets)
+	for i, b := range s.Control.Buckets {
+		s.Control.Buckets[i] = math.Max(b-before, 0)
+	}
+	return s
+}
+
 // With counters, a client that always fails and got the new variation by chance looks like a release that breaks some
 // of the requests. It is not a proof as long as the harm could come from one client, that sends as much as a heavy
 // user does, or clientShare of the requests. clientEvidence is the log-likelihood ratio against it.
@@ -216,7 +253,6 @@ func counts(s Sample) Counts {
 }
 
 func (m *monitor) observeConversion(at time.Time, s Sample, ph phase) {
-	m.lag.observe(ph, s.Treatment)
 	if s.Control.Total+s.Treatment.Total > 0 {
 		m.visits.remember(at, counts(s), max(m.metric.Delay, m.lag.mean))
 	}
@@ -225,6 +261,9 @@ func (m *monitor) observeConversion(at time.Time, s Sample, ph phase) {
 	}
 	m.cross(s, ph, 1, func(o Outcome, _ int) float64 { return o.Bad })
 	expected, enough := m.visits.share()
+	if s.Users != nil {
+		expected, enough = m.cohort.visits.share()
+	}
 	if !enough {
 		return
 	}
@@ -260,12 +299,21 @@ func (v *visits) share() (share float64, enough bool) {
 	return share, share < 1 && v.long.TreatmentTotal >= conversionMinimum && v.long.ControlTotal >= conversionMinimum
 }
 
+func (c Counts) share() (share float64, enough bool) {
+	return c.ControlTotal / math.Max(c.ControlTotal+c.TreatmentTotal, 1),
+		c.ControlTotal >= conversionMinimum && c.TreatmentTotal >= conversionMinimum
+}
+
 // shifted multiplies the odds of a probability.
 func shifted(p, odds float64) float64 { return p * odds / (1 - p + p*odds) }
 
 // powerful is true when a large drop of the conversions would very likely have been proven by now.
 func (m *monitor) powerful() bool {
-	return m.metric.Kind != KindConversion || m.power >= 2*m.threshold
+	power := m.power
+	if m.counted() {
+		power = m.sales.power
+	}
+	return m.metric.Kind != KindConversion || power >= 2*m.threshold
 }
 
 // observeLatency compares how many outcomes are slower than the median, the 90th and the 99th percentile of the
@@ -303,7 +351,9 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 	if m.cuts != nil && ph.sinceStep >= m.plan.Settle && !m.mixed(ph) {
 		m.cross(s, ph, 1+len(m.cuts), m.slowness)
 	}
-	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp || m.mixed(ph) ||
+	since := m.sinceChange(ph)
+	s = lately(s, since)
+	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp || since == 0 ||
 		len(s.Control.Buckets) != len(m.bounds) || len(s.Treatment.Buckets) != len(m.bounds) {
 		return
 	}
@@ -428,6 +478,13 @@ func (m *monitor) judge(i int) Evidence {
 	s := d.suspicion()
 	e := Evidence{Metric: m.metric.Name, Kind: m.metric.Kind, Detail: m.details[i], Since: s.since, Counts: s.counts,
 		log: d.evidence(), suspicion: s.log}
+	if m.counted() {
+		e.suspicion = m.sales.value
+		if e.late = m.sales.value < m.threshold; !e.late {
+			s = run{m.sales.value, m.sales.since, m.sales.counts}
+			e.Since, e.Counts, e.log = s.since, s.counts, max(e.log, s.log)
+		}
+	}
 	e.OneIn = oneIn(e.log) / float64(len(m.detectors))
 	if e.log >= m.threshold {
 		v := m.verdict(i, s)
@@ -435,6 +492,9 @@ func (m *monitor) judge(i int) Evidence {
 	}
 	return e
 }
+
+// counted is true when only the numbers of conversions are known, not whose they are.
+func (m *monitor) counted() bool { return m.metric.Kind == KindConversion && !m.luck.known }
 
 func oneIn(log float64) float64 { return math.Exp(math.Min(log, 600)) }
 

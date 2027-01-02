@@ -41,6 +41,9 @@ func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration,
 	watch func(at time.Time, t Tick, percentage float64),
 ) Result {
 	setup = setup.WithDefaults()
+	if s.Scrape > 0 && !setup.PerUser {
+		setup.Scrape = time.Duration(s.Scrape)
+	}
 	w := NewWorld(s, seed)
 	w.PerUser = setup.PerUser
 	res := Result{Scenario: s.Name, Harmful: s.Harmful}

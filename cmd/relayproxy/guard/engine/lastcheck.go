@@ -107,6 +107,21 @@ func (l *lastCheck) observe(at time.Time, s Sample, p Plan) {
 	}
 }
 
+// take replaces all the outcomes.
+func (l *lastCheck) take(blocks []compared, p Plan) {
+	l.blocks, l.outcomes = blocks, 0
+	for _, b := range blocks {
+		l.outcomes += b.counts[0].TreatmentTotal
+	}
+	for len(l.blocks) > 0 {
+		age, leaving := blocks[len(blocks)-1].at.Sub(l.blocks[0].at), l.blocks[0].counts[0].TreatmentTotal
+		if age <= p.StepDuration || (age <= p.MaxStepDuration && l.outcomes-leaving < p.MinSamples) {
+			return
+		}
+		l.outcomes, l.blocks = l.outcomes-leaving, l.blocks[1:]
+	}
+}
+
 func (l *lastCheck) forget() { l.blocks, l.outcomes = nil, 0 }
 
 // seriousOdds is much more than the difference that a harmless latency makes. A trial and the new users tell if the new

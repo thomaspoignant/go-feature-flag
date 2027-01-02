@@ -63,6 +63,7 @@ func TestASharedResourceThatRecoversSlowly(t *testing.T) {
 
 // An incident that has nothing to do with the release comes back regularly, sometimes at the pace of the trials.
 func TestAPeriodicIncidentIsNotTheRelease(t *testing.T) {
+	slow(t)
 	undone, runs := 0, 0
 	for period := 20; period <= 400; period += 20 {
 		for _, share := range []float64{0.2, 0.4, 0.6} {
@@ -92,6 +93,7 @@ func TestAPeriodicIncidentIsNotTheRelease(t *testing.T) {
 // A job that runs every few minutes does not stay in step with the trials until the release is undone, and the release
 // goes on once the incident is known.
 func TestAJobEveryFewMinutes(t *testing.T) {
+	slow(t)
 	for _, tt := range []struct {
 		name          string
 		period, lasts []int // seconds
@@ -184,6 +186,7 @@ func TestALongIncidentDoesNotHideTheNextOne(t *testing.T) {
 
 // The incidents of the service do not excuse what the release adds to them.
 func TestHarmOnTopOfRecurringIncidents(t *testing.T) {
+	slow(t)
 	tests := []struct {
 		name       string
 		background float64 // share of failures during the incidents of the service, 15 seconds each minute
@@ -329,6 +332,7 @@ func TestAServiceThatDegradesSlowly(t *testing.T) {
 // The harm of a release can come and go like an incident does. An outage before the release, or other incidents, do not
 // excuse it.
 func TestHarmInSpells(t *testing.T) {
+	slow(t)
 	during := func(second, from, lasts int, errors float64) float64 {
 		if second >= from && second < from+lasts {
 			return errors

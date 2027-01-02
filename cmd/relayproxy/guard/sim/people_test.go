@@ -13,6 +13,7 @@ import (
 
 // Users who are unlike each other do not undo a harmless release when the telemetry says who they are.
 func TestPeople(t *testing.T) {
+	slow(t)
 	setup := fast()
 	setup.PerUser = true
 	run := func(s sim.Scenario, seed uint64) sim.Result {
