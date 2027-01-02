@@ -165,11 +165,62 @@ Store and forward each value under `flags` **exactly as received** (`GOFF-IP-016
 deserialise it into typed classes. The engine owns that schema and will extend it; a typed
 model silently drops the additions and produces wrong values with no error.
 
-The only field you may read is `trackEvents`, for `GOFF-COLL-020`.
+The only fields you may read are `trackEvents`, for `GOFF-COLL-020`, and `dependsOn`, to find the
+parents of a flag (`GOFF-IP-020`).
 :::
 
 Response headers you must handle: `ETag`, stored and echoed **verbatim including quotes**
 (`GOFF-IP-005`), and `Last-Modified`.
+
+When the list is not empty, add `includeParents=true`, so that the relay proxy also returns the
+direct parents of the listed flags (`GOFF-IP-023`):
+
+```http
+POST {endpoint}/v1/flag/configuration?includeParents=true
+```
+
+```json
+{ "flags": ["express-payment"] }
+```
+
+The response can then contain parents that are not in your list, here `new-checkout`:
+
+```json
+{
+  "flags": {
+    "express-payment": {
+      "variations": { "disabled": false, "enabled": true },
+      "defaultRule": { "variation": "enabled" },
+      "dependsOn": [{ "flag": "new-checkout", "variation": "enabled" }]
+    },
+    "new-checkout": {
+      "variations": { "disabled": false, "enabled": true },
+      "defaultRule": { "variation": "enabled" }
+    }
+  }
+}
+```
+
+Use them only as parents: evaluating one of them directly must yield `FLAG_NOT_FOUND`. The
+parameter requires the relay proxy `v1.62.0` or later. Older versions ignore it.
+
+When no flag matches, for example because the last listed flag was deleted, the response is a `200`
+with an empty object: `"flags": {}`. This is a valid configuration, so replace the one you have.
+A missing or `null` `flags` is still a failed refresh (`GOFF-IP-009`). Relay proxies older than
+`v1.62.0` omit the field in this case.
+
+Errors come in two shapes, and a `400` can have either of them:
+
+| Status | Body                                                              | Cause                                                             |
+| ------ | ----------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `400`  | `{"errorCode": "INVALID_REQUEST", "errorDetails": "..."}`         | The request body or the value of `includeParents` is invalid.     |
+| `400`  | `{"message": "..."}`                                              | The API key is valid, but it is not linked to a flag set.         |
+| `401`  | `{"message": "..."}`                                              | The API key is missing or unknown.                                |
+| `500`  | `{"errorCode": "RETRIEVING_FLAGS_ERROR", "errorDetails": "..."}`  | The relay proxy cannot read its flags.                            |
+
+Read `errorDetails` first, then `message`. During a refresh, keep the configuration and the `ETag`
+you already have (`GOFF-IP-024`). During initialization, a `401` ends in `PROVIDER_FATAL` and the
+others in `ERROR` (`GOFF-EVT-007` and `GOFF-EVT-008`).
 
 ### 4.2 Remote evaluation
 
@@ -306,6 +357,36 @@ Three things that have bitten every implementation:
   to a pool, and you must **not** call `free` on it (`GOFF-WASM-008`, `-012`). Every provider
   audited got this wrong.
 
+### Evaluating a flag with parents
+
+For a flag with dependencies, pass the child and its direct parents from the same
+configuration snapshot (`GOFF-IP-020` and `GOFF-IP-021`). Keep each flag definition intact.
+The child's `flag.dependsOn` list gives the required variation names. The top-level
+`dependsOn` object holds the parent definitions keyed by flag name.
+
+```json
+{
+  "flagKey": "express-payment",
+  "flag": {
+    "variations": { "enabled": true, "disabled": false },
+    "defaultRule": { "variation": "enabled" },
+    "dependsOn": [{ "flag": "new-checkout", "variation": "enabled" }]
+  },
+  "dependsOn": {
+    "new-checkout": {
+      "variations": { "enabled": true, "disabled": false },
+      "defaultRule": { "variation": "enabled" }
+    }
+  },
+  "evalContext": { "targetingKey": "user-123" },
+  "flagContext": { "defaultSdkValue": false }
+}
+```
+
+Here, `new-checkout` serves `enabled`, so `express-payment` returns `true` with
+`cacheable=false`. If the parent is missing, the engine returns the caller's default
+(`false`) with reason `DISABLED` and `unmetDependsOnReason` set to `parent not found`.
+
 ---
 
 ## 6. Lifecycle
@@ -372,7 +453,9 @@ Cover at minimum, in both modes:
 
 - the four-case matrix per type — valid, disabled, wrong type, not found
 - a `304` **with no `ETag` header** — the flag map must survive
-- a `200` with an empty or null flag map — configuration must survive and the ETag must not advance
+- a `200` whose `flags` is missing or `null` — configuration must survive and the ETag must not advance
+- a `200` with `"flags": {}` — configuration must be replaced, so that deleted flags disappear, and
+  the ETag must advance
 - an engine trap — the instance must be replaced, not reused
 - a flag with `trackEvents: false` — no feature event
 - a flag absent from configuration — still trackable

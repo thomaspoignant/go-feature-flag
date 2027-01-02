@@ -1,0 +1,35 @@
+{
+  "flagKey": "child",
+  "flag": {
+    "variations": {
+      "enabled": true,
+      "disabled": false
+    },
+    "defaultRule": {
+      "variation": "enabled"
+    },
+    "dependsOn": [
+      {
+        "flag": "parent",
+        "variation": "enabled"
+      }
+    ]
+  },
+  "dependsOn": {
+    "parent": {
+      "variations": {
+        "enabled": true,
+        "disabled": false
+      },
+      "defaultRule": {
+        "variation": "enabled"
+      }
+    }
+  },
+  "evalContext": {
+    "targetingKey": "user-key"
+  },
+  "flagContext": {
+    "defaultSdkValue": false
+  }
+}

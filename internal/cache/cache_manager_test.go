@@ -3,11 +3,13 @@ package cache_test
 import (
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/internal/cache"
 	"github.com/thomaspoignant/go-feature-flag/internal/notification"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/dto"
@@ -23,13 +25,13 @@ func Test_FlagCacheNotInit(t *testing.T) {
 	fCache := cache.New(nil, "", nil)
 	fCache.Close()
 	_, err := fCache.GetFlag("test-flag")
-	assert.Error(t, err, "We should have an error if the cache is not init")
+	require.Error(t, err, "We should have an error if the cache is not init")
 }
 
 func Test_GetFlagNotExist(t *testing.T) {
 	fCache := cache.New(nil, "", nil)
 	_, err := fCache.GetFlag("not-exists-flag")
-	assert.Error(t, err, "We should have an error if the flag does not exists")
+	require.Error(t, err, "We should have an error if the flag does not exists")
 }
 
 func Test_FlagCache(t *testing.T) {
@@ -262,15 +264,15 @@ variation = "false_var"
 				&fflog.FFLogger{LeveledLogger: slog.Default()})
 			newFlags, err := cache.ConvertToFlagStruct(tt.args.loadedFlags, tt.flagFormat)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 			err = fCache.UpdateCache(newFlags, nil, true)
 			if tt.wantErr {
-				assert.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+			require.NoError(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 			// If no error we compare with expected
 			for key, expected := range tt.expected {
 				got, _ := fCache.GetFlag(key)
@@ -425,18 +427,18 @@ test-flag2:
 			fCache := cache.New(notification.NewService([]notifier.Notifier{}), "", nil)
 			newFlags, err := cache.ConvertToFlagStruct(tt.args.loadedFlags, tt.flagFormat)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 			err = fCache.UpdateCache(newFlags, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			allFlags, err := fCache.AllFlags()
 			if tt.wantErr {
-				assert.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			// If no error we compare with expected
 			for key, expected := range tt.expected {
@@ -474,7 +476,7 @@ func Test_cacheManagerImpl_GetLatestUpdateDate(t *testing.T) {
 
 func Test_persistCacheAndRestartCacheWithIt(t *testing.T) {
 	file, err := os.CreateTemp("", "")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 
 	// We start without any cache and we persist it on disk
@@ -493,27 +495,27 @@ func Test_persistCacheAndRestartCacheWithIt(t *testing.T) {
 `)
 	loadedFlagsMap := map[string]dto.DTO{}
 	err = yaml.Unmarshal(loadedFlags, &loadedFlagsMap)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	fCache := cache.New(notification.NewService([]notifier.Notifier{}), file.Name(), nil)
 	err = fCache.UpdateCache(loadedFlagsMap, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	allFlags1, err := fCache.AllFlags()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	time.Sleep(100 * time.Millisecond) // waiting to let the go routine write in the file
 
 	// we start a new cache with the file persisted
 	fCache2 := cache.New(notification.NewService([]notifier.Notifier{}), "", nil)
 	content, err := os.ReadFile(file.Name())
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	loadedFlagsMap2 := map[string]dto.DTO{}
 	err = yaml.Unmarshal(content, &loadedFlagsMap)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	err = fCache2.UpdateCache(loadedFlagsMap2, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	allFlags2, err := fCache.AllFlags()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// Compare the 2 caches
 	assert.Equal(t, allFlags1, allFlags2)
@@ -612,10 +614,10 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			err := cm.UpdateCache(tt.initialFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			err = cm.UpdateCache(tt.updatedFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(
 				t,
 				0,
@@ -624,7 +626,7 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			flags, err := cm.AllFlags()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Len(
 				t,
 				flags,
@@ -641,10 +643,10 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			err = cm.UpdateCache(tt.initialFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			err = cm.UpdateCache(tt.updatedFlags, nil, true)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(
 				t,
 				1,
@@ -653,7 +655,7 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			flags, err = cm.AllFlags()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Len(
 				t,
 				flags,
@@ -662,4 +664,260 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 		})
 	}
+}
+
+func TestCacheManager_GetFlagWithParents(t *testing.T) {
+	parent := boolFlagDTO()
+	child := boolFlagDTO(flag.FlagDependency{Name: "parent", Variation: "on"})
+	orphan := boolFlagDTO(flag.FlagDependency{Name: "missing-parent", Variation: "on"})
+	partial := boolFlagDTO(
+		flag.FlagDependency{Name: "parent", Variation: "on"},
+		flag.FlagDependency{Name: "missing-parent", Variation: "on"},
+	)
+
+	tests := []struct {
+		name        string
+		flags       map[string]dto.DTO
+		closeCache  bool
+		key         string
+		wantParents []string
+		wantErr     assert.ErrorAssertionFunc
+	}{
+		{
+			name:        "flag without dependencies",
+			flags:       map[string]dto.DTO{"child": boolFlagDTO()},
+			key:         "child",
+			wantParents: nil,
+			wantErr:     assert.NoError,
+		},
+		{
+			name:        "flag with an existing parent",
+			flags:       map[string]dto.DTO{"parent": parent, "child": child},
+			key:         "child",
+			wantParents: []string{"parent"},
+			wantErr:     assert.NoError,
+		},
+		{
+			name:        "missing parent is omitted",
+			flags:       map[string]dto.DTO{"child": orphan},
+			key:         "child",
+			wantParents: []string{},
+			wantErr:     assert.NoError,
+		},
+		{
+			name:        "partial parents are collected",
+			flags:       map[string]dto.DTO{"parent": parent, "child": partial},
+			key:         "child",
+			wantParents: []string{"parent"},
+			wantErr:     assert.NoError,
+		},
+		{
+			name:    "unknown flag",
+			flags:   map[string]dto.DTO{"parent": parent},
+			key:     "unknown",
+			wantErr: assert.Error,
+		},
+		{
+			name:       "cache closed",
+			flags:      map[string]dto.DTO{"parent": parent, "child": child},
+			closeCache: true,
+			key:        "child",
+			wantErr:    assert.Error,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := cache.New(nil, "", &fflog.FFLogger{LeveledLogger: slog.Default()})
+			err := cm.UpdateCache(tt.flags, &fflog.FFLogger{LeveledLogger: slog.Default()}, false)
+			require.NoError(t, err)
+			if tt.closeCache {
+				cm.Close()
+			}
+
+			got, err := cm.GetFlagWithParents(tt.key)
+			tt.wantErr(t, err)
+			if err != nil {
+				return
+			}
+
+			assert.NotNil(t, got.Flag)
+			assert.Equal(t, tt.wantParents, parentNames(got.Parents))
+			if !tt.closeCache {
+				cm.Close()
+			}
+		})
+	}
+}
+
+func TestCacheManager_AllFlagsWithParents(t *testing.T) {
+	parent := boolFlagDTO()
+	child := boolFlagDTO(flag.FlagDependency{Name: "parent", Variation: "on"})
+	orphan := boolFlagDTO(flag.FlagDependency{Name: "missing-parent", Variation: "on"})
+	scheduled := boolFlagDTO()
+	scheduled.Scheduled = &[]flag.ScheduledStep{{
+		Date:         testconvert.Time(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)),
+		InternalFlag: flag.InternalFlag{DependsOn: child.DependsOn},
+	}}
+
+	tests := []struct {
+		name       string
+		flags      map[string]dto.DTO
+		closeCache bool
+		want       map[string][]string
+		wantErr    assert.ErrorAssertionFunc
+	}{
+		{
+			name: "flags with and without parents",
+			flags: map[string]dto.DTO{
+				"parent": parent,
+				"child":  child,
+			},
+			want: map[string][]string{
+				"parent": nil,
+				"child":  {"parent"},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "only the flag with a multi-level dependency is rejected",
+			flags: map[string]dto.DTO{
+				"parent":     parent,
+				"child":      child,
+				"grandchild": boolFlagDTO(flag.FlagDependency{Name: "child", Variation: "on"}),
+			},
+			want: map[string][]string{
+				"parent": nil,
+				"child":  {"parent"},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "only the flag with a dependency inside a scheduled step is rejected",
+			flags: map[string]dto.DTO{
+				"parent":    parent,
+				"child":     child,
+				"scheduled": scheduled,
+			},
+			want: map[string][]string{
+				"parent": nil,
+				"child":  {"parent"},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "missing parent keeps the child flag",
+			flags: map[string]dto.DTO{
+				"child": orphan,
+			},
+			want: map[string][]string{
+				"child": {},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name:       "cache closed",
+			flags:      map[string]dto.DTO{"parent": parent},
+			closeCache: true,
+			wantErr:    assert.Error,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := cache.New(nil, "", &fflog.FFLogger{LeveledLogger: slog.Default()})
+			err := cm.UpdateCache(tt.flags, &fflog.FFLogger{LeveledLogger: slog.Default()}, false)
+			require.NoError(t, err)
+			if tt.closeCache {
+				cm.Close()
+			}
+
+			got, err := cm.AllFlagsWithParents()
+			tt.wantErr(t, err)
+			if err != nil {
+				return
+			}
+
+			assert.Len(t, got, len(tt.want))
+			for key, wantParents := range tt.want {
+				flagWithParents, ok := got[key]
+				assert.True(t, ok)
+				assert.NotNil(t, flagWithParents.Flag)
+				assert.Equal(t, wantParents, parentNames(flagWithParents.Parents))
+			}
+			if !tt.closeCache {
+				cm.Close()
+			}
+		})
+	}
+}
+
+func TestCacheManager_ListOfFlagsWithParents(t *testing.T) {
+	cm := cache.New(nil, "", nil)
+	require.NoError(t, cm.UpdateCache(map[string]dto.DTO{
+		"parent": boolFlagDTO(),
+		"child": boolFlagDTO(
+			flag.FlagDependency{Name: "parent", Variation: "on"},
+			flag.FlagDependency{Name: "missing", Variation: "on"},
+		),
+	}, nil, false))
+
+	tests := []struct {
+		name string
+		keys []string
+		want map[string][]string
+	}{
+		{
+			name: "only requested flags are returned with their available parents",
+			keys: []string{"child", "unknown", "child"},
+			want: map[string][]string{"child": {"parent"}},
+		},
+		{
+			name: "a requested parent also has its own entry",
+			keys: []string{"child", "parent"},
+			want: map[string][]string{"child": {"parent"}, "parent": nil},
+		},
+		{name: "empty request", keys: []string{}, want: map[string][]string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := cm.ListOfFlagsWithParents(tt.keys)
+			require.NoError(t, err)
+			require.Len(t, got, len(tt.want))
+			for key, parents := range tt.want {
+				require.NotNil(t, got[key].Flag)
+				assert.Equal(t, parents, parentNames(got[key].Parents))
+			}
+		})
+	}
+
+	cm.Close()
+	_, err := cm.ListOfFlagsWithParents([]string{"child"})
+	require.Error(t, err)
+}
+
+func boolFlagDTO(dependsOn ...flag.FlagDependency) dto.DTO {
+	f := dto.DTO{
+		Variations: &map[string]*any{
+			"on":  testconvert.Interface(true),
+			"off": testconvert.Interface(false),
+		},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+	}
+	if len(dependsOn) > 0 {
+		f.DependsOn = &dependsOn
+	}
+	return f
+}
+
+func parentNames(parents map[string]flag.Flag) []string {
+	if parents == nil {
+		return nil
+	}
+	names := make([]string, 0, len(parents))
+	for name := range parents {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }

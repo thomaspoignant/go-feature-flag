@@ -1,4 +1,9 @@
 version: "2"
+run:
+  # without these tags the Testcontainers tests and the benchmarks are never linted
+  build-tags:
+    - docker
+    - bench
 linters:
   enable:
     - asasalint
@@ -11,7 +16,7 @@ linters:
     - copyloopvar
     #    - cyclop
     - decorder
-    #    - depguard
+    - depguard
     - dogsled
     - dupl
     #    - dupword
@@ -22,7 +27,7 @@ linters:
     - errname
     #    - errorlint
     #    - exhaustive
-    #    - exhaustruct
+    - exhaustruct_v5
     - exptostd
     - fatcontext
     #    - forbidigo
@@ -89,7 +94,7 @@ linters:
     #    - tagalign
     #    - tagliatelle
     - testableexamples
-    #    - testifylint
+    - testifylint
     #    - testpackage
     #    - thelper
     - unconvert
@@ -104,6 +109,38 @@ linters:
     #    - wsl
     - zerologlint
   settings:
+    depguard:
+      rules:
+        no-root-import:
+          list-mode: lax
+          files:
+            - "**/modules/core/**"
+            - "**/cmd/wasm/**"
+          allow:
+            - github.com/thomaspoignant/go-feature-flag/modules/core
+            - github.com/thomaspoignant/go-feature-flag/cmd/wasm
+          deny:
+            - pkg: github.com/thomaspoignant/go-feature-flag
+              desc: modules/core and cmd/wasm must not import the root module
+    exhaustruct_v5:
+      # Only the config copied field by field: a forgotten field is an option silently ignored.
+      explicit-mode: true
+      enforce-patterns:
+        - ^github\.com/thomaspoignant/go-feature-flag\.Config$
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    testifylint:
+      disable:
+        # some tests compare the exact text on purpose
+        - encoded-compare
+        # the expected values are exact on purpose
+        - float-compare
+    unused:
+      # a field that is written but never read is reported
+      field-writes-are-uses: false
     revive:
       confidence: 0.8
     funlen:
@@ -154,7 +191,11 @@ linters:
           - staticcheck
           - revive
           - gosec
-          - copyloopvar
+          - exhaustruct_v5
+      # the CLI only sets the few ffclient options it needs
+      - path: cmd/cli/
+        linters:
+          - exhaustruct_v5
       - path: _mock\.go
         linters:
           - errcheck
@@ -198,3 +239,6 @@ formatters:
 issues:
   # See the dedicated "issues" documentation section.
   max-issues-per-linter: 0
+  # the defaults hide the 4th identical issue and the 2nd issue on a line
+  max-same-issues: 0
+  uniq-by-line: false

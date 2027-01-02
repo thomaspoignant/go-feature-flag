@@ -12,6 +12,7 @@ import (
 	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/exporter/fileexporter"
 	"github.com/thomaspoignant/go-feature-flag/ffcontext"
+	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
 )
 
@@ -21,15 +22,15 @@ func compareJSONWithTimestampHandling(t *testing.T, expectedFilePath string, act
 	t.Helper()
 
 	expected, err := os.ReadFile(expectedFilePath)
-	assert.NoError(t, err, "Failed to read expected JSON file")
+	require.NoError(t, err, "Failed to read expected JSON file")
 
 	var expectedFlags map[string]any
 	err = json.Unmarshal(expected, &expectedFlags)
-	assert.NoError(t, err, "Failed to unmarshal expected JSON")
+	require.NoError(t, err, "Failed to unmarshal expected JSON")
 
 	var actualFlags map[string]any
 	err = json.Unmarshal(actualJSON, &actualFlags)
-	assert.NoError(t, err, "Failed to unmarshal actual JSON")
+	require.NoError(t, err, "Failed to unmarshal actual JSON")
 
 	// Handle cases where there might not be a "flags" field (e.g., offline, module_not_init)
 	expectedFlagData, hasExpectedFlags := expectedFlags["flags"].(map[string]any)
@@ -64,7 +65,7 @@ func compareJSONWithTimestampHandling(t *testing.T, expectedFilePath string, act
 
 	// Now compare the full JSON structures
 	expectedJSON, err := json.Marshal(expectedFlags)
-	assert.NoError(t, err, "Failed to marshal normalized expected JSON")
+	require.NoError(t, err, "Failed to marshal normalized expected JSON")
 	assert.JSONEq(t, string(expectedJSON), string(actualJSON), "JSON structures should match after timestamp normalization")
 }
 
@@ -125,7 +126,7 @@ func TestAllFlagsState(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 			} else {
 				// we close directly so we can test with module not init
@@ -139,12 +140,12 @@ func TestAllFlagsState(t *testing.T) {
 
 			// Compare JSON output with proper timestamp handling
 			marshaled, err := allFlagsState.MarshalJSON()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			compareJSONWithTimestampHandling(t, tt.jsonOutput, marshaled)
 
 			// no data exported
 			files, _ := os.ReadDir(exportDir)
-			assert.Equal(t, 0, len(files))
+			assert.Empty(t, files)
 		})
 	}
 }
@@ -229,7 +230,7 @@ func TestGetFlagStates(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 			} else {
 				// we close directly so we can test with module not init
@@ -245,12 +246,12 @@ func TestGetFlagStates(t *testing.T) {
 
 			// Compare JSON output with proper timestamp handling
 			marshaled, err := allFlagsState.MarshalJSON()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			compareJSONWithTimestampHandling(t, tt.jsonOutput, marshaled)
 
 			// no data exported
 			files, _ := os.ReadDir(exportDir)
-			assert.Equal(t, 0, len(files))
+			assert.Empty(t, files)
 		})
 	}
 }
@@ -302,23 +303,114 @@ func TestAllFlagsFromCache(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 
-				flags, err := goff.GetFlagsFromCache()
+				flags, err := goff.GetFlagDefinitions()
 				tt.err(t, err)
-
-				if err != nil {
-					assert.Equal(t, tt.numberFlag, len(flags))
-				}
+				assert.Len(t, flags, tt.numberFlag)
 			} else {
 				// we close directly so we can test with module not init
 				goff, _ = ffclient.New(tt.config)
 				goff.Close()
 
-				_, err := goff.GetFlagsFromCache()
-				assert.Error(t, err)
+				_, err := goff.GetFlagDefinitions()
+				require.Error(t, err)
 			}
 		})
 	}
+}
+
+func TestDefaultClientFlagLookups(t *testing.T) {
+	require.NoError(t, ffclient.Init(ffclient.Config{
+		Retriever: &fileretriever.Retriever{Path: "testdata/flag-config-parent-flag.yaml"},
+	}))
+	t.Cleanup(ffclient.Close)
+
+	definitions, err := ffclient.GetFlagDefinitions()
+	require.NoError(t, err)
+	require.Contains(t, definitions, "parent")
+	require.Contains(t, definitions, "child")
+
+	legacy, err := ffclient.GetFlagsFromCache()
+	require.NoError(t, err)
+	assert.Equal(t, definitions, legacy)
+
+	legacyWithContext, err := ffclient.GetFlagsFromCacheWithContext(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, definitions, legacyWithContext)
+
+	all, err := ffclient.GetAllFlagsForEvaluation()
+	require.NoError(t, err)
+	assert.Equal(t, definitions["child"], all["child"].Flag)
+	assert.Equal(t, definitions["parent"], all["child"].Parents["parent"])
+}
+
+func TestOfflineClientFlagLookups(t *testing.T) {
+	client, err := ffclient.New(ffclient.Config{Offline: true})
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	all, err := client.GetAllFlagsForEvaluation()
+	require.Error(t, err)
+	assert.Nil(t, all)
+
+	filtered, err := client.GetListOfFlagsForEvaluation([]string{"child"})
+	require.Error(t, err)
+	assert.Nil(t, filtered)
+}
+
+func TestFlagDefinitionsAndEvaluationAPIs(t *testing.T) {
+	goff, err := ffclient.New(ffclient.Config{
+		Retriever: &fileretriever.Retriever{
+			Path: "./testdata/flag-config-parent-flag.yaml",
+		},
+	})
+	require.NoError(t, err)
+	defer goff.Close()
+
+	definitions, err := goff.GetFlagDefinitions()
+	require.NoError(t, err)
+	assert.Len(t, definitions, 2)
+	assert.Contains(t, definitions, "parent")
+	assert.Contains(t, definitions, "child")
+
+	deprecatedDefinitions, err := goff.GetFlagsFromCache()
+	require.NoError(t, err)
+	assert.Equal(t, definitions, deprecatedDefinitions)
+
+	deprecatedWithContext, err := goff.GetFlagsFromCacheWithContext(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, definitions, deprecatedWithContext)
+
+	evaluationFlags, err := goff.GetAllFlagsForEvaluation()
+	require.NoError(t, err)
+	assert.Len(t, evaluationFlags, 2)
+	assert.Nil(t, evaluationFlags["parent"].Parents)
+	require.Contains(t, evaluationFlags["child"].Parents, "parent")
+	assert.Equal(t, evaluationFlags["parent"].Flag, evaluationFlags["child"].Parents["parent"])
+
+	filtered, err := goff.GetListOfFlagsForEvaluation([]string{"child"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]flag.FlagWithParents{"child": evaluationFlags["child"]}, filtered)
+
+	ctx := ffcontext.NewEvaluationContext("user-1")
+	child, err := goff.BoolVariationDetails("child", ctx, true)
+	require.NoError(t, err)
+	assert.True(t, child.Value)
+	assert.Equal(t, flag.VariationSDKDefault, child.VariationType)
+	assert.Equal(t, flag.ReasonDisabled, child.Reason)
+
+	states := goff.AllFlagsState(ctx)
+	childState := states.GetFlags()["child"]
+	assert.Nil(t, childState.Value)
+	assert.Equal(t, flag.ReasonDisabled, childState.Reason)
+	assert.Equal(t, flag.DependencyReasonVariationNotMet, childState.Metadata["unmetDependsOnReason"])
+
+	filteredStates := goff.GetFlagStates(ctx, []string{"child"})
+	require.Len(t, filteredStates.GetFlags(), 1)
+	filteredChild := filteredStates.GetFlags()["child"]
+	assert.Nil(t, filteredChild.Value)
+	assert.Equal(t, childState.Reason, filteredChild.Reason)
+	assert.Equal(t, childState.Metadata, filteredChild.Metadata)
 }

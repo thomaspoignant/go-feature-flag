@@ -19,11 +19,12 @@ The evaluation process typically involves these steps:
    - Device type
    - Location
    - Custom attributes
-3. **Rule Evaluation:** The system evaluates the targeting rules defined for the flag against the provided context. These rules determine which users or requests should see the feature enabled (or a specific variant). Common targeting strategies include:
+3. **Dependencies Check:** If the flag [depends on other flags](../configure_flag/flag-dependencies.md), the system evaluates them first with the same context. If one of them does not serve the expected variation, the evaluation stops here and the default value of your application is returned.
+4. **Rule Evaluation:** The system evaluates the targeting rules defined for the flag against the provided context. These rules determine which users or requests should see the feature enabled (or a specific variant). Common targeting strategies include:
    - **Percentage rollout:** Enable the feature for a percentage of users _(e.g., 50%)_.
    -  **User targeting:** Enable the feature for specific users.
    - **Attribute-based targeting:** Enable the feature based on user attributes _(e.g., users with a "premium" subscription)_.
-4. **Returning the Flag Value:** Based on the rule evaluation, the system returns the appropriate value for the flag (e.g., `true`, `false`, or a variant value like `"variantA"`).
+5. **Returning the Flag Value:** Based on the rule evaluation, the system returns the appropriate value for the flag (e.g., `true`, `false`, or a variant value like `"variantA"`).
 
 ## Supported type of flags
 GO Feature Flag supports a variety of flag types, including:

@@ -80,16 +80,16 @@ func TestAzureBlobStorageRetriever(t *testing.T) {
 
 			tt.retriever.ServiceURL = fmt.Sprintf("%s/%s", blobURL, azurite.AccountName)
 			err = tt.retriever.Init(context.Background(), &fflog.FFLogger{LeveledLogger: slog.Default()})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			defer func() {
 				err := tt.retriever.Shutdown(context.Background())
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}()
 			got, err := tt.retriever.Retrieve(context.Background())
 			assert.Equal(t, tt.wantErr, err != nil, "retrieve() error = %v, wantErr %v", err, tt.wantErr)
 			if err == nil {
 				want, err := os.ReadFile(tt.want)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.Equal(t, string(want), string(got), "retrieve() got = %v, want %v", string(want), string(got))
 			}
 		})
@@ -104,7 +104,7 @@ func TestInit(t *testing.T) {
 			Object:     "flag-config.yaml",
 		}
 		err := retriever.Init(context.Background(), &fflog.FFLogger{LeveledLogger: slog.Default()})
-		assert.Error(t, err)
+		require.Error(t, err)
 	})
 
 	t.Run("Should error when calling retrieve without init", func(t *testing.T) {
@@ -115,9 +115,8 @@ func TestInit(t *testing.T) {
 			Object:      "flag-config.yaml",
 		}
 		_, err := retriever.Retrieve(context.Background())
-		assert.Error(t, err)
+		require.Error(t, err)
 	})
-
 }
 
 func setupTest(t *testing.T) (*azurite.Container, *azblob.Client) {

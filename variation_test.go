@@ -54,6 +54,25 @@ func (c *cacheMock) GetFlag(_ string) (flag.Flag, error) {
 }
 func (c *cacheMock) AllFlags() (map[string]flag.Flag, error) { return nil, nil }
 
+func (c *cacheMock) GetFlagWithParents(_ string) (flag.FlagWithParents, error) {
+	return flag.FlagWithParents{Flag: c.flag}, c.err
+}
+
+func (c *cacheMock) AllFlagsWithParents() (map[string]flag.FlagWithParents, error) {
+	return nil, nil
+}
+
+func (c *cacheMock) ListOfFlagsWithParents(keys []string) (map[string]flag.FlagWithParents, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	flags := make(map[string]flag.FlagWithParents, len(keys))
+	for _, key := range keys {
+		flags[key] = flag.FlagWithParents{Flag: c.flag}
+	}
+	return flags, nil
+}
+
 // assertExpectedLog waits for the async logger to flush and asserts that a log
 // message containing expectedLog was emitted. It is a no-op when expectedLog is
 // empty.
@@ -380,7 +399,7 @@ func TestBoolVariation(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "BoolVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "BoolVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "BoolVariation() got = %v, want %v", got, tt.want)
@@ -841,7 +860,7 @@ func TestBoolVariationDetails(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(
+				require.Error(
 					t,
 					err,
 					"BoolVariationDetails() error = %v, wantErr %v",
@@ -1157,7 +1176,7 @@ func TestFloat64Variation(t *testing.T) {
 
 			assertExpectedLog(t, handler, tt.expectedLog)
 			if tt.wantErr {
-				assert.Error(t, err, "Float64Variation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "Float64Variation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "Float64Variation() got = %v, want %v", got, tt.want)
@@ -1477,7 +1496,7 @@ func TestFloat64VariationDetails(t *testing.T) {
 
 			assertExpectedLog(t, handler, tt.expectedLog)
 			if tt.wantErr {
-				assert.Error(t, err, "Float64Variation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "Float64Variation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "Float64Variation() got = %v, want %v", got, tt.want)
@@ -1772,7 +1791,7 @@ func TestJSONArrayVariation(t *testing.T) {
 			got, err := JSONArrayVariation(tt.args.flagKey, tt.args.evaluationCtx, tt.args.defaultValue)
 
 			if tt.wantErr {
-				assert.Error(t, err, "JSONArrayVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "JSONArrayVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "JSONArrayVariation() got = %v, want %v", got, tt.want)
@@ -2085,7 +2104,7 @@ func TestJSONArrayVariationDetails(t *testing.T) {
 			)
 
 			if tt.wantErr {
-				assert.Error(t, err, "JSONArrayVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "JSONArrayVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "JSONArrayVariation() got = %v, want %v", got, tt.want)
@@ -2363,7 +2382,7 @@ func TestJSONVariation(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "JSONVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "JSONVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "JSONVariation() got = %v, want %v", got, tt.want)
@@ -2596,7 +2615,7 @@ func TestJSONVariationDetails(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "JSONVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "JSONVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "JSONVariation() got = %v, want %v", got, tt.want)
@@ -2905,7 +2924,7 @@ func TestStringVariation(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "StringVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "StringVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "StringVariation() got = %v, want %v", got, tt.want)
@@ -3136,7 +3155,7 @@ func TestStringVariationDetails(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "StringVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "StringVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "StringVariation() got = %v, want %v", got, tt.want)
@@ -3445,7 +3464,7 @@ func TestIntVariation(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "IntVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "IntVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "IntVariation() got = %v, want %v", got, tt.want)
@@ -3718,7 +3737,7 @@ func TestIntVariationDetails(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "IntVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "IntVariation() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, tt.want, got, "IntVariation() got = %v, want %v", got, tt.want)
@@ -4089,7 +4108,7 @@ func TestRawVariation(t *testing.T) {
 			assertExpectedLog(t, handler, tt.expectedLog)
 
 			if tt.wantErr {
-				assert.Error(t, err, "RawVariation() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "RawVariation() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			assert.Equal(t, tt.want, got, "RawVariation() got = %v, want %v", got, tt.want)
 
@@ -4133,7 +4152,7 @@ flag1:
 		false,
 	)
 	assert.True(t, res)
-	assert.NoError(t, err1)
+	require.NoError(t, err1)
 	allFlags := goff.AllFlagsState(ffcontext.NewEvaluationContextBuilder("my-key").Build())
 	assert.Equal(t, true, allFlags.GetFlags()["flag1"].Value)
 
@@ -4152,7 +4171,7 @@ flag1:
 		false,
 	)
 	assert.True(t, res2)
-	assert.NoError(t, err3)
+	require.NoError(t, err3)
 	allFlags2 := goff2.AllFlagsState(ffcontext.NewEvaluationContextBuilder("my-key").Build())
 	assert.Equal(t, true, allFlags2.GetFlags()["flag1"].Value)
 
@@ -4172,7 +4191,7 @@ flag1:
 		false,
 	)
 	assert.True(t, res3)
-	assert.NoError(t, err5)
+	require.NoError(t, err5)
 
 	allFlags3 := goff3.AllFlagsState(ffcontext.NewEvaluationContextBuilder("my-key").Build())
 	assert.Equal(t, true, allFlags3.GetFlags()["flag1"].Value)

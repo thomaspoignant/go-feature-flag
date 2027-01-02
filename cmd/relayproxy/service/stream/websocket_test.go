@@ -105,6 +105,53 @@ func TestBroadcastFlagChangesPayload(t *testing.T) {
 	}
 }
 
+func TestBroadcastFlagChangesPayload_Dependents(t *testing.T) {
+	child := &flag.InternalFlag{DependsOn: &[]flag.FlagDependency{{Name: "parent", Variation: "on"}}}
+	childJSON := `{"dependsOn": [{"flag": "parent", "variation": "on"}]}`
+	tests := []struct {
+		name    string
+		options []stream.Option
+		diff    notifier.DiffCache
+		want    string
+	}{
+		{
+			name: "dependents are sent as updated with their definition",
+			diff: notifier.DiffCache{
+				Updated:    map[string]notifier.DiffUpdated{"parent": {}},
+				Dependents: map[string]flag.Flag{"child": child},
+			},
+			want: `{"deleted": null, "added": null, "updated": {
+				"parent": {"old_value": null, "new_value": null},
+				"child": {"old_value": ` + childJSON + `, "new_value": ` + childJSON + `}}}`,
+		},
+		{
+			name:    "only the names of the dependents are sent without flag details",
+			options: []stream.Option{stream.WithFlagDetails(false)},
+			diff: notifier.DiffCache{
+				Deleted:    map[string]flag.Flag{"parent": child},
+				Dependents: map[string]flag.Flag{"child": child},
+			},
+			want: `{"deleted": {"parent": {}}, "added": {}, "updated": {"child": {}}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updatedBefore := len(tt.diff.Updated)
+			var received []byte
+			websocketService := stream.NewWebsocketService(tt.options...)
+			websocketService.Register(&mockConn{writeJSONFunc: func(v any) (err error) {
+				received, err = json.Marshal(v)
+				return err
+			}}, "default")
+
+			websocketService.BroadcastFlagChanges("default", tt.diff)
+
+			assert.JSONEq(t, tt.want, string(received))
+			assert.Len(t, tt.diff.Updated, updatedBefore, "the diff is shared with the other notifiers")
+		})
+	}
+}
+
 func TestBroadcastFlagChanges(t *testing.T) {
 	// Create the websocketService instance
 	websocketService := stream.NewWebsocketService()

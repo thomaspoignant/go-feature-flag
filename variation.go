@@ -279,13 +279,14 @@ func (g *GoFeatureFlag) RawVariation(
 }
 
 // getFlagFromCache try to get the flag from the cache.
+// It returns the flag and its dependencies.
 // It returns an error if the cache is not init or if the flag is not present or disabled.
-func (g *GoFeatureFlag) getFlagFromCache(flagKey string) (flag.Flag, error) {
-	f, err := g.retrieverManager.GetFlag(flagKey)
+func (g *GoFeatureFlag) getFlagFromCache(flagKey string) (flag.FlagWithParents, error) {
+	flagWithParents, err := g.retrieverManager.GetFlagWithParents(flagKey)
 	if err != nil {
-		return f, fmt.Errorf(errorFlagNotAvailable, flagKey)
+		return flagWithParents, fmt.Errorf(errorFlagNotAvailable, flagKey)
 	}
-	return f, nil
+	return flagWithParents, nil
 }
 
 // CollectEventData is collecting events and sending them to the data exporter to be stored.
@@ -381,7 +382,7 @@ func getVariation[T model.JSONType](
 		}, nil
 	}
 
-	f, err := g.getFlagFromCache(flagKey)
+	flagWithParents, err := g.getFlagFromCache(flagKey)
 	if err != nil {
 		varResult := model.VariationResult[T]{
 			Value:         sdkDefaultValue,
@@ -391,15 +392,21 @@ func getVariation[T model.JSONType](
 			Reason:        flag.ReasonError,
 			Cacheable:     false,
 		}
-		if f != nil {
-			varResult.TrackEvents = f.IsTrackEvents()
-			varResult.Version = f.GetVersion()
-			varResult.Metadata = f.GetMetadata()
+		if flagWithParents.Flag != nil {
+			varResult.TrackEvents = flagWithParents.Flag.IsTrackEvents()
+			varResult.Version = flagWithParents.Flag.GetVersion()
+			varResult.Metadata = flagWithParents.Flag.GetMetadata()
 		}
 		return varResult, err
 	}
-
-	return evaluation.Evaluate(f, flagKey, evaluationCtx, g.newFlagContext(sdkDefaultValue), expectedType, sdkDefaultValue)
+	query := evaluation.EvaluateQuery[T]{
+		FlagInstance:  flagWithParents.Flag,
+		FlagName:      flagKey,
+		EvaluationCtx: evaluationCtx,
+		FlagCtx:       g.newFlagContext(sdkDefaultValue),
+		ExpectedType:  expectedType,
+	}
+	return evaluation.EvaluateWithParents(query, flagWithParents.Parents)
 }
 
 // newFlagContext returns the flag.Context used to evaluate the flags of this client.

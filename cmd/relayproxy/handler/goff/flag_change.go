@@ -70,6 +70,8 @@ type FlagChangeResponse struct {
 // @Failure     500 {object}  modeldocs.HTTPErrorDoc "Internal server error"
 // @Router      /v1/flag/change [get]
 func (h *FlagChangeAPICtrl) Handler(c *echo.Context) error {
+	h.metrics.IncFlagChangeCall()
+
 	apiKey := helper.APIKey(c)
 	flagset, httpErr := helper.FlagSet(h.flagsetManager, apiKey)
 	if httpErr != nil {
@@ -103,7 +105,7 @@ func (h *FlagChangeAPICtrl) flagChange(
 		return cached.response, nil
 	}
 
-	flags, err := flagset.GetFlagsFromCache()
+	flags, err := flagset.GetFlagDefinitions()
 	if err != nil {
 		return FlagChangeResponse{}, err
 	}

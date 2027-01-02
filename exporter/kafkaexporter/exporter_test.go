@@ -9,6 +9,7 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
 )
@@ -133,7 +134,6 @@ func TestExporter_Export(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -146,11 +146,11 @@ func TestExporter_Export(t *testing.T) {
 			logger := &fflog.FFLogger{LeveledLogger: slog.Default()}
 			err := exp.Export(context.Background(), logger, tt.events)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			want := make([]*sarama.ProducerMessage, len(tt.events))
 			for index, event := range tt.events {

@@ -88,6 +88,76 @@ func TestParseConfigStreamWriteTimeout(t *testing.T) {
 	}
 }
 
+func TestConfig_ExporterCleanQueueInterval(t *testing.T) {
+	const defaultMode = "exporterCleanQueueInterval: %s\n" +
+		"retrievers: [{kind: file, path: flags.yaml}]\n"
+	const flagSetsMode = "flagSets:\n" +
+		"  - name: team-a\n" +
+		"    apiKeys: [key-a]\n" +
+		"    exporterCleanQueueInterval: %s\n" +
+		"    retrievers: [{kind: file, path: flags.yaml}]\n"
+	tests := []struct {
+		name    string
+		value   string
+		want    time.Duration
+		wantErr string
+	}{
+		{name: "duration", value: "5m", want: 5 * time.Minute},
+		{name: "minimum", value: "1s", want: time.Second},
+		{name: "zero uses the default of the exporter", value: "0", want: 0},
+		{
+			name:    "number without unit",
+			value:   "60000",
+			want:    60 * time.Microsecond,
+			wantErr: `exporterCleanQueueInterval must be at least 1s (e.g. "1m"), got 60µs`,
+		},
+		{
+			name:    "negative",
+			value:   "-5s",
+			want:    -5 * time.Second,
+			wantErr: `exporterCleanQueueInterval must be at least 1s (e.g. "1m"), got -5s`,
+		},
+	}
+
+	load := func(t *testing.T, content string) *config.Config {
+		t.Helper()
+		configPath := filepath.Join(t.TempDir(), "goff-proxy.yaml")
+		require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+		flagSet := pflag.NewFlagSet("config", pflag.ContinueOnError)
+		flagSet.String("config", configPath, "Location of your config file")
+		got, err := config.New(flagSet, zap.NewNop(), "1.X.X")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = got.StopConfigChangeWatcher() })
+		return got
+	}
+	assertIsValid := func(t *testing.T, conf *config.Config, wantErr string) {
+		t.Helper()
+		if wantErr == "" {
+			require.NoError(t, conf.IsValid())
+			return
+		}
+		require.EqualError(t, conf.IsValid(), wantErr)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+" in default mode", func(t *testing.T) {
+			got := load(t, fmt.Sprintf(defaultMode, tt.value))
+			assert.Equal(t, tt.want, got.ExporterCleanQueueInterval)
+			assertIsValid(t, got, tt.wantErr)
+		})
+		t.Run(tt.name+" in flagsets mode", func(t *testing.T) {
+			got := load(t, fmt.Sprintf(flagSetsMode, tt.value))
+			require.Len(t, got.FlagSets, 1)
+			assert.Equal(t, tt.want, got.FlagSets[0].ExporterCleanQueueInterval)
+			wantErr := tt.wantErr
+			if wantErr != "" {
+				wantErr = "flagset team-a: " + wantErr
+			}
+			assertIsValid(t, got, wantErr)
+		})
+	}
+}
+
 func TestParseConfig_fileFromPflag(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -2085,7 +2155,7 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 		f := pflag.NewFlagSet("config", pflag.ContinueOnError)
 
 		got, err := config.New(f, zap.L(), "1.X.X")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		assert.Equal(t, retrieverconf.FileRetriever, (*got.Retrievers)[0].Kind)
 		assert.Equal(t, "examples/retriever_file/flags.goff.yaml", (*got.Retrievers)[0].Path)
@@ -2097,7 +2167,7 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 
 		f := pflag.NewFlagSet("config", pflag.ContinueOnError)
 		got, err := config.New(f, zap.L(), "1.X.X")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		assert.Equal(t, retrieverconf.HTTPRetriever, (*got.FlagSets[0].Retrievers)[0].Kind)
 		assert.Equal(t, "https://example.com/flags.goff.yaml", (*got.FlagSets[0].Retrievers)[0].URL)

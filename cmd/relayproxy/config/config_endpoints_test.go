@@ -41,7 +41,7 @@ func TestByteSize_UnmarshalText(t *testing.T) {
 			var got config.ByteSize
 			err := got.UnmarshalText([]byte(tt.text))
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestValidateFlagsEndpoint_IsValid(t *testing.T) {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 		})
 	}
 }
@@ -127,7 +127,7 @@ func TestEndpoints_IsValid(t *testing.T) {
 				assert.ErrorContains(t, err, "must not be negative")
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 		})
 	}
 }
@@ -192,9 +192,9 @@ func TestEndpoints_Loading(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got.Endpoints.ValidateFlags)
 			if tt.wantInvalid {
-				assert.Error(t, got.IsValid())
+				require.Error(t, got.IsValid())
 			} else {
-				assert.NoError(t, got.IsValid())
+				require.NoError(t, got.IsValid())
 			}
 		})
 	}

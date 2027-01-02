@@ -940,12 +940,18 @@ paths:
       description: |-
         Making a **POST** request to the URL `/v1/flag/configuration` will give you the list of
         the flags to use them for local evaluation in your provider.
+
+        If the API key is not linked to a flag set, the body of the 400 only contains a `message` field.
       parameters:
       - description: List of flags to get the configuration from.
         in: body
         name: data
         schema:
           $ref: '#/definitions/controller.FlagConfigurationRequest'
+      - description: Also return the direct parents of the listed flags.
+        in: query
+        name: includeParents
+        type: boolean
       - description: The request will be processed only if ETag doesn't match.
         in: header
         name: If-None-Match
@@ -961,6 +967,10 @@ paths:
           description: 'Etag: \"117-0193435c612c50d93b798619d9464856263dbf9f\'
           schema:
             type: string
+        "400":
+          description: Invalid request, or API key not linked to a flag set
+          schema:
+            $ref: '#/definitions/controller.FlagConfigurationResponse'
         "500":
           description: Internal server error
           schema:

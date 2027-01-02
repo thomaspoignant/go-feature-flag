@@ -38,19 +38,26 @@ func Evaluate(input string) string {
 	if detail, over := firstQueryViolation(&evaluateInput.Flag); over {
 		return ErrorResult(flag.ErrorCodeParseError, detail)
 	}
+	// The queries of the parents are evaluated too, so they can overflow the stack the same way.
+	for _, dependency := range evaluateInput.Flag.GetDependsOn() {
+		if detail, over := firstQueryViolation(evaluateInput.DependsOn[dependency.Name]); over {
+			return ErrorResult(flag.ErrorCodeParseError, fmt.Sprintf("parent flag %q: %s", dependency.Name, detail))
+		}
+	}
 
 	evalCtx := convertEvaluationCtx(evaluateInput.EvaluationCtx)
 
 	// we don't care about the error here because the errorCode and errorDetails
 	// contains information about the type of the error directly, no need to check the Go error.
-	c, _ := evaluation.Evaluate[any](
-		&evaluateInput.Flag,
-		evaluateInput.FlagKey,
-		evalCtx,
-		evaluateInput.FlagContext,
-		"interface{}",
-		evaluateInput.FlagContext.DefaultSdkValue,
-	)
+	query := evaluation.EvaluateQuery[any]{
+		FlagInstance:  &evaluateInput.Flag,
+		FlagName:      evaluateInput.FlagKey,
+		EvaluationCtx: evalCtx,
+		FlagCtx:       evaluateInput.FlagContext,
+		ExpectedType:  "interface{}",
+	}
+
+	c, _ := evaluation.EvaluateWithParents(query, evaluateInput.DependsOn)
 	return c.ToJsonStr()
 }
 

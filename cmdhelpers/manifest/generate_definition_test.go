@@ -52,7 +52,6 @@ func ptrString(v string) *string { return &v }
 func variationsPtr(values map[string]any) *map[string]*any {
 	out := make(map[string]*any, len(values))
 	for k, v := range values {
-		v := v
 		out[k] = &v
 	}
 	return &out

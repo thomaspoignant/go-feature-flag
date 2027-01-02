@@ -92,6 +92,7 @@ See the full [adopters list](./ADOPTERS.md), or add your organization.
     - [Examples](#examples)
   - [Evaluation Context](#evaluation-context)
   - [Custom bucketing](#custom-bucketing)
+  - [Flag dependencies](#flag-dependencies)
   - [Variations](#variations)
     - [Example](#example)
   - [Rollout](#rollout)
@@ -122,6 +123,7 @@ Originally, **GO Feature Flag** was designed as a solution exclusively for the `
 - Storing your configuration flags file on various locations (`HTTP`, `S3`, `Kubernetes`, [_see full list_](https://gofeatureflag.org/docs/configure_flag/store_your_flags)).
 - Configuring your flags in various [format](https://gofeatureflag.org/docs/configure_flag/flag_format) (`JSON`, `TOML` and `YAML`).
 - Adding complex [rules](https://gofeatureflag.org/docs/configure_flag/target-with-flags) to target your users.
+- Making a flag [depend on other flags](#flag-dependencies).
 - Use a complex rollout strategy for your flags :
   - [Run A/B testing experimentation](https://gofeatureflag.org/docs/configure_flag/rollout-strategies/experimentation).
   - [Progressively rollout a feature](https://gofeatureflag.org/docs/configure_flag/rollout-strategies/progressive).
@@ -577,6 +579,22 @@ In some cases, you might need to _bucket_ users based on a different key, e.g. a
 
 This can be achieved by defining the `bucketingKey` field in the flag configuration. When present, the value corresponding to the `bucketingKey` will be extracted from the attributes, and that value used for hashing and determining the outcome in place of the `targetingKey`.
 
+## Flag dependencies
+
+A flag can depend on other flags with the `dependsOn` field. It is evaluated only if all its parents serve the expected variation for the same user, otherwise your application gets its default value.
+
+```yaml
+express-payment:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: new-checkout
+      variation: enabled
+```
+
 ## Variations
 Variations are the different values possible for a feature flag.  
 GO Feature Flag can manage more than just `boolean` values; the value of your flag can be any of the following types:
@@ -698,7 +716,7 @@ Thanks so much to our contributors.
 [Become a sponsor](https://github.com/sponsors/thomaspoignant) and show your support to GO Feature Flag.
 
 These are our really cool sponsors!  
-<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><a href="https://github.com/andresmonc"><img src="https:&#x2F;&#x2F;github.com&#x2F;andresmonc.png" width="60px" alt="User avatar: Jaime Moncayo" /></a><!-- sponsors -->
+<a href="https://github.com/swisscom"><img src="https:&#x2F;&#x2F;github.com&#x2F;swisscom.png" width="60px" alt="User avatar: Swisscom" /></a><!-- sponsors --><a href="https://github.com/cybozu"><img src="https:&#x2F;&#x2F;github.com&#x2F;cybozu.png" width="60px" alt="User avatar: Cybozu" /></a><a href="https://github.com/AltaModaTech"><img src="https:&#x2F;&#x2F;github.com&#x2F;AltaModaTech.png" width="60px" alt="User avatar: AltaModa Technologies" /></a><!-- sponsors -->
 
 ## Adopters
 

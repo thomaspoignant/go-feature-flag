@@ -323,6 +323,7 @@ produce identical results.
 | `GOFF-IP-015` | Major    | A `304 Not Modified` response **MUST NOT** write the stored `ETag`. Writing back a value-identical validator is harmless in isolation, but it means the refresh path cannot distinguish a 304 from an empty `200`, which is how `GOFF-IP-009` is violated in practice. |
 | `GOFF-IP-008` | Critical | A `200` response whose body cannot be parsed **MUST** be treated as a failed refresh: the previous configuration **MUST** be preserved and the stored `ETag` **MUST NOT** advance.               |
 | `GOFF-IP-009` | Critical | A `200` response whose decoded flag map is null or absent **MUST** likewise be treated as a failed refresh. Accepting it wipes every flag, and advancing the `ETag` makes the empty state permanent. A null `evaluationContextEnrichment` is **not** the same case and **MUST** be accepted as "no enrichment": the relay proxy builds that field from a Go map, and a nil map marshals to `null`. |
+| `GOFF-IP-024` | Critical | Any response status other than `200` and `304`, for example `400` or `500`, **MUST** be treated as a failed refresh: the previous configuration **MUST** be preserved and the stored `ETag` **MUST NOT** advance. The logged error **MUST** contain the status, and **SHOULD** contain the `errorDetails` of the body or, when it is absent, its `message`. |
 | `GOFF-IP-010` | Major    | A failed refresh **MUST NOT** terminate polling. Polling **MUST** survive any error and continue on schedule.                                                                                    |
 | `GOFF-IP-011` | Minor    | The provider **SHOULD** apply jitter to the polling interval so that a restarted fleet does not poll in lockstep.                                                                                |
 | `GOFF-IP-018` | Minor    | A provider **MAY** offer an explicit opt-out from polling. Where it does, the opt-out **MUST** be distinguishable from an unset interval, so that leaving the option alone polls at the default rather than disabling refresh. This is the companion to `GOFF-IP-006`, which forbids requiring opt-*in*. |
@@ -342,7 +343,7 @@ acquiring any lock on the configuration state.
 | `GOFF-IP-012` | Major    | A flag absent from the local configuration **MUST** yield `FLAG_NOT_FOUND` without invoking the engine.                                                          |
 | `GOFF-IP-013` | Critical | Evaluation **MUST** be panic- and exception-safe. An engine fault **MUST** degrade to a `GENERAL` error and the caller's default value; it **MUST NOT** propagate into the application. |
 | `GOFF-IP-014` | Major    | The engine input **MUST** carry `flagKey`, `flag`, `evalContext`, and `flagContext` containing `defaultSdkValue` and `evaluationContextEnrichment`.              |
-| `GOFF-IP-016` | Critical | The flag configuration object **MUST** be treated as **opaque**. It **MUST** be handed to the engine exactly as received, with no field dropped, reordered by a lossy representation, or reconstructed from a typed model. The only field a provider **MAY** read is `trackEvents`. |
+| `GOFF-IP-016` | Critical | The flag configuration object **MUST** be treated as **opaque**. It **MUST** be handed to the engine exactly as received, with no field dropped, reordered by a lossy representation, or reconstructed from a typed model. The only fields a provider **MAY** read are `trackEvents`, and `dependsOn` to collect the parents of the flag ([§9.4](#94-flag-dependencies)). |
 | `GOFF-IP-017` | Major    | Unknown fields anywhere in the flag configuration response **MUST** be tolerated and preserved. A provider **MUST NOT** fail, warn, or discard on encountering a field it does not recognise.                                                                                       |
 
 :::warning Why the flag object is opaque
@@ -355,6 +356,29 @@ moment the engine ships a feature the provider predates, without either side cha
 
 Passing the object through untouched is also considerably less code: a provider needs no flag
 model, no rollout types, no rule types, and no migration when the schema evolves.
+:::
+
+### 9.4 Flag dependencies
+
+A flag can require other flags, its parents, to serve a given variation through its `dependsOn`
+field. The engine receives one flag at a time, so the host has to supply the parents.
+
+This section applies to providers whose engine supports `dependsOn`. It is **N/A** for a provider
+pinned to an older engine, which ignores the field and serves the flag without checking its parents.
+
+| ID            | Sev      | Requirement                                                                                                                                                     |
+| ------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GOFF-IP-020` | Critical | When the `dependsOn` list of a flag is not empty, the engine input **MUST** carry a top-level `dependsOn` object that maps the name of each direct parent to its flag configuration. Without it the engine reports every parent as missing and the flag is always disabled. |
+| `GOFF-IP-021` | Major    | The flag and its parents **MUST** come from the same configuration snapshot. Mixing two refreshes can combine states that never existed together.                |
+| `GOFF-IP-022` | Major    | A parent that is absent from the configuration **MUST** be omitted or sent as `null`. The provider **MUST NOT** fail the evaluation itself: the engine disables the flag with the reason `parent not found`. |
+| `GOFF-IP-023` | Major    | Where `evaluationFlagList` is supported and non-empty, the provider **MUST** request the configuration with `?includeParents=true`, so that the relay proxy adds the direct parents of the listed flags. A returned flag that is not listed **MUST** only be used as a parent: evaluating it directly **MUST** yield `FLAG_NOT_FOUND`. |
+
+Only direct parents are needed: the engine never follows the `dependsOn` of a parent.
+
+:::note Minimum relay proxy version for `includeParents`
+`includeParents` requires the relay proxy `v1.62.0` or later. Version `v1.61.0` supports `dependsOn`
+but ignores `includeParents`: with a filtered list it does not return the parents, and the child is
+then disabled with `parent not found`.
 :::
 
 ---
@@ -416,6 +440,9 @@ instead of trapping when input exceeds a guard:
 | ID              | Sev      | Requirement                                                                                                                                                              |
 | --------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GOFF-WASM-013` | Major    | The host **MUST** implement trap handling (`GOFF-WASM-008`, `-012`) regardless of which binary it bundles. The guards reduce traps but do not eliminate them, and older binaries carrying none of them remain in the field. |
+
+Binaries that support `dependsOn` apply the same query guards to the parents of the flag. The error
+details then name the parent.
 
 A guard breach surfaces as `PARSE_ERROR`, which
 [§16](#16-remote-fallback--goff-fallback) turns into a remote evaluation. That is the intended
@@ -750,6 +777,8 @@ Two further vectors are canonical: an empty targeting key against a bucketing fl
 `errorCode: "TARGETING_KEY_MISSING"` with `variationType: "SdkDefault"`, and a malformed input
 yields `errorCode: "PARSE_ERROR"` with `value: null`. Both **MUST** trigger the behaviour of
 [§16](#16-remote-fallback--goff-fallback) where applicable.
+
+The [parent flag example](/specification/implementing-a-provider#evaluating-a-flag-with-parents) shows how to verify both a matching parent and a missing parent ([§9.4](#94-flag-dependencies)).
 
 ### B.4 Remote integration fixture
 

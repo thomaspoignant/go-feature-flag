@@ -5,8 +5,9 @@ import (
 )
 
 type EvaluateInput struct {
-	FlagKey       string            `json:"flagKey"`
-	Flag          flag.InternalFlag `json:"flag"`
-	EvaluationCtx map[string]any    `json:"evalContext"`
-	FlagContext   flag.Context      `json:"flagContext"`
+	FlagKey       string                           `json:"flagKey"`
+	Flag          flag.InternalFlag                `json:"flag"`
+	EvaluationCtx map[string]any                   `json:"evalContext"`
+	FlagContext   flag.Context                     `json:"flagContext"`
+	DependsOn     flag.Parents[*flag.InternalFlag] `json:"dependsOn"`
 }

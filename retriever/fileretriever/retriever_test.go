@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
 )
 
@@ -67,7 +68,7 @@ func Test_localRetriever_Retrieve(t *testing.T) {
 			l := fileretriever.Retriever{Path: tt.fields.path}
 			got, err := l.Retrieve(context.Background())
 			if tt.wantErr {
-				assert.Error(t, err, "retrieve() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "retrieve() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			assert.Equal(t, string(tt.want), string(got))

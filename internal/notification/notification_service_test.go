@@ -251,3 +251,67 @@ func Test_notificationService_getDifferences(t *testing.T) {
 		})
 	}
 }
+
+func Test_notificationService_getDifferences_dependents(t *testing.T) {
+	newFlag := func(version string, parents ...string) flag.Flag {
+		f := &flag.InternalFlag{Version: &version}
+		if len(parents) > 0 {
+			dependsOn := make([]flag.FlagDependency, 0, len(parents))
+			for _, parent := range parents {
+				dependsOn = append(dependsOn, flag.FlagDependency{Name: parent, Variation: "on"})
+			}
+			f.DependsOn = &dependsOn
+		}
+		return f
+	}
+	child := newFlag("1", "other-parent", "parent")
+
+	tests := []struct {
+		name     string
+		oldCache map[string]flag.Flag
+		newCache map[string]flag.Flag
+		want     map[string]flag.Flag
+	}{
+		{
+			name:     "parent updated",
+			oldCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child},
+			newCache: map[string]flag.Flag{"parent": newFlag("2"), "child": child},
+			want:     map[string]flag.Flag{"child": child},
+		},
+		{
+			name:     "parent added",
+			oldCache: map[string]flag.Flag{"child": child},
+			newCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child},
+			want:     map[string]flag.Flag{"child": child},
+		},
+		{
+			name:     "parent deleted",
+			oldCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child},
+			newCache: map[string]flag.Flag{"child": child},
+			want:     map[string]flag.Flag{"child": child},
+		},
+		{
+			name:     "a child that changed too is only in the updated flags",
+			oldCache: map[string]flag.Flag{"parent": newFlag("1"), "child": newFlag("0", "parent")},
+			newCache: map[string]flag.Flag{"parent": newFlag("2"), "child": child},
+		},
+		{
+			name:     "a child added with its parent is only in the added flags",
+			oldCache: map[string]flag.Flag{},
+			newCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child},
+		},
+		{
+			name:     "the change of an unrelated flag",
+			oldCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child, "unrelated": newFlag("1")},
+			newCache: map[string]flag.Flag{"parent": newFlag("1"), "child": child, "unrelated": newFlag("2")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &notificationService{waitGroup: &sync.WaitGroup{}}
+			diff := c.getDifferences(tt.oldCache, tt.newCache)
+			assert.True(t, diff.HasDiff())
+			assert.Equal(t, tt.want, diff.Dependents)
+		})
+	}
+}

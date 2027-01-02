@@ -272,7 +272,7 @@ func TestConfigRemoveFlagSet(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, flagset2Name, got[0].Name)
 		_, err = cfg.GetFlagSetAPIKeys(flagset1Name)
-		assert.Error(t, err)
+		require.Error(t, err)
 	})
 
 	t.Run("returns an error when the flagset does not exist", func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestFlagSetAPIKeysConcurrency(t *testing.T) {
 				flagsetName := fmt.Sprintf(flagsetNameFmt, (id%3)+1)
 				newKeys := []string{fmt.Sprintf("key-%d-%d", id, j)}
 				err := cfg.SetFlagSetAPIKeys(flagsetName, newKeys)
-				require.NoError(t, err)
+				assert.NoError(t, err)
 			}
 		}(i)
 	}

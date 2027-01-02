@@ -12,12 +12,6 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
 )
 
-func ExpectError(target error) func(assert.TestingT, error, ...interface{}) bool {
-	return func(t assert.TestingT, err error, msgAndArgs ...interface{}) bool {
-		return assert.ErrorAs(t, err, &target, msgAndArgs...)
-	}
-}
-
 func TestRuleEvaluate(t *testing.T) {
 	type args struct {
 		user      ffcontext.Context
@@ -645,8 +639,11 @@ func TestRuleEvaluate(t *testing.T) {
 					AddCustom("version", "1.0.0-2").
 					Build(),
 			},
-			want:    "",
-			wantErr: ExpectError(&internalerror.RuleNotApplyError{}),
+			want: "",
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...interface{}) bool {
+				var target *internalerror.RuleNotApplyError
+				return assert.ErrorAs(t, err, &target, msgAndArgs...)
+			},
 		},
 	}
 	for _, tt := range tests {

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,7 +152,7 @@ func Test_websocket_flag_change(t *testing.T) {
 
 			// Set read deadline to prevent hanging
 			err = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			// Wait a short time to ensure WebSocket registration is complete
 			// This prevents the race condition where BroadcastFlagChanges is called
@@ -162,10 +164,10 @@ func Test_websocket_flag_change(t *testing.T) {
 
 			// Read message with timeout
 			_, receivedMessage, err := ws.ReadMessage()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			expectedMessage, err := json.Marshal(tt.flagChange)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.JSONEq(t, string(expectedMessage), string(receivedMessage))
 		})
 	}
@@ -338,9 +340,9 @@ func Test_websocket_legacy_handler(t *testing.T) {
 	websocketService.BroadcastFlagChanges("default", diff)
 
 	_, received, err := ws.ReadMessage()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	expected, err := json.Marshal(diff)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.JSONEq(t, string(expected), string(received))
 }
 
@@ -564,15 +566,24 @@ func Test_websocket_write_timeout_from_service(t *testing.T) {
 // fragments add up to more than the read limit ends the connection with a "message too big" close.
 func Test_websocket_client_message_size_limit(t *testing.T) {
 	const fragmentSize = 1024
+	// Windows error codes of a read on a connection closed by the other side, the same two as in
+	// net/http. The syscall package only defines them on Windows.
+	const wsaConnAborted, wsaConnReset = syscall.Errno(10053), syscall.Errno(10054)
 	tests := []struct {
 		name      string
-		fragments int
+		size      int
 		wantClose bool
+		// mayReset also accepts a connection reset as the end of the connection.
+		mayReset bool
 	}{
-		{name: "small message is ignored", fragments: 1, wantClose: false},
-		{name: "message at the limit (4 KiB) is accepted", fragments: 4, wantClose: false},
-		{name: "message just over the limit closes the connection", fragments: 5, wantClose: true},
-		{name: "fragmented message over the limit closes the connection", fragments: 64, wantClose: true},
+		{name: "small message is ignored", size: fragmentSize, wantClose: false},
+		{name: "message at the limit (4 KiB) is accepted", size: 4 * fragmentSize, wantClose: false},
+		// One byte over the limit, so the server has read the whole message when it closes. Unlike in
+		// the next case, no reset can discard the close message.
+		{name: "message just over the limit closes the connection", size: 4*fragmentSize + 1, wantClose: true},
+		// The server closes without reading the rest of this message, which resets the connection.
+		// On Windows the reset can discard the close message before the client reads it.
+		{name: "fragmented message over the limit closes the connection", size: 64 * fragmentSize, wantClose: true, mayReset: runtime.GOOS == "windows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -609,14 +620,7 @@ func Test_websocket_client_message_size_limit(t *testing.T) {
 			// Past the limit the server stops reading, so the end of the message may not be
 			// written: write errors are not checked.
 			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if w, err := ws.NextWriter(websocket.BinaryMessage); err == nil {
-				for range tt.fragments {
-					if _, err := w.Write(make([]byte, fragmentSize)); err != nil {
-						break
-					}
-				}
-				_ = w.Close()
-			}
+			_ = ws.WriteMessage(websocket.BinaryMessage, make([]byte, tt.size))
 
 			if !tt.wantClose {
 				select {
@@ -628,6 +632,9 @@ func Test_websocket_client_message_size_limit(t *testing.T) {
 			}
 			select {
 			case err := <-readErr:
+				if tt.mayReset && (errors.Is(err, wsaConnReset) || errors.Is(err, wsaConnAborted)) {
+					return
+				}
 				assert.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig),
 					"expected a message too big close error, got: %v", err)
 			case <-time.After(5 * time.Second):

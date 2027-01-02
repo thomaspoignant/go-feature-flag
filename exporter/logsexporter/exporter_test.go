@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/exporter/logsexporter"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
@@ -92,11 +93,11 @@ func TestLog_Export(t *testing.T) {
 			err := f.Export(context.Background(), logger, tt.args.featureEvents)
 
 			if tt.wantErr {
-				assert.Error(t, err, "It should return an error")
+				require.Error(t, err, "It should return an error")
 				return
 			}
 
-			assert.NoError(t, err, "DeprecatedExporterV1 should not throw errors")
+			require.NoError(t, err, "DeprecatedExporterV1 should not throw errors")
 
 			logContent, _ := os.ReadFile(logFile.Name())
 			assert.Regexp(t, tt.expectedLog, string(logContent))

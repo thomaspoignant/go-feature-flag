@@ -54,6 +54,14 @@
                     "type": "object",
                     "title": "metadata",
                     "description": "A field containing information about your flag such as an issue tracker link a description etc..."
+                },
+                "dependsOn": {
+                    "items": {
+                        "$ref": "#/$defs/FlagDependency"
+                    },
+                    "type": "array",
+                    "title": "dependsOn",
+                    "description": "Binds the flag to the state of other flags (its parents). The flag is disabled unless all the parents are in the expected state."
                 }
             },
             "additionalProperties": false,
@@ -98,6 +106,24 @@
             },
             "additionalProperties": false,
             "type": "object"
+        },
+        "FlagDependency": {
+            "properties": {
+                "flag": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "variation": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+                "flag",
+                "variation"
+            ]
         },
         "ProgressiveRollout": {
             "properties": {

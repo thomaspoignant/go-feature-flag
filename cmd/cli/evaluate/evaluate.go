@@ -79,7 +79,7 @@ func (e evaluate) getFlagList(goff *ffclient.GoFeatureFlag) ([]string, error) {
 		return []string{e.flag}, nil
 	}
 
-	flags, err := goff.GetFlagsFromCache()
+	flags, err := goff.GetFlagDefinitions()
 	if err != nil {
 		return nil, err
 	}

@@ -118,6 +118,10 @@ with the labels `flagset`, `flag_name` and `disabled`. It is computed from the c
 deleted flag disappears on the next scrape after the cache refresh. The `disabled` label reflects the effective
 state at scrape time, including due `scheduledRollout` steps and ended `experimentation` windows.
 
+A flag with a [`dependsOn`](../configure_flag/flag-dependencies.md) is reported as disabled only when it is off for every user: one of its parents is missing,
+disabled, or always serves another variation. If the variation of a parent depends on the user (targeting rules or
+percentages), the flag is reported as enabled.
+
 ```promql
 # all flags currently served, per flagset
 sum by (flagset) (gofeatureflag_flag_loaded)

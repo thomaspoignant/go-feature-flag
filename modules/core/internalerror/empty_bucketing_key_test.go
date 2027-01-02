@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEmptyBucketingKeyErrorError(t *testing.T) {
@@ -51,7 +52,7 @@ func TestEmptyBucketingKeyErrorError(t *testing.T) {
 			e := &EmptyBucketingKeyError{
 				Message: tt.fields.Message,
 			}
-			assert.EqualError(t, e, tt.want)
+			require.EqualError(t, e, tt.want)
 		})
 	}
 }
@@ -62,6 +63,6 @@ func TestEmptyBucketingKeyErrorImplementsErrorInterface(t *testing.T) {
 		Message: "test error",
 	}
 	err = e
-	assert.NotNil(t, err, "EmptyBucketingKeyError should implement error interface")
+	require.Error(t, err, "EmptyBucketingKeyError should implement error interface")
 	assert.Equal(t, "Error: test error", err.Error())
 }

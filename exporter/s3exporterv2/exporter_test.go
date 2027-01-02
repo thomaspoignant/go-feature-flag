@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -244,15 +245,15 @@ func TestS3_Export(t *testing.T) {
 				tt.events,
 			)
 			if tt.wantErr {
-				assert.Error(t, err, "Export should error")
+				require.Error(t, err, "Export should error")
 				return
 			}
 
-			assert.NoError(t, err, "Export should not error")
-			assert.Equal(
+			require.NoError(t, err, "Export should not error")
+			assert.Len(
 				t,
+				s3ManagerMock.S3ManagerMockFileSystem,
 				1,
-				len(s3ManagerMock.S3ManagerMockFileSystem),
 				"we should have 1 file in our mock",
 			)
 			expectedContent, _ := os.ReadFile(tt.expectedFile)
@@ -274,7 +275,7 @@ func Test_errSDK(t *testing.T) {
 		&fflog.FFLogger{LeveledLogger: slog.Default()},
 		[]exporter.ExportableEvent{},
 	)
-	assert.Error(t, err, "Empty AWS config should failed")
+	require.Error(t, err, "Empty AWS config should failed")
 }
 
 // TestS3_Export_LogsThroughParameterLogger ensures the exporter logs through the
@@ -303,7 +304,7 @@ func TestS3_Export_LogsThroughParameterLogger(t *testing.T) {
 		},
 	)
 
-	assert.NoError(t, err, "Export should not error")
+	require.NoError(t, err, "Export should not error")
 	assert.Contains(
 		t,
 		buf.String(),
@@ -333,13 +334,13 @@ func TestS3_Export_RemovesTempDir(t *testing.T) {
 			},
 		},
 	)
-	assert.NoError(t, err, "Export should not error")
+	require.NoError(t, err, "Export should not error")
 
 	after, _ := filepath.Glob(tempPattern)
-	assert.Equal(
+	assert.Len(
 		t,
+		after,
 		len(before),
-		len(after),
 		"Export() must remove its temp directory (os.RemoveAll)",
 	)
 }

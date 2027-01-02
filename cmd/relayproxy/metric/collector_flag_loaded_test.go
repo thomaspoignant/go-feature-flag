@@ -77,7 +77,7 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="team-a"}
 gofeatureflag_flag_loaded{disabled="true",flag_name="flag-off",flagset="team-a"} 1
 gofeatureflag_flag_loaded{disabled="false",flag_name="other-flag",flagset="team-b"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_DisabledReflectsScheduledStepsAndExperimentation(t *testing.T) {
@@ -178,7 +178,194 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="percentage-with-nested-buc
 gofeatureflag_flag_loaded{disabled="true",flag_name="scheduled-off-with-bucketing-key",flagset="default"} 1
 gofeatureflag_flag_loaded{disabled="true",flag_name="experiment-over-with-nested-bucketing-key",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+}
+
+func TestFlagLoaded_DisabledReflectsParentBucketingKeys(t *testing.T) {
+	client, _ := newFileClient(t, `
+company:
+  bucketingKey: company.id
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    percentage:
+      enabled: 100
+      disabled: 0
+team:
+  bucketingKey: teamId
+  variations:
+    enabled: true
+  defaultRule:
+    variation: enabled
+child:
+  bucketingKey: company.userId
+  dependsOn:
+    - flag: company
+      variation: enabled
+    - flag: team
+      variation: enabled
+  variations:
+    enabled: true
+  defaultRule:
+    variation: enabled
+blocked-child:
+  dependsOn:
+    - flag: company
+      variation: disabled
+  variations:
+    enabled: true
+  defaultRule:
+    variation: enabled
+`)
+	m, err := NewMetrics()
+	require.NoError(t, err)
+	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
+		flagsets: map[string]*ffclient.GoFeatureFlag{"default": client},
+	}))
+
+	expected := `
+# HELP gofeatureflag_flag_loaded Flags currently loaded in the relay proxy cache, one series per flag with value 1.
+# TYPE gofeatureflag_flag_loaded gauge
+gofeatureflag_flag_loaded{disabled="false",flag_name="company",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="team",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="child",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="blocked-child",flagset="default"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+}
+
+func TestFlagLoaded_ChildIsDisabledOnlyWhenOffForEveryUser(t *testing.T) {
+	client, _ := newFileClient(t, `
+targeted:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - query: country eq "FR"
+      variation: enabled
+  defaultRule:
+    variation: disabled
+split:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    percentage:
+      enabled: 50
+      disabled: 50
+always-disabled-variation:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: disabled
+switched-off:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  disable: true
+needs-targeted:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: targeted
+      variation: enabled
+needs-split-enabled:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: split
+      variation: enabled
+needs-split-disabled:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: split
+      variation: disabled
+needs-unreachable-variation:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: always-disabled-variation
+      variation: enabled
+needs-switched-off:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: switched-off
+      variation: enabled
+needs-missing:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: missing
+      variation: enabled
+needs-targeted-and-switched-off:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  dependsOn:
+    - flag: targeted
+      variation: enabled
+    - flag: switched-off
+      variation: enabled
+switched-off-child:
+  variations:
+    enabled: true
+    disabled: false
+  defaultRule:
+    variation: enabled
+  disable: true
+  dependsOn:
+    - flag: targeted
+      variation: enabled
+`)
+	m, err := NewMetrics()
+	require.NoError(t, err)
+	require.NoError(t, m.RegisterFlagLoaded(fakeFlagsetSource{
+		flagsets: map[string]*ffclient.GoFeatureFlag{"default": client},
+	}))
+
+	expected := `
+# HELP gofeatureflag_flag_loaded Flags currently loaded in the relay proxy cache, one series per flag with value 1.
+# TYPE gofeatureflag_flag_loaded gauge
+gofeatureflag_flag_loaded{disabled="false",flag_name="targeted",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="split",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="always-disabled-variation",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="switched-off",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="needs-targeted",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="needs-split-enabled",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="false",flag_name="needs-split-disabled",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="needs-unreachable-variation",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="needs-switched-off",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="needs-missing",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="needs-targeted-and-switched-off",flagset="default"} 1
+gofeatureflag_flag_loaded{disabled="true",flag_name="switched-off-child",flagset="default"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_DeletedFlagDisappearsAfterRefresh(t *testing.T) {
@@ -206,7 +393,7 @@ flag-on:
 # TYPE gofeatureflag_flag_loaded gauge
 gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_NoSeriesWhenFlagsetsUnavailable(t *testing.T) {
@@ -243,14 +430,14 @@ func TestIsEffectivelyDisabled_FallsBackToRawStateOnEvaluationError(t *testing.T
 			Date:         testconvert.Time(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)),
 		}},
 	}
-	assert.True(t, isEffectivelyDisabled("no-default-rule", f))
+	assert.True(t, isEffectivelyDisabled("no-default-rule", flag.FlagWithParents{Flag: f}))
 }
 
 func TestFlagLoaded_RegisterIsNoopWithoutRegistryOrSource(t *testing.T) {
-	assert.NoError(t, (&Metrics{}).RegisterFlagLoaded(fakeFlagsetSource{}))
+	require.NoError(t, (&Metrics{}).RegisterFlagLoaded(fakeFlagsetSource{}))
 	m, err := NewMetrics()
 	require.NoError(t, err)
-	assert.NoError(t, m.RegisterFlagLoaded(nil))
+	require.NoError(t, m.RegisterFlagLoaded(nil))
 }
 
 func TestFlagLoaded_SkipsSeriesWithInvalidLabelValues(t *testing.T) {
@@ -269,6 +456,6 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="team-a"}
 gofeatureflag_flag_loaded{disabled="true",flag_name="flag-off",flagset="team-a"} 1
 `
 	assert.NotPanics(t, func() {
-		assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+		require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 	})
 }

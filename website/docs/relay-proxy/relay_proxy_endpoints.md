@@ -43,6 +43,9 @@ The relay proxy can push a message to your application each time the flag config
 
 The API key is passed with the `apiKey` query parameter, for example `ws://localhost:1031/stream/v1/ws/flag/change?apiKey=<your-api-key>`.
 
+When a flag changes, the WebSocket message also lists the flags that [depend on it](../configure_flag/flag-dependencies.md) in `updated`, because their value can change too.
+If only the parent changed, the `old_value` and `new_value` of these flags are identical.
+
 ### Streams with flag sets
 
 When the relay proxy runs with [flag sets](../concepts/flagset.mdx), each stream is scoped to a single flag set:

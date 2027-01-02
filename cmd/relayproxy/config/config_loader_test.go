@@ -164,7 +164,7 @@ loglevel: error`,
 
 						// Clean up
 						err = loader.StopWatchChanges()
-						assert.NoError(t, err)
+						require.NoError(t, err)
 						return
 					}
 				}
@@ -210,7 +210,7 @@ loglevel: debug`, configFile)
 	// Verify callback was NOT called
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Len(t, receivedConfigs, 0, "Callback should not be triggered when watchChanges is disabled")
+	assert.Empty(t, receivedConfigs, "Callback should not be triggered when watchChanges is disabled")
 }
 
 func TestConfigLoaderAddConfigChangeCallbackInvalidConfig(t *testing.T) {
@@ -263,7 +263,7 @@ loglevel: info`
 
 	// Clean up
 	err = loader.StopWatchChanges()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 }
 
 func TestConfigLoaderFileErrors(t *testing.T) {

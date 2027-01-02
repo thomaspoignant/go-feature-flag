@@ -109,9 +109,13 @@ export function generateHelpCard({
   `;
 }
 
-// Render a labelled "Get Help" footer section: a heading above a row of cards,
-// separated from the columns above by a horizontal divider.
-export function generateHelpSection({title = 'Get Help', cards}) {
+// Render a row of cards with a heading and an optional link below the cards.
+export function generateHelpSection({title = 'Get Help', cards, footerLink}) {
+  const linkHtml = footerLink
+    ? `<a href="${footerLink.href}" class="mt-3 inline-flex items-center gap-1.5 text-sm font-poppins font-[500] text-indigo-600 dark:text-indigo-400 hover:underline">
+        ${footerLink.label} <span aria-hidden="true">→</span>
+      </a>`
+    : '';
   return `
     <div class="mt-2 px-6 pt-3 border-t border-x-0 border-b-0 border-solid border-gray-200 dark:border-gray-600">
       <h3 class="text-xs font-poppins font-[600] uppercase tracking-wide text-indigo-500 dark:text-indigo-400 mb-2 mt-0">
@@ -120,6 +124,7 @@ export function generateHelpSection({title = 'Get Help', cards}) {
       <div class="flex flex-row gap-3">
         ${cards.map(card => generateHelpCard(card)).join('')}
       </div>
+      ${linkHtml}
     </div>
   `;
 }

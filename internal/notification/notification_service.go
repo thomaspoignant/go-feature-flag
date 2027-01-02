@@ -2,6 +2,7 @@ package notification
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/google/go-cmp/cmp"
@@ -84,5 +85,30 @@ func (c *notificationService) getDifferences(
 			diff.Added[key] = f
 		}
 	}
+	diff.Dependents = getDependents(diff, newCache)
 	return diff
+}
+
+// getDependents returns the flags that did not change but depend on a flag of the diff.
+func getDependents(diff notifier.DiffCache, newCache map[string]flag.Flag) map[string]flag.Flag {
+	hasChanged := func(key string) bool {
+		_, deleted := diff.Deleted[key]
+		_, added := diff.Added[key]
+		_, updated := diff.Updated[key]
+		return deleted || added || updated
+	}
+
+	var dependents map[string]flag.Flag
+	for key, f := range newCache {
+		if hasChanged(key) || !slices.ContainsFunc(f.GetDependsOn(), func(dependency flag.FlagDependency) bool {
+			return hasChanged(dependency.Name)
+		}) {
+			continue
+		}
+		if dependents == nil {
+			dependents = map[string]flag.Flag{}
+		}
+		dependents[key] = f
+	}
+	return dependents
 }

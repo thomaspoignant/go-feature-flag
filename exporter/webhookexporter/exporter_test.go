@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -213,11 +214,11 @@ func TestWebhook_Export(t *testing.T) {
 			}
 			err := f.Export(context.Background(), tt.args.logger, tt.args.featureEvents)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(t, callerMeta, tt.fields.Meta, "the caller's meta must not change")
 			assert.Equal(t, callerHeaders, tt.fields.Headers, "the caller's headers must not change")
 			if tt.fields.Secret != "" {
@@ -225,7 +226,7 @@ func TestWebhook_Export(t *testing.T) {
 			}
 			if tt.expected.bodyFilePath != "" {
 				c, err := os.ReadFile(tt.expected.bodyFilePath)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.JSONEq(t, string(c), tt.fields.httpClient.Body)
 			}
 
@@ -250,7 +251,7 @@ func TestWebhook_Export_impossibleToParse(t *testing.T) {
 		&fflog.FFLogger{LeveledLogger: slog.Default()},
 		[]exporter.ExportableEvent{},
 	)
-	assert.EqualError(t, err, "error while calling the webhook, invalid EndpointURL")
+	require.EqualError(t, err, "error while calling the webhook, invalid EndpointURL")
 }
 
 func TestWebhook_Export_errorWithoutEndpointURL(t *testing.T) {
@@ -264,5 +265,5 @@ func TestWebhook_Export_errorWithoutEndpointURL(t *testing.T) {
 		&fflog.FFLogger{LeveledLogger: slog.Default()},
 		[]exporter.ExportableEvent{},
 	)
-	assert.EqualError(t, err, "error while calling the webhook: "+syscall.ECONNREFUSED.Error())
+	require.EqualError(t, err, "error while calling the webhook: "+syscall.ECONNREFUSED.Error())
 }

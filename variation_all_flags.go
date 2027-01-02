@@ -2,6 +2,7 @@ package ffclient
 
 import (
 	"context"
+	"errors"
 
 	"github.com/thomaspoignant/go-feature-flag/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/internal/flagstate"
@@ -14,18 +15,30 @@ func AllFlagsState(ctx ffcontext.Context) flagstate.AllFlags {
 	return ff.AllFlagsState(ctx)
 }
 
-// GetFlagsFromCache returns all the flags present in the cache with their
-// current state when calling this method. If cache hasn't been initialized, an
-// error reporting this is returned.
+// GetFlagDefinitions returns all flag definitions currently stored in the cache.
+// If cache hasn't been initialized, an error reporting this is returned.
+func GetFlagDefinitions() (map[string]flag.Flag, error) {
+	return ff.GetFlagDefinitions()
+}
+
+// GetFlagsFromCache returns all flag definitions currently stored in the cache.
+//
+// Deprecated: Use GetFlagDefinitions instead.
 func GetFlagsFromCache() (map[string]flag.Flag, error) {
 	return ff.GetFlagsFromCache()
 }
 
-// GetFlagsFromCacheWithContext returns all the flags present in the cache with their
-// current state when calling this method. If cache hasn't been initialized, an
-// error reporting this is returned. The provided context is used for the operation.
+// GetFlagsFromCacheWithContext returns all flag definitions currently stored in the cache.
+//
+// Deprecated: Use GetFlagDefinitions instead.
 func GetFlagsFromCacheWithContext(ctx context.Context) (map[string]flag.Flag, error) {
 	return ff.GetFlagsFromCacheWithContext(ctx)
+}
+
+// GetAllFlagsForEvaluation returns all the flags present in the cache with their parents.
+// If cache hasn't been initialized, an error reporting this is returned.
+func GetAllFlagsForEvaluation() (map[string]flag.FlagWithParents, error) {
+	return ff.GetAllFlagsForEvaluation()
 }
 
 // GetFlagStates is evaluating all the flags in flagsToEvaluate based on the context provided.
@@ -42,26 +55,14 @@ func (g *GoFeatureFlag) GetFlagStates(
 	}
 
 	flagCtx := g.newFlagContext(nil)
+	var flags map[string]flag.FlagWithParents
+	var err error
 
-	// Evaluate only the flags in flagsToEvaluate
 	if len(flagsToEvaluate) != 0 {
-		flagStates := flagstate.NewAllFlags()
-		for _, key := range flagsToEvaluate {
-			currentFlag, err := g.retrieverManager.GetFlag(key)
-			if err != nil {
-				// We ignore flags in error
-				continue
-			}
-			flagStates.AddFlag(
-				key,
-				flagstate.FromFlagEvaluation(key, evaluationCtx, flagCtx, currentFlag),
-			)
-		}
-		return flagStates
+		flags, err = g.retrieverManager.GetListOfFlagsForEvaluation(flagsToEvaluate)
+	} else {
+		flags, err = g.GetAllFlagsForEvaluation()
 	}
-
-	// Evaluate all the flags
-	flags, err := g.GetFlagsFromCache()
 	if err != nil {
 		return flagstate.AllFlags{}
 	}
@@ -83,16 +84,43 @@ func (g *GoFeatureFlag) AllFlagsState(evaluationCtx ffcontext.Context) flagstate
 	return g.GetFlagStates(evaluationCtx, []string{})
 }
 
-// GetFlagsFromCache returns all the flags present in the cache with their
-// current state when calling this method. If cache hasn't been initialized, an
-// error reporting this is returned.
-func (g *GoFeatureFlag) GetFlagsFromCache() (map[string]flag.Flag, error) {
-	return g.GetFlagsFromCacheWithContext(context.Background())
+// GetFlagDefinitions returns all flag definitions currently stored in the cache.
+// If cache hasn't been initialized, an error reporting this is returned.
+func (g *GoFeatureFlag) GetFlagDefinitions() (map[string]flag.Flag, error) {
+	if g == nil || g.retrieverManager == nil {
+		return nil, errors.New("cache is not initialized")
+	}
+	return g.retrieverManager.GetFlagDefinitions()
 }
 
-// GetFlagsFromCacheWithContext returns all the flags present in the cache with their
-// current state when calling this method. If cache hasn't been initialized, an
-// error reporting this is returned. The provided context is used for the operation.
-func (g *GoFeatureFlag) GetFlagsFromCacheWithContext(ctx context.Context) (map[string]flag.Flag, error) {
-	return g.retrieverManager.GetFlagsFromCache(ctx)
+// GetFlagsFromCache returns all flag definitions currently stored in the cache.
+//
+// Deprecated: Use GetFlagDefinitions instead.
+func (g *GoFeatureFlag) GetFlagsFromCache() (map[string]flag.Flag, error) {
+	return g.GetFlagDefinitions()
+}
+
+// GetFlagsFromCacheWithContext returns all flag definitions currently stored in the cache.
+//
+// Deprecated: Use GetFlagDefinitions instead.
+func (g *GoFeatureFlag) GetFlagsFromCacheWithContext(_ context.Context) (map[string]flag.Flag, error) {
+	return g.GetFlagDefinitions()
+}
+
+// GetAllFlagsForEvaluation returns all the flags present in the cache with their parents.
+// If cache hasn't been initialized, an error reporting this is returned.
+func (g *GoFeatureFlag) GetAllFlagsForEvaluation() (map[string]flag.FlagWithParents, error) {
+	if g == nil || g.retrieverManager == nil {
+		return nil, errors.New("cache is not initialized")
+	}
+	return g.retrieverManager.GetAllFlagsForEvaluation()
+}
+
+// GetListOfFlagsForEvaluation returns the listed flags present in the cache with their parents.
+// If cache hasn't been initialized, an error reporting this is returned.
+func (g *GoFeatureFlag) GetListOfFlagsForEvaluation(flagsToEvaluate []string) (map[string]flag.FlagWithParents, error) {
+	if g == nil || g.retrieverManager == nil {
+		return nil, errors.New("cache is not initialized")
+	}
+	return g.retrieverManager.GetListOfFlagsForEvaluation(flagsToEvaluate)
 }

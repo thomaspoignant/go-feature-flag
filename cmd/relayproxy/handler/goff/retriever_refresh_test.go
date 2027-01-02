@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
 	controller "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/goff"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
@@ -26,7 +27,7 @@ func Test_retriever_refresh_Handler_no_goff(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	c := e.NewContext(req, rec)
 	handlerErr := ctrl.Handler(c)
-	assert.Error(t, handlerErr)
+	require.Error(t, handlerErr)
 	assert.Equal(
 		t,
 		"code=500, message=flagset manager is not initialized",
@@ -46,7 +47,7 @@ func Test_retriever_refresh_Handler_valid(t *testing.T) {
 	}
 
 	flagsetManager, err := service.NewFlagsetManager(&conf, zap.NewNop(), []notifier.Notifier{}, nil, nil)
-	assert.NoError(t, err, "impossible to create flagset manager")
+	require.NoError(t, err, "impossible to create flagset manager")
 
 	// Get the default flagset to check refresh date
 	defaultFlagset := flagsetManager.Default()
@@ -64,7 +65,7 @@ func Test_retriever_refresh_Handler_valid(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	c := e.NewContext(req, rec)
 	handlerErr := ctrl.Handler(c)
-	assert.NoError(t, handlerErr)
+	require.NoError(t, handlerErr)
 
 	assert.NotEqual(t, previousRefresh, defaultFlagset.GetCacheRefreshDate())
 }

@@ -94,7 +94,8 @@ go looking.
 | Check | Why |
 | --- | --- |
 | Trace a `304` carrying **no** `ETag` header, line by line | Wiped the flag map in three of five providers; one also killed polling permanently |
-| Trace a `200` with a valid but **empty** body | Wipes flags *and* pins the ETag, so the empty state never recovers |
+| Trace a `200` whose `flags` is **missing or `null`** | Wipes flags *and* pins the ETag, so the empty state never recovers (`GOFF-IP-009`) |
+| Trace a `200` with `"flags": {}` | A valid empty configuration: rejecting it keeps serving deleted flags |
 | Check whether the 304 path is *structurally* distinct from a 200 | `GOFF-IP-007` requires a sentinel or distinct type, not an empty response object |
 | Grep the failed-evaluation boolean's serialised name | One provider sends `defaultValue`; the server reads `default` and records failures as successes |
 | Check whether the enrichment hook **merges** or **replaces** `gofeatureflag` | Replacing destroys caller-supplied `flagList` and `currentDateTime` |

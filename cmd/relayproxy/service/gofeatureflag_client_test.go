@@ -493,7 +493,7 @@ func Test_initExporter_BigQueryCredentialsAndTrackingEventType(t *testing.T) {
 		ExporterEventType: ffclient.TrackingEventExporter,
 	})
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, ffclient.TrackingEventExporter, got.ExporterEventType)
 	bigQueryExporter, ok := got.Exporter.(*bigqueryexporter.Exporter)
 	assert.True(t, ok)
@@ -590,12 +590,36 @@ func TestNewGoFeatureFlagClient_ProxyConfNil(t *testing.T) {
 
 	// Assert that the function returns nil and an error
 	assert.Nil(t, goff, "Expected GoFeatureFlag client to be nil when proxyConf is nil")
-	assert.EqualError(
+	require.EqualError(
 		t,
 		err,
 		"proxy config is empty",
 		"Expected error message to indicate empty proxy config",
 	)
+}
+
+func Test_newClientConfig_ExporterCleanQueueInterval(t *testing.T) {
+	tests := []struct {
+		name     string
+		interval time.Duration
+	}{
+		{name: "not set", interval: 0},
+		{name: "set", interval: 5 * time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newClientConfig(&config.FlagSet{
+				CommonFlagSet: config.CommonFlagSet{
+					Retriever: &retrieverconf.RetrieverConf{
+						Kind: "file", Path: "../testdata/config/valid-file.yaml",
+					},
+					ExporterCleanQueueInterval: tt.interval,
+				},
+			}, zap.NewNop(), nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.interval, got.ExporterCleanQueueInterval)
+		})
+	}
 }
 
 func TestNewGoFeatureFlagClient_InvalidNotifierConfig(t *testing.T) {
@@ -689,7 +713,7 @@ func TestSetKafkaConfig(t *testing.T) {
 				},
 			}
 			kafkaConfig, err := setKafkaConfig(settings)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			assert.NotNil(t, kafkaConfig.Net.SASL.SCRAMClientGeneratorFunc)
 		},
@@ -747,7 +771,7 @@ func TestSetKafkaConfig(t *testing.T) {
 				},
 			}
 			kafkaConfig, err := setKafkaConfig(settings)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			assert.NotNil(t, kafkaConfig.Net.SASL.SCRAMClientGeneratorFunc)
 		},
@@ -805,7 +829,7 @@ func TestSetKafkaConfig(t *testing.T) {
 				},
 			}
 			kafkaConfig, err := setKafkaConfig(settings)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Nil(t, kafkaConfig.Net.SASL.SCRAMClientGeneratorFunc)
 		},
 	)
@@ -819,13 +843,13 @@ func TestSetKafkaConfig(t *testing.T) {
 			},
 		}
 		// We expect am error because the settings are nil
-		assert.Error(t, settings.Config.Validate())
+		require.Error(t, settings.Config.Validate())
 
 		kafkaConfig, err := setKafkaConfig(settings)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		// after calling setKafkaConfig, the settings should be valid because they are merged with the default config.
-		assert.NoError(t, kafkaConfig.Config.Validate())
+		require.NoError(t, kafkaConfig.Config.Validate())
 	})
 
 	t.Run("should return a valid sarama.Config with specific settings set and value should be"+
@@ -879,14 +903,14 @@ func TestSetKafkaConfig(t *testing.T) {
 			},
 		}
 		// We expect am error because the settings are nil
-		assert.Error(t, settings.Config.Validate())
+		require.Error(t, settings.Config.Validate())
 
 		kafkaConfig, err := setKafkaConfig(settings)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		// after calling setKafkaConfig, the settings should be valid because they are merged with the default config.
-		assert.NoError(t, kafkaConfig.Config.Validate())
-		assert.Equal(t, true, settings.Config.Net.SASL.Enable)
+		require.NoError(t, kafkaConfig.Config.Validate())
+		assert.True(t, settings.Config.Net.SASL.Enable)
 		assert.Equal(t, "TODO", settings.Config.Net.SASL.User)
 		assert.Equal(t, "TODO", settings.Config.Net.SASL.Password)
 	})
@@ -897,7 +921,7 @@ func TestSetKafkaConfig(t *testing.T) {
 			Addresses: []string{"addr1", "addr2"},
 		}
 		kafkaConfig, err := setKafkaConfig(settings)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Nil(t, kafkaConfig.Config)
 	})
 
@@ -910,7 +934,7 @@ func TestSetKafkaConfig(t *testing.T) {
 			},
 		}
 		kafkaConfig, err := setKafkaConfig(settings)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		// the kafka exporter is using a sarama.SyncProducer, and it refuses to start if one of those is false.
 		assert.True(t, kafkaConfig.Producer.Return.Errors)

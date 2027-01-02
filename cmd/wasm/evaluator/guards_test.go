@@ -549,6 +549,12 @@ func Test_Evaluate_guards(t *testing.T) {
 		q, _ := json.Marshal(strings.Join(parts, " or "))
 		return queryPayload(string(q))
 	}
+	parentListQuery := func(n int) string {
+		q, _ := json.Marshal(intListQuery(n))
+		return fmt.Sprintf(
+			`{"flagKey":"f","flag":{"variations":{"on":true,"off":false},"defaultRule":{"variation":"on"},"dependsOn":[{"flag":"p","variation":"off"}]},"dependsOn":{"p":{"variations":{"on":true,"off":false},"targeting":[{"query":%s,"variation":"on"}],"defaultRule":{"variation":"off"}}},"evalContext":{"targetingKey":"u"},"flagContext":{"defaultSdkValue":false}}`,
+			q)
+	}
 	tests := []struct {
 		name             string
 		input            string
@@ -646,12 +652,24 @@ func Test_Evaluate_guards(t *testing.T) {
 			wantErrorCode:    "PARSE_ERROR",
 			wantDetailsMatch: "maximum condition count",
 		},
+		{
+			// Parents are evaluated in the same instance, so their queries can trap it too.
+			name:             "parent flag query over the item limit returns PARSE_ERROR",
+			input:            parentListQuery(maxQueryListItems + 1),
+			wantErrorCode:    "PARSE_ERROR",
+			wantDetailsMatch: `parent flag "p": targeting query list exceeds the maximum item count`,
+		},
+		{
+			name:          "parent flag query under the item limit evaluates normally",
+			input:         parentListQuery(200),
+			wantErrorCode: "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Evaluate(tt.input)
 			var result map[string]any
-			assert.NoError(t, json.Unmarshal([]byte(got), &result))
+			require.NoError(t, json.Unmarshal([]byte(got), &result))
 			errorCode, _ := result["errorCode"].(string)
 			assert.Equal(t, tt.wantErrorCode, errorCode)
 			if tt.wantDetailsMatch != "" {

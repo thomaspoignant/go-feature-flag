@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
@@ -338,7 +339,7 @@ func TestInternalFlag_Value_EmptyContext(t *testing.T) {
 			value, resolutionDetails := tt.flag.Value("test-flag", tt.evaluationCtx, flagContext)
 
 			if tt.shouldSucceed {
-				assert.Equal(t, "", resolutionDetails.ErrorCode, tt.description)
+				assert.Empty(t, resolutionDetails.ErrorCode, tt.description)
 				assert.Equal(t, tt.expectedReason, resolutionDetails.Reason, tt.description)
 				if tt.expectedValue != nil {
 					assert.Equal(t, tt.expectedValue, value, tt.description)
@@ -430,7 +431,7 @@ func TestInternalFlag_Value_NilContext(t *testing.T) {
 			value, resolutionDetails := tt.flag.Value("test-flag", tt.evaluationCtx, flagContext)
 
 			if tt.shouldSucceed {
-				assert.Equal(t, "", resolutionDetails.ErrorCode, tt.description)
+				assert.Empty(t, resolutionDetails.ErrorCode, tt.description)
 				assert.Equal(t, tt.expectedReason, resolutionDetails.Reason, tt.description)
 				if tt.expectedValue != nil {
 					assert.Equal(t, tt.expectedValue, value, tt.description)
@@ -539,9 +540,9 @@ func TestInternalFlag_GetBucketingKeyValue_EmptyContext(t *testing.T) {
 			key, err := tt.flag.GetBucketingKeyValue(tt.evaluationCtx)
 
 			if tt.expectedError {
-				assert.Error(t, err, tt.description)
+				require.Error(t, err, tt.description)
 			} else {
-				assert.NoError(t, err, tt.description)
+				require.NoError(t, err, tt.description)
 				assert.Equal(t, tt.expectedKey, key, tt.description)
 			}
 		})

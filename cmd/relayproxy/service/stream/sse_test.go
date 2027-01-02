@@ -399,7 +399,7 @@ func TestSSEService_SubscriberNotReading(t *testing.T) {
 			newClient := l.dial(t)
 			require.NoError(t, newClient.SetDeadline(time.Now().Add(2*time.Second)))
 			_, err = subscribe(newClient, "flagsetA")
-			assert.NoError(t, err, "a new client should be able to subscribe")
+			require.NoError(t, err, "a new client should be able to subscribe")
 		})
 	}
 }

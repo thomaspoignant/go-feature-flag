@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/cli/generate/manifest"
 )
 
@@ -50,7 +51,7 @@ func TestNewManifestCmd(t *testing.T) {
 			destination := ""
 			if tt.args.setDestination {
 				f, err := os.CreateTemp("", "temp")
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				destination = f.Name()
 				defer func() { _ = os.Remove(destination) }()
 			}
