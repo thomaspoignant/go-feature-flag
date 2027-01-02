@@ -283,25 +283,26 @@ func Test_FlagConfigurationEndpoint_NotLoadedFlagSet(t *testing.T) {
 func Test_FlagConfigurationEndpoint_PersistedFile(t *testing.T) {
 	tests := []struct {
 		name string
-		// persisted is the content of the file, which does not exist if empty.
-		persisted string
+		// persisted is the content of the file, which does not exist if nil.
+		persisted []byte
 		wantFlags []string
 	}{
 		{
 			name:      "persisted flags",
-			persisted: dependsOnFlags,
+			persisted: []byte(dependsOnFlags),
 			wantFlags: []string{"parent", "child", "orphan", "standalone"},
 		},
-		{name: "persisted empty configuration", persisted: `{}`, wantFlags: []string{}},
+		{name: "persisted empty configuration", persisted: []byte(`{}`), wantFlags: []string{}},
 		{name: "no persisted file"},
-		{name: "unreadable persisted file", persisted: `{`},
+		{name: "unreadable persisted file", persisted: []byte(`{`)},
+		{name: "persisted file of 0 bytes, after an interrupted write", persisted: []byte{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			persistedFile := filepath.Join(dir, "persisted.yaml")
-			if tt.persisted != "" {
-				require.NoError(t, os.WriteFile(persistedFile, []byte(tt.persisted), 0o600))
+			if tt.persisted != nil {
+				require.NoError(t, os.WriteFile(persistedFile, tt.persisted, 0o600))
 			}
 			conf := testConfig(t)
 			conf.Retrievers = &[]retrieverconf.RetrieverConf{{Kind: "file", Path: filepath.Join(dir, "missing.yaml")}}

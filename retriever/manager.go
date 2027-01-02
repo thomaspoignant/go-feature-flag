@@ -263,7 +263,8 @@ func (m *Manager) retrievePersistentLocalDisk(ctx context.Context) error {
 				" flag configuration file.",
 			slog.String("path", m.config.PersistentFlagConfigurationFile),
 		)
-		if _, err := os.Stat(m.config.PersistentFlagConfigurationFile); err == nil {
+		// A file of 0 bytes is an interrupted write and not an empty configuration, which is persisted as {}.
+		if info, err := os.Stat(m.config.PersistentFlagConfigurationFile); err == nil && info.Size() > 0 {
 			// we found the configuration file on the disk
 			r := &fileretriever.Retriever{Path: m.config.PersistentFlagConfigurationFile}
 			// The cache manager always writes this file in YAML, whatever the format of the flag files is.
