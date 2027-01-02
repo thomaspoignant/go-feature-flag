@@ -4,7 +4,7 @@ func JSONTypeExtractor(variation any) (string, error) {
 	switch variation.(type) {
 	case string:
 		return "(string)", nil
-	case float64, int:
+	case float64, int, int64:
 		return "(number)", nil
 	case bool:
 		return "(bool)", nil

@@ -15,6 +15,7 @@ func Test_JSONTypeExtractor(t *testing.T) {
 	}{
 		{"string", "hello", "(string)"},
 		{"integer", 42, "(number)"},
+		{"int64", int64(42), "(number)"},
 		{"float", 3.14, "(number)"},
 		{"bool", true, "(bool)"},
 		{"[]interface", []any{1, "two", 3.0}, "([]interface{})"},
