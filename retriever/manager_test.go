@@ -518,23 +518,35 @@ func TestManagerInit_PersistentFileReadAsYAML(t *testing.T) {
 	assert.Contains(t, flags, "test-flag")
 }
 
-// TestManagerInit_UnreadablePersistentFile checks that a persistent file that cannot be read
+// TestManagerInit_UnreadablePersistentFile checks that a persistent file that cannot be used
 // is always reported: as an error when Init fails, in the logs when StartWithRetrieverError
-// allows to start without flags.
+// allows to start without flags. It is never a successful load.
 func TestManagerInit_UnreadablePersistentFile(t *testing.T) {
+	const invalid = "test-flag: [unclosed"
 	tests := []struct {
 		name                    string
+		content                 string
 		startWithRetrieverError bool
 		wantErr                 assert.ErrorAssertionFunc
+		wantCause               string
 	}{
-		{name: "init fails", startWithRetrieverError: false, wantErr: assert.Error},
-		{name: "start without flags", startWithRetrieverError: true, wantErr: assert.NoError},
+		{name: "init fails", content: invalid, wantErr: assert.Error, wantCause: "yaml:"},
+		{
+			name: "start without flags", content: invalid, startWithRetrieverError: true,
+			wantErr: assert.NoError, wantCause: "yaml:",
+		},
+		// An interrupted write leaves a file of 0 bytes, an empty configuration is persisted as {}.
+		{name: "0 bytes, init fails", wantErr: assert.Error, wantCause: "no persistent flag available"},
+		{
+			name: "0 bytes, start without flags", startWithRetrieverError: true,
+			wantErr: assert.NoError, wantCause: "no persistent flag available",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			persistFile := filepath.Join(t.TempDir(), "persisted-flags.yaml")
-			require.NoError(t, os.WriteFile(persistFile, []byte("test-flag: [unclosed"), 0o600))
+			require.NoError(t, os.WriteFile(persistFile, []byte(tt.content), 0o600))
 
 			var logs bytes.Buffer
 			logger := fflog.FFLogger{LeveledLogger: slog.New(slog.NewTextHandler(&logs, nil))}
@@ -549,13 +561,14 @@ func TestManagerInit_UnreadablePersistentFile(t *testing.T) {
 			err := manager.Init(ctx)
 			defer func() { _ = manager.Shutdown(ctx) }()
 			tt.wantErr(t, err)
+			assert.Zero(t, manager.GetCacheRefreshDate())
 
 			// Both causes must be visible, in the returned error or in the logs.
 			output := logs.String()
 			if err != nil {
 				output = err.Error()
 			}
-			assert.Contains(t, output, "yaml:")
+			assert.Contains(t, output, tt.wantCause)
 			assert.Contains(t, output, "retrieve failed")
 		})
 	}

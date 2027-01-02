@@ -789,6 +789,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/modeldocs.HTTPErrorDoc"
                         }
+                    },
+                    "503": {
+                        "description": "The flag configuration has not been loaded yet",
+                        "schema": {
+                            "$ref": "#/definitions/controller.FlagConfigurationResponse"
+                        }
                     }
                 }
             }

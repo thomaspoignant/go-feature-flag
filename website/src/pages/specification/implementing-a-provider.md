@@ -217,6 +217,12 @@ Errors come in two shapes, and a `400` can have either of them:
 | `400`  | `{"message": "..."}`                                              | The API key is valid, but it is not linked to a flag set.         |
 | `401`  | `{"message": "..."}`                                              | The API key is missing or unknown.                                |
 | `500`  | `{"errorCode": "RETRIEVING_FLAGS_ERROR", "errorDetails": "..."}`  | The relay proxy cannot read its flags.                            |
+| `503`  | `{"errorCode": "RETRIEVING_FLAGS_ERROR", "errorDetails": "..."}`  | The flag set has not loaded any configuration since it started.   |
+
+The `503` happens when the relay proxy uses `startWithRetrieverError` and starts, or restarts, while the
+source of the flags is unavailable. It stops as soon as a configuration is loaded, so keep polling, even
+if this is the first response you get. Relay proxies older than `v1.62.0` answer with a `200` without
+`flags` in this case.
 
 Read `errorDetails` first, then `message`. During a refresh, keep the configuration and the `ETag`
 you already have (`GOFF-IP-024`). During initialization, a `401` ends in `PROVIDER_FATAL` and the
@@ -456,6 +462,7 @@ Cover at minimum, in both modes:
 - a `200` whose `flags` is missing or `null` — configuration must survive and the ETag must not advance
 - a `200` with `"flags": {}` — configuration must be replaced, so that deleted flags disappear, and
   the ETag must advance
+- a `503` during a refresh — configuration and ETag must survive, and polling must continue
 - an engine trap — the instance must be replaced, not reused
 - a flag with `trackEvents: false` — no feature event
 - a flag absent from configuration — still trackable
