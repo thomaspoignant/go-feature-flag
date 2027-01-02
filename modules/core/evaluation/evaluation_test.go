@@ -267,6 +267,64 @@ func Test_evaluate_typeMisMatch(t *testing.T) {
 	}
 }
 
+func Test_evaluate_int64Variation(t *testing.T) {
+	tests := []struct {
+		name      string
+		variation int64
+		wantInt   int
+		wantFloat float64
+	}{
+		{name: "positive value", variation: 3, wantInt: 3, wantFloat: 3},
+		{name: "zero", variation: 0, wantInt: 0, wantFloat: 0},
+		{name: "negative value", variation: -7, wantInt: -7, wantFloat: -7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &flag.InternalFlag{
+				Variations:  &map[string]*any{"on": testconvert.Interface(tt.variation)},
+				DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+			}
+			evalCtx := ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7")
+
+			gotInt, err := evaluation.Evaluate[int](f, "my-flag", evalCtx, flag.Context{}, "int", 42)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantInt, gotInt.Value)
+			assert.Equal(t, "on", gotInt.VariationType)
+			assert.Equal(t, flag.ReasonStatic, gotInt.Reason)
+
+			gotFloat, err := evaluation.Evaluate[float64](f, "my-flag", evalCtx, flag.Context{}, "float64", 42.5)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantFloat, gotFloat.Value)
+			assert.Equal(t, "on", gotFloat.VariationType)
+		})
+	}
+}
+
+func Test_evaluate_int64RawVariationIsNotConverted(t *testing.T) {
+	const large = int64(9007199254740993)
+	f := &flag.InternalFlag{
+		Variations:  &map[string]*any{"on": testconvert.Interface(large)},
+		DefaultRule: &flag.Rule{VariationResult: testconvert.String("on")},
+	}
+	evalCtx := ffcontext.NewEvaluationContext("e22a40e0-28fa-413c-aef8-4dc6a27593b7")
+
+	tests := []struct {
+		name     string
+		fallback any
+	}{
+		{name: "float fallback", fallback: 42.5},
+		{name: "nil fallback", fallback: nil},
+		{name: "int fallback", fallback: 42},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := evaluation.Evaluate[any](f, "my-flag", evalCtx, flag.Context{}, "interface{}", tt.fallback)
+			assert.NoError(t, err)
+			assert.Equal(t, large, got.Value)
+		})
+	}
+}
+
 func Test_evaluate_typeMismatchReturnsACopyOfTheMetadata(t *testing.T) {
 	f := &flag.InternalFlag{
 		Variations:  &map[string]*any{"on": testconvert.Interface("not-a-bool")},
