@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -79,7 +78,7 @@ func Test_threadSafeConn_ping(t *testing.T) {
 
 	// Error path: writing to a closed connection returns an error.
 	_ = server.Close()
-	assert.Error(t, tc.ping())
+	require.Error(t, tc.ping())
 }
 
 func Test_pingPongLoop_pings_then_stops_on_context(t *testing.T) {
@@ -248,7 +247,7 @@ func Test_threadSafeConn_write_to_client_not_reading(t *testing.T) {
 			go func() { errCh <- tt.write(tc) }()
 			select {
 			case err := <-errCh:
-				assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
+				require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 			case <-time.After(5 * time.Second):
 				_ = server.Close()
 				t.Fatal("the write to a client that does not read never ended")
@@ -256,7 +255,7 @@ func Test_threadSafeConn_write_to_client_not_reading(t *testing.T) {
 
 			_ = server.NetConn().SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			_, err := server.NetConn().Read(make([]byte, 1))
-			assert.True(t, errors.Is(err, io.ErrClosedPipe), "the connection should be closed, got: %v", err)
+			assert.ErrorIs(t, err, io.ErrClosedPipe, "the connection should be closed, got: %v", err)
 		})
 	}
 }

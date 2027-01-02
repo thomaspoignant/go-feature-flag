@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
 	controller "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/goff"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service"
@@ -48,7 +49,7 @@ func Test_health_Handler(t *testing.T) {
 			}
 
 			flagsetManager, err := service.NewFlagsetManager(&conf, zap.NewNop(), []notifier.Notifier{}, nil, nil)
-			assert.NoError(t, err, "impossible to create flagset manager")
+			require.NoError(t, err, "impossible to create flagset manager")
 
 			srv := service.NewMonitoring(flagsetManager)
 			healthCtrl := controller.NewHealth(srv)
@@ -61,12 +62,12 @@ func Test_health_Handler(t *testing.T) {
 			res := healthCtrl.Handler(c)
 
 			if tt.want.handlerErr {
-				assert.Error(t, res, "handler should return an error")
+				require.Error(t, res, "handler should return an error")
 				return
 			}
 
 			body, err := os.ReadFile(tt.want.bodyFile)
-			assert.NoError(t, err, "Impossible the expected body file %s", tt.want.bodyFile)
+			require.NoError(t, err, "Impossible the expected body file %s", tt.want.bodyFile)
 			assert.Equal(t, tt.want.httpCode, rec.Code, "Invalid HTTP Code")
 			assert.JSONEq(t, string(body), rec.Body.String(), "Invalid response body")
 		})

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
@@ -159,9 +160,9 @@ func TestRule_Evaluate_EmptyKey(t *testing.T) {
 			result, err := tt.rule.Evaluate(tt.key, tt.ctx, "test-flag", false)
 
 			if tt.expectedError {
-				assert.Error(t, err, tt.description)
+				require.Error(t, err, tt.description)
 			} else {
-				assert.NoError(t, err, tt.description)
+				require.NoError(t, err, tt.description)
 				if tt.expectedValue != "" {
 					assert.Equal(t, tt.expectedValue, result, tt.description)
 				}

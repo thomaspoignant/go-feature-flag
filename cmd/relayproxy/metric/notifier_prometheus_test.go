@@ -5,13 +5,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 )
 
 func TestPrometheusNotifier_with_diff(t *testing.T) {
 	m, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	diff := notifier.DiffCache{
 		Deleted: map[string]flag.Flag{
@@ -32,7 +33,7 @@ func TestPrometheusNotifier_with_diff(t *testing.T) {
 
 	n := NewPrometheusNotifier(m)
 	err = n.Notify(diff)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.flagDeleteCounter))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.flagUpdateCounter))
@@ -59,7 +60,7 @@ func TestPrometheusNotifier_with_diff(t *testing.T) {
 
 func TestPrometheusNotifier_no_diff(t *testing.T) {
 	m, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	diff := notifier.DiffCache{
 		Deleted: map[string]flag.Flag{},
@@ -69,7 +70,7 @@ func TestPrometheusNotifier_no_diff(t *testing.T) {
 
 	n := NewPrometheusNotifier(m)
 	err = n.Notify(diff)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, 0.0, testutil.ToFloat64(m.flagDeleteCounter))
 	assert.Equal(t, 0.0, testutil.ToFloat64(m.flagUpdateCounter))
 	assert.Equal(t, 0.0, testutil.ToFloat64(m.flagCreateCounter))

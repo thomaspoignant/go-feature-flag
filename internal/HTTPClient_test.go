@@ -40,14 +40,14 @@ func TestNewHTTPClient_WithDefaultTimeout(t *testing.T) {
 }
 
 func TestHTTPError(t *testing.T) {
-	assert.NoError(t, HTTPError(nil))
+	require.NoError(t, HTTPError(nil))
 	for _, cause := range []error{
 		context.Canceled, context.DeadlineExceeded, syscall.ECONNREFUSED, syscall.ECONNRESET, io.EOF, io.ErrUnexpectedEOF,
 	} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			err := HTTPError(&url.Error{Op: "Get", URL: "https://example.com/SECRET", Err: cause})
-			assert.ErrorIs(t, err, cause)
-			assert.EqualError(t, err, cause.Error())
+			require.ErrorIs(t, err, cause)
+			require.EqualError(t, err, cause.Error())
 		})
 	}
 
@@ -63,7 +63,7 @@ func TestHTTPError(t *testing.T) {
 		{"unknown", errors.New("SECRET"), "HTTP request failed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.EqualError(t, HTTPError(fmt.Errorf("request to SECRET: %w", tt.err)), tt.want)
+			require.EqualError(t, HTTPError(fmt.Errorf("request to SECRET: %w", tt.err)), tt.want)
 		})
 	}
 }
@@ -78,7 +78,7 @@ func TestReadHTTPBody(t *testing.T) {
 		readErr := fmt.Errorf("reading SECRET: %w", io.ErrUnexpectedEOF)
 		body, err := ReadHTTPBody(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(readErr)))
 		assert.Nil(t, body)
-		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		assert.EqualError(t, err, "reading response body: unexpected EOF")
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.EqualError(t, err, "reading response body: unexpected EOF")
 	})
 }

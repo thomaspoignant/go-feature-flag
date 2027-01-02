@@ -11,6 +11,7 @@ import (
 
 	"github.com/fsouza/fake-gcs-server/fakestorage"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"google.golang.org/api/option"
 )
@@ -126,7 +127,7 @@ func TestRetriever_Retrieve(t *testing.T) {
 
 				if err == nil {
 					wantContent, err := os.ReadFile(want)
-					assert.NoError(t, err)
+					require.NoError(t, err)
 
 					assert.Equal(
 						t,
@@ -194,7 +195,7 @@ func TestRetriever_RetrieveObjectWithoutMD5(t *testing.T) {
 			ObjectAttrs: fakestorage.ObjectAttrs{BucketName: "flags", Name: "flag-config.yaml"},
 		})
 		got, err := retriever.Retrieve(context.Background())
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, content, string(got))
 	}
 }

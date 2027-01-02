@@ -94,7 +94,7 @@ linters:
     #    - tagalign
     #    - tagliatelle
     - testableexamples
-    #    - testifylint
+    - testifylint
     #    - testpackage
     #    - thelper
     - unconvert
@@ -132,6 +132,12 @@ linters:
       disable:
         - fieldalignment
         - shadow
+    testifylint:
+      disable:
+        # some tests compare the exact text on purpose
+        - encoded-compare
+        # the expected values are exact on purpose
+        - float-compare
     unused:
       # a field that is written but never read is reported
       field-writes-are-uses: false

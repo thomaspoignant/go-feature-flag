@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/retriever/githubretriever"
 	"github.com/thomaspoignant/go-feature-flag/testutils/mock"
 )
@@ -162,7 +163,7 @@ func Test_github_Retrieve(t *testing.T) {
 			h.SetHTTPClient(&tt.fields.httpClient)
 			got, err := h.Retrieve(tt.fields.context)
 			if tt.errMsg != "" {
-				assert.EqualError(t, err, tt.errMsg)
+				require.EqualError(t, err, tt.errMsg)
 			}
 			assert.Equal(
 				t,
@@ -362,18 +363,18 @@ func TestRateLimiting(t *testing.T) {
 	httpClient := &mock.HTTP{}
 	h.SetHTTPClient(httpClient)
 	_, err := h.Retrieve(context.TODO())
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.True(t, httpClient.HasBeenCalled)
 
 	httpClient = &mock.HTTP{RateLimit: true}
 	h.SetHTTPClient(httpClient)
 	_, err = h.Retrieve(context.TODO())
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.True(t, httpClient.HasBeenCalled)
 
 	httpClient = &mock.HTTP{}
 	h.SetHTTPClient(httpClient)
 	_, err = h.Retrieve(context.TODO())
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.False(t, httpClient.HasBeenCalled)
 }

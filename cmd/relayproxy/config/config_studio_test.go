@@ -247,7 +247,7 @@ flagSets:
 				return
 			}
 			if strings.Contains(tt.fileConfig, "studio:") {
-				assert.NoError(t, got.IsValid())
+				require.NoError(t, got.IsValid())
 				got.ForceReloadAPIKeys()
 				assert.True(t, got.IsAuthenticationEnabled(), "studio mode always requires an API key")
 			}
@@ -433,7 +433,7 @@ func TestStudioReloadRetriesFailedFetch(t *testing.T) {
 
 			c := receive(t, configs, "Timeout waiting for recovery after the failed reload")
 			assert.Equal(t, []string{"team-b"}, flagSetNames(c.config))
-			assert.NoError(t, c.config.IsValid())
+			require.NoError(t, c.config.IsValid())
 			assert.GreaterOrEqual(t, c.requests, 4, "failed reloads must not notify consumers")
 			header := receive(t, retries, "Timeout waiting for an unconditional retry")
 			assert.Empty(t, header, "the failed reload must invalidate the accepted ETag")
@@ -512,7 +512,7 @@ func TestStudioRejectedUpdateKeepsETag(t *testing.T) {
 			// Recovery must work even when the server reuses the rejected ETag.
 			c := receive(t, configs, "Timeout waiting for recovery with the same ETag")
 			assert.Equal(t, []string{"team-b"}, flagSetNames(c))
-			assert.NoError(t, c.IsValid())
+			require.NoError(t, c.IsValid())
 		})
 	}
 }
@@ -528,7 +528,7 @@ func newStudioTestLoader(t *testing.T, url, cacheFile string) *config.ConfigLoad
 	f.String("config", "", "Location of your config file")
 	require.NoError(t, f.Parse([]string{"--config=" + configFile.Name()}))
 	loader := config.NewConfigLoader(f, zap.NewNop(), "1.0.0", true)
-	t.Cleanup(func() { assert.NoError(t, loader.StopWatchChanges()) })
+	t.Cleanup(func() { require.NoError(t, loader.StopWatchChanges()) })
 	return loader
 }
 
@@ -606,7 +606,7 @@ func TestStudioErrorsOmitURL(t *testing.T) {
 			require.NoError(t, f.Parse(nil))
 			core, logs := observer.New(zap.WarnLevel)
 			loader := config.NewConfigLoader(f, zap.New(core), "1.0.0", true)
-			t.Cleanup(func() { assert.NoError(t, loader.StopWatchChanges()) })
+			t.Cleanup(func() { require.NoError(t, loader.StopWatchChanges()) })
 			cfg, err := loader.ToConfig()
 			require.NoError(t, err)
 			if tt.cache == validCache {
@@ -617,10 +617,10 @@ func TestStudioErrorsOmitURL(t *testing.T) {
 				require.ErrorContains(t, err, "impossible to load the flagSets from studio")
 				assert.NotContains(t, err.Error(), "SECRET")
 				if tt.endpoint == status.URL {
-					assert.ErrorContains(t, err, "403")
+					require.ErrorContains(t, err, "403")
 				}
 				if tt.cache == badCache {
-					assert.ErrorContains(t, err, badCache)
+					require.ErrorContains(t, err, badCache)
 				}
 			}
 			require.Eventually(t, func() bool {

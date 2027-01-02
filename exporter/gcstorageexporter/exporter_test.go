@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/exporter/gcstorageexporter"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
@@ -194,11 +195,11 @@ func TestGoogleStorage_Export(t *testing.T) {
 				tt.events,
 			)
 			if tt.wantErr {
-				assert.Error(t, err, "Export should error")
+				require.Error(t, err, "Export should error")
 				return
 			}
 
-			assert.NoError(t, err, "Export should not error")
+			require.NoError(t, err, "Export should not error")
 			extractedFileName := handler.r.URL.Query().Get("name")
 			assert.Regexp(t, tt.expectedName, extractedFileName)
 
@@ -259,7 +260,7 @@ func TestGoogleStorage_Export_UploadError(t *testing.T) {
 			},
 		},
 	)
-	assert.Error(t, err, "Export should error when the upload fails")
+	require.Error(t, err, "Export should error when the upload fails")
 }
 
 func TestGoogleCloudStorage_IsBulk(t *testing.T) {

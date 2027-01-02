@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/testutils/testconvert"
@@ -3512,8 +3513,8 @@ func TestInternalFlag_IsValid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := tt.fields.IsValid()
 			if tt.parents != nil {
-				assert.NoError(t, err)
-				assert.NoError(t, tt.fields.IsValidWithParents(nil))
+				require.NoError(t, err)
+				require.NoError(t, tt.fields.IsValidWithParents(nil))
 				err = tt.fields.IsValidWithParents(tt.parents)
 			}
 			errMsg := ""
@@ -3673,7 +3674,7 @@ func TestInternalFlag_IsValid_DeterministicError(t *testing.T) {
 					Variations:  &tt.variations,
 					DefaultRule: &flag.Rule{VariationResult: testconvert.String("a")},
 				}
-				assert.EqualError(t, f.IsValid(), tt.wantErr)
+				require.EqualError(t, f.IsValid(), tt.wantErr)
 			}
 		})
 	}

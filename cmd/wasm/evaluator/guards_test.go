@@ -669,7 +669,7 @@ func Test_Evaluate_guards(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Evaluate(tt.input)
 			var result map[string]any
-			assert.NoError(t, json.Unmarshal([]byte(got), &result))
+			require.NoError(t, json.Unmarshal([]byte(got), &result))
 			errorCode, _ := result["errorCode"].(string)
 			assert.Equal(t, tt.wantErrorCode, errorCode)
 			if tt.wantDetailsMatch != "" {

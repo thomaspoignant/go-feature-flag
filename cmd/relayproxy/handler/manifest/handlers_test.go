@@ -9,6 +9,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/manifest"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/helper"
@@ -46,7 +47,7 @@ func TestManifestCtrl_GetManifest_DefaultMode(t *testing.T) {
 	}
 
 	flagsetManager, err := service.NewFlagsetManager(conf, zap.NewNop(), []notifier.Notifier{}, nil, nil)
-	assert.NoError(t, err, "failed to create flagset manager")
+	require.NoError(t, err, "failed to create flagset manager")
 	defer flagsetManager.Close()
 
 	ctrl := manifest.NewManifest(flagsetManager, metric.Metrics{}, zap.NewNop())
@@ -56,7 +57,7 @@ func TestManifestCtrl_GetManifest_DefaultMode(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetPath(manifestEndpoint)
 
-	assert.NoError(t, ctrl.GetManifest(c))
+	require.NoError(t, ctrl.GetManifest(c))
 	assert.Equal(t, http.StatusOK, rec.Code, "Invalid HTTP Code")
 	assert.Equal(
 		t,
@@ -151,7 +152,7 @@ func TestManifestCtrl_GetManifest_FlagsetMode(t *testing.T) {
 	}
 
 	flagsetManager, err := service.NewFlagsetManager(conf, zap.NewNop(), []notifier.Notifier{}, nil, nil)
-	assert.NoError(t, err, "failed to create flagset manager")
+	require.NoError(t, err, "failed to create flagset manager")
 	defer flagsetManager.Close()
 
 	for _, tt := range tests {
@@ -169,7 +170,7 @@ func TestManifestCtrl_GetManifest_FlagsetMode(t *testing.T) {
 			handlerErr := ctrl.GetManifest(c)
 
 			if tt.want.handlerErr {
-				assert.Error(t, handlerErr, "handler should return an error")
+				require.Error(t, handlerErr, "handler should return an error")
 				he, ok := handlerErr.(*echo.HTTPError)
 				assert.True(t, ok, "handler error should be an echo.HTTPError")
 				assert.Equal(t, tt.want.errorCode, he.Code)
@@ -177,7 +178,7 @@ func TestManifestCtrl_GetManifest_FlagsetMode(t *testing.T) {
 				return
 			}
 
-			assert.NoError(t, handlerErr)
+			require.NoError(t, handlerErr)
 			assert.Equal(t, tt.want.httpCode, rec.Code, "Invalid HTTP Code")
 			assert.Equal(
 				t,
@@ -203,7 +204,7 @@ func TestManifestCtrl_GetManifest_NilFlagsetManager(t *testing.T) {
 
 	handlerErr := ctrl.GetManifest(c)
 
-	assert.Error(t, handlerErr, "handler should return an error when flagset manager is nil")
+	require.Error(t, handlerErr, "handler should return an error when flagset manager is nil")
 	he, ok := handlerErr.(*echo.HTTPError)
 	assert.True(t, ok, "handler error should be an echo.HTTPError")
 	assert.Equal(t, http.StatusInternalServerError, he.Code)
@@ -218,13 +219,13 @@ func assertManifestEqual(t *testing.T, expectedFile string, actualBody []byte) {
 	t.Helper()
 
 	expectedRaw, err := os.ReadFile(expectedFile)
-	assert.NoError(t, err, "Impossible to read expected body file %s", expectedFile)
+	require.NoError(t, err, "Impossible to read expected body file %s", expectedFile)
 
 	var expected model.ManifestSuccessResponse
-	assert.NoError(t, json.Unmarshal(expectedRaw, &expected), "invalid expected manifest JSON")
+	require.NoError(t, json.Unmarshal(expectedRaw, &expected), "invalid expected manifest JSON")
 
 	var actual model.ManifestSuccessResponse
-	assert.NoError(t, json.Unmarshal(actualBody, &actual), "invalid actual manifest JSON")
+	require.NoError(t, json.Unmarshal(actualBody, &actual), "invalid actual manifest JSON")
 
 	assert.ElementsMatch(t, expected.Flags, actual.Flags, "manifest flags mismatch")
 }

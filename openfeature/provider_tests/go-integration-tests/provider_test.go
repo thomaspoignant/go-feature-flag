@@ -9,6 +9,7 @@ import (
 	gofeatureflag "github.com/open-feature/go-sdk-contrib/providers/go-feature-flag/pkg"
 	of "github.com/open-feature/go-sdk/openfeature"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func defaultEvaluationCtx() of.EvaluationContext {
@@ -156,18 +157,18 @@ func TestProvider_module_BooleanEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.BooleanValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -311,18 +312,18 @@ func TestProvider_module_StringEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.StringValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -444,18 +445,18 @@ func TestProvider_module_FloatEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.FloatValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -577,18 +578,18 @@ func TestProvider_module_IntEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.IntValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -693,18 +694,18 @@ func TestProvider_module_ObjectEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.ObjectValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -791,18 +792,18 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 				APIKey:         tt.args.apiKey,
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.BooleanValueDetails(context.TODO(), "bool_targeting_match", false, defaultEvaluationCtx())
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)
@@ -880,18 +881,18 @@ func TestProvider_rules_semverEvaluation(t *testing.T) {
 				Endpoint:       "http://localhost:1031/",
 				EvaluationType: gofeatureflag.EvaluationTypeRemote,
 			})
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			err = of.SetProviderAndWait(provider)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			client := of.NewClient("test-app")
 			value, err := client.BooleanValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
 			if tt.want.ErrorCode != "" {
-				assert.Error(t, err)
+				require.Error(t, err)
 				want := fmt.Sprintf("error code: %s: %s", tt.want.ErrorCode, tt.want.ErrorMessage)
 				assert.Equal(t, want, err.Error())
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			assert.Equal(t, tt.want, value)

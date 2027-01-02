@@ -25,13 +25,13 @@ func Test_FlagCacheNotInit(t *testing.T) {
 	fCache := cache.New(nil, "", nil)
 	fCache.Close()
 	_, err := fCache.GetFlag("test-flag")
-	assert.Error(t, err, "We should have an error if the cache is not init")
+	require.Error(t, err, "We should have an error if the cache is not init")
 }
 
 func Test_GetFlagNotExist(t *testing.T) {
 	fCache := cache.New(nil, "", nil)
 	_, err := fCache.GetFlag("not-exists-flag")
-	assert.Error(t, err, "We should have an error if the flag does not exists")
+	require.Error(t, err, "We should have an error if the flag does not exists")
 }
 
 func Test_FlagCache(t *testing.T) {
@@ -264,15 +264,15 @@ variation = "false_var"
 				&fflog.FFLogger{LeveledLogger: slog.Default()})
 			newFlags, err := cache.ConvertToFlagStruct(tt.args.loadedFlags, tt.flagFormat)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 			err = fCache.UpdateCache(newFlags, nil, true)
 			if tt.wantErr {
-				assert.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+			require.NoError(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 			// If no error we compare with expected
 			for key, expected := range tt.expected {
 				got, _ := fCache.GetFlag(key)
@@ -427,18 +427,18 @@ test-flag2:
 			fCache := cache.New(notification.NewService([]notifier.Notifier{}), "", nil)
 			newFlags, err := cache.ConvertToFlagStruct(tt.args.loadedFlags, tt.flagFormat)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 			err = fCache.UpdateCache(newFlags, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			allFlags, err := fCache.AllFlags()
 			if tt.wantErr {
-				assert.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
+				require.Error(t, err, "UpdateCache() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			// If no error we compare with expected
 			for key, expected := range tt.expected {
@@ -476,7 +476,7 @@ func Test_cacheManagerImpl_GetLatestUpdateDate(t *testing.T) {
 
 func Test_persistCacheAndRestartCacheWithIt(t *testing.T) {
 	file, err := os.CreateTemp("", "")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 
 	// We start without any cache and we persist it on disk
@@ -495,27 +495,27 @@ func Test_persistCacheAndRestartCacheWithIt(t *testing.T) {
 `)
 	loadedFlagsMap := map[string]dto.DTO{}
 	err = yaml.Unmarshal(loadedFlags, &loadedFlagsMap)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	fCache := cache.New(notification.NewService([]notifier.Notifier{}), file.Name(), nil)
 	err = fCache.UpdateCache(loadedFlagsMap, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	allFlags1, err := fCache.AllFlags()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	time.Sleep(100 * time.Millisecond) // waiting to let the go routine write in the file
 
 	// we start a new cache with the file persisted
 	fCache2 := cache.New(notification.NewService([]notifier.Notifier{}), "", nil)
 	content, err := os.ReadFile(file.Name())
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	loadedFlagsMap2 := map[string]dto.DTO{}
 	err = yaml.Unmarshal(content, &loadedFlagsMap)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	err = fCache2.UpdateCache(loadedFlagsMap2, &fflog.FFLogger{LeveledLogger: slog.Default()}, true)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	allFlags2, err := fCache.AllFlags()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	// Compare the 2 caches
 	assert.Equal(t, allFlags1, allFlags2)
@@ -614,10 +614,10 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			err := cm.UpdateCache(tt.initialFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			err = cm.UpdateCache(tt.updatedFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(
 				t,
 				0,
@@ -626,7 +626,7 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			flags, err := cm.AllFlags()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Len(
 				t,
 				flags,
@@ -643,10 +643,10 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			err = cm.UpdateCache(tt.initialFlags, nil, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			err = cm.UpdateCache(tt.updatedFlags, nil, true)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Equal(
 				t,
 				1,
@@ -655,7 +655,7 @@ func TestCacheManager_UpdateCache(t *testing.T) {
 			)
 
 			flags, err = cm.AllFlags()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Len(
 				t,
 				flags,
@@ -730,7 +730,7 @@ func TestCacheManager_GetFlagWithParents(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := cache.New(nil, "", &fflog.FFLogger{LeveledLogger: slog.Default()})
 			err := cm.UpdateCache(tt.flags, &fflog.FFLogger{LeveledLogger: slog.Default()}, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			if tt.closeCache {
 				cm.Close()
 			}
@@ -827,7 +827,7 @@ func TestCacheManager_AllFlagsWithParents(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := cache.New(nil, "", &fflog.FFLogger{LeveledLogger: slog.Default()})
 			err := cm.UpdateCache(tt.flags, &fflog.FFLogger{LeveledLogger: slog.Default()}, false)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			if tt.closeCache {
 				cm.Close()
 			}
@@ -893,7 +893,7 @@ func TestCacheManager_ListOfFlagsWithParents(t *testing.T) {
 
 	cm.Close()
 	_, err := cm.ListOfFlagsWithParents([]string{"child"})
-	assert.Error(t, err)
+	require.Error(t, err)
 }
 
 func boolFlagDTO(dependsOn ...flag.FlagDependency) dto.DTO {

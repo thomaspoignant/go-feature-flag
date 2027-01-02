@@ -94,7 +94,7 @@ func TestMissingRepositoryFieldOmitsOtherValues(t *testing.T) {
 				&bitbucketretriever.Retriever{RepositorySlug: tt.slug, FilePath: tt.path},
 			} {
 				_, err := r.Retrieve(context.Background())
-				assert.EqualError(t, err, tt.missing+" is required")
+				require.EqualError(t, err, tt.missing+" is required")
 			}
 		})
 	}

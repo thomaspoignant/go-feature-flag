@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 	"github.com/thomaspoignant/go-feature-flag/utils/fflog"
 )
@@ -109,11 +110,11 @@ func TestExporterExport(t *testing.T) {
 			logger := &fflog.FFLogger{LeveledLogger: slog.Default()}
 			err := f.Export(context.TODO(), logger, tt.events)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			want := make([]sqs.SendMessageInput, len(tt.events))
 			for index, event := range tt.events {
 				messageBody, _ := json.Marshal(event)

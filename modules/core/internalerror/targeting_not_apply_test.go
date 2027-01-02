@@ -3,7 +3,7 @@ package internalerror
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 )
 
@@ -28,7 +28,7 @@ func TestRuleNotApply_Error(t *testing.T) {
 			m := &RuleNotApplyError{
 				Context: tt.fields.Context,
 			}
-			assert.EqualError(t, m, tt.want)
+			require.EqualError(t, m, tt.want)
 		})
 	}
 }
