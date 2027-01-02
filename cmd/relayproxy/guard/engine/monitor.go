@@ -174,10 +174,13 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	m.last = at
 	m.luck.check(at, s, m.plan.MaxStepDuration)
 	m.crowd.observe(s, ph, ph.sinceStep >= m.plan.Settle && !m.plan.IgnoreTraffic)
+	mixed := m.mixed(ph)
 	switch m.metric.Kind {
 	case KindErrors:
-		m.detectors[0].observe(at, counts(s), 1+m.metric.Tolerance)
-		if m.luck.known && ph.sinceStep >= m.plan.Settle {
+		if !mixed {
+			m.detectors[0].observe(at, counts(s), 1+m.metric.Tolerance)
+		}
+		if m.luck.known && ph.sinceStep >= m.plan.Settle && !mixed {
 			m.victims.observe(s.Users, ph.percentage > 0)
 			if s.Users == nil {
 				m.victims.unnamed = m.victims.unnamed.add(counts(s))
@@ -188,6 +191,13 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	case KindConversion:
 		m.observeConversion(at, s, ph)
 	}
+}
+
+// mixed is true when a scrape can cover a change of the percentage: the outcomes of the two variations do not come from
+// the same time then, and an incident that only one of them met looks like a difference.
+func (m *monitor) mixed(ph phase) bool {
+	every := m.delayed()
+	return every > 0 && ph.sinceStep < m.plan.Settle+every
 }
 
 // With counters, a client that always fails and got the new variation by chance looks like a release that breaks some
@@ -290,10 +300,10 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 		}
 		m.history[len(m.bounds)] += s.Control.Total
 	}
-	if m.cuts != nil && ph.sinceStep >= m.plan.Settle {
+	if m.cuts != nil && ph.sinceStep >= m.plan.Settle && !m.mixed(ph) {
 		m.cross(s, ph, 1+len(m.cuts), m.slowness)
 	}
-	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp ||
+	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp || m.mixed(ph) ||
 		len(s.Control.Buckets) != len(m.bounds) || len(s.Treatment.Buckets) != len(m.bounds) {
 		return
 	}

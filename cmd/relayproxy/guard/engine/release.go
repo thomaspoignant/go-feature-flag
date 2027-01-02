@@ -111,6 +111,7 @@ type Release struct {
 	suspects    []suspect
 	backgrounds []background // for each metric
 	well        bool         // the service was healthy for a moment since the new variation is served like now
+	lingers     bool         // the new variation was withdrawn and is still served
 	// largest is how large the incidents that went on without the new variation became, for each metric.
 	largest []float64
 	healthy time.Duration // how long the service has been observed without an incident
@@ -127,6 +128,9 @@ type proposal struct {
 }
 
 const (
+	// stillServed is the share of its audience that gets the new variation after it was withdrawn when it is not really: a
+	// few clients may never hear about it.
+	stillServed = 0.1
 	// suspicious delays a step: about 1 harmless step out of 20 waits a bit more.
 	suspicious = 3.0
 	// silentStep is the highest percentage that can be left without a single outcome of the new variation: in a small
@@ -289,6 +293,7 @@ func (r *Release) Tick(o Observation) Decision {
 		r.watched += o.At.Sub(r.last)
 	}
 	r.last = o.At
+	r.followWithdrawal(o)
 	if r.observe(o) {
 		if r.seen {
 			r.arrivals.add(o.At.Sub(r.lastData))
@@ -311,7 +316,9 @@ func (r *Release) Tick(o Observation) Decision {
 	case r.concluded(o.At, &d):
 	case r.blind(o.At, &d):
 	case r.state.Status == StatusProbing:
-		r.probe(o.At, &d)
+		if r.probe(o.At, &d); r.lingers && !d.Change {
+			d.Waiting = "the new variation is withdrawn, but some users still get it: nothing can be measured without it yet"
+		}
 	default:
 		r.ramp(o.At, &d)
 	}
@@ -328,6 +335,36 @@ func (r *Release) Tick(o Observation) Decision {
 		r.latched = &latched
 	}
 	return d
+}
+
+// followWithdrawal restarts a probe as long as the new variation is still served: some relays read the flag file late,
+// and the service cannot be judged without it before that.
+func (r *Release) followWithdrawal(o Observation) {
+	r.lingers = false
+	late := r.arrivals.interval() + r.plan.Settle
+	if r.state.Status != StatusProbing || r.inState <= late {
+		return
+	}
+	still := false
+	check := func(control, treatment float64) {
+		still = still || (treatment > 0 && treatment >= stillServed*r.served/100*(control+treatment))
+	}
+	if o.Exposures != nil {
+		check(o.Exposures.Control, o.Exposures.Treatment)
+	}
+	for _, m := range r.plan.Metrics {
+		if s, ok := o.Samples[m.Name]; ok && m.Kind != KindConversion {
+			check(s.Control.Total, s.Treatment.Total)
+		}
+	}
+	if !still {
+		return
+	}
+	r.lingers = true
+	r.inState, r.entered = late, o.At.Add(-late)
+	if in := r.incident; in != nil {
+		in.probed = r.entered
+	}
 }
 
 func (r *Release) observe(o Observation) bool {
@@ -363,7 +400,11 @@ func (r *Release) observe(o Observation) bool {
 		if m.metric.Kind == KindConversion {
 			due = m.lag.due(s, r.tick)
 		}
-		if r.state.Percentage > 0 && (m.metric.Kind != KindConversion || r.inState > r.settled(m)) {
+		sameTime := !m.mixed(ph)
+		if m.metric.Kind == KindConversion {
+			sameTime = r.inState > r.settled(m)
+		}
+		if r.state.Percentage > 0 && sameTime {
 			r.checks[i].observe(o.At, due, r.plan)
 		}
 		m.observe(o.At, s, ph)
@@ -586,6 +627,8 @@ func (r *Release) ramp(at time.Time, d *Decision) {
 		d.Waiting = "observing the step"
 	case usual != "" && (!r.well || r.inState < r.plan.MaxStepDuration):
 		d.Waiting = "a service-wide incident, like those that the service has without the new variation: " + usual
+	case r.inState < r.uncleared():
+		d.Waiting = "the service degraded with the new variation and recovered without it, making sure that it does not again"
 	case r.samples < r.plan.MinSamples &&
 		(r.inState < r.plan.MaxStepDuration || (r.samples == 0 && r.state.Percentage > silentStep)):
 		d.Waiting = fmt.Sprintf("%.0f outcomes of the new variation, %.0f are needed", r.samples, r.plan.MinSamples)

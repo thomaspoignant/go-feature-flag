@@ -70,6 +70,13 @@ func (h *health) observe(at time.Time, s Sample) {
 	c := Counts{ControlTotal: s.Control.Total + s.Treatment.Total, ControlBad: s.Control.Bad + s.Treatment.Bad}
 	switch h.kind {
 	case KindErrors:
+		if s.Users != nil {
+			// The arms count a user who fails once in a while: a minority that always fails would hide.
+			c, h.temper = Counts{}, healthTemper
+			for _, o := range s.Users {
+				c.ControlTotal, c.ControlBad = c.ControlTotal+o.Total, c.ControlBad+o.Bad
+			}
+		}
 	case KindLatency:
 		slow, ok := h.slower(s)
 		if !ok {

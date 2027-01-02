@@ -55,7 +55,8 @@ type World struct {
 	ids      uint64
 	speeds   float64
 	later    []conversion
-	levels   []level // one per effect
+	levels   []level     // one per effect
+	causes   [][]float64 // the same, tick by tick, for the ones that have an echo
 	now      time.Duration
 	// PerUser counts a failing user once, see Setup.
 	PerUser bool
@@ -66,7 +67,8 @@ type World struct {
 // NewWorld draws the users of the service.
 func NewWorld(s Scenario, seed uint64) *World {
 	w := &World{scenario: s, levels: make([]level, len(s.Effects)),
-		rng: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))} //nolint:gosec // a simulation
+		causes: make([][]float64, len(s.Effects)),
+		rng:    rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))} //nolint:gosec // a simulation
 	w.speeds = s.Service.UserSpeed
 	if w.speeds == 0 {
 		w.speeds = 0.2
@@ -299,7 +301,17 @@ func (w *World) conditions(since, dt time.Duration, percentage float64) (traffic
 		traffic *= 1 + sc.Swing*math.Sin(2*math.Pi*since.Seconds()/time.Duration(sc.SwingPeriod).Seconds())
 	}
 	for i, e := range sc.Effects {
-		f := e.strengthAt(since, percentage)
+		from := since
+		if e.FromStart {
+			from = w.now
+		}
+		f := e.strengthAt(from, percentage)
+		if e.Echo > 0 {
+			w.causes[i] = append(w.causes[i], f)
+			if n := len(w.causes[i]) - 1 - int(time.Duration(e.Echo)/dt); n >= 0 {
+				f = math.Max(f, w.causes[i][n]/2)
+			}
+		}
 		if e.Buildup > 0 || e.Recovery > 0 {
 			f = w.levels[i].move(e, f, dt)
 		}

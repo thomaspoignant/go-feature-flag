@@ -20,6 +20,7 @@ type incident struct {
 	sick         time.Time // the last time that it was not cured without the new variation
 	served       time.Duration
 	known        int  // how many incidents the service had without the new variation before
+	met          bool // the service had a usual incident since it was withdrawn
 	returned     bool // it showed that the service has incidents too, which nobody knew
 	innocent     bool // it goes on without the new variation
 	persists     bool // it did not stop at all without it
@@ -63,6 +64,13 @@ const (
 	calmer                       = 1.75
 	// After mostCycles the new variation is not served again if a coincidence is unlikely.
 	mostCycles, unlikely = 4, 0.03
+	// tooOften is the highest chance that undoes the release when incidents start more often each time that the new
+	// variation is served, and sooner than without it: the service has its own, and the release adds some.
+	tooOften = 0.002
+	// hadBefore multiplies all of them when the service had such an incident without the new variation.
+	hadBefore = 0.2
+	// longer is how much longer than it took the incidents to show up a step has to be healthy after them.
+	longer = 1.5
 	// patience is how long an incident that did not start with a step may last before the new variation is withdrawn.
 	// Most of them have nothing to do with the release and many are over by then.
 	patience = 45 * time.Second
@@ -105,15 +113,28 @@ func (s *suspect) chance() float64 {
 }
 
 // proven is true when serving the new variation once more would teach nothing: the incident started each time that it
-// was served, and stopped each time that it was withdrawn. healthy is for how long it did not come back since.
-func (s *suspect) proven(healthy time.Duration) bool {
+// was served, and stopped each time that it was withdrawn. healthy is for how long it did not come back since, strict
+// multiplies the highest chance.
+func (s *suspect) proven(healthy time.Duration, strict float64) bool {
 	if s.cycles < 2 || len(s.starts) < 2 {
 		return false
 	}
 	if s.cycles == 2 && s.ended <= math.Log(sharply) && max(s.calm, healthy).Seconds() >= calmer*s.pace().Seconds() {
-		return s.chance() <= twiceSharply
+		return s.chance() <= twiceSharply*strict
 	}
-	return s.chance() <= twice
+	return s.chance() <= twice*strict
+}
+
+// uncleared is how long a step has to go without an incident after some that nothing explained but the new variation:
+// longer than it took them to show up.
+func (r *Release) uncleared() time.Duration {
+	longest := 0.0
+	for _, s := range r.suspects {
+		for _, a := range s.starts {
+			longest = max(longest, a.served)
+		}
+	}
+	return min(time.Duration(longer*longest*float64(time.Second)), r.plan.MaxStepDuration)
 }
 
 // pace is the time between the last two incidents: a job comes back after it, served or not.
@@ -180,15 +201,17 @@ func (r *Release) shared(at time.Time, d *Decision) bool {
 // it.
 func (r *Release) repeats(metric int) bool {
 	b := &r.backgrounds[metric]
-	return b.worse > 0 || (b.seen == 0 && b.repeated > 1)
+	return b.worse > 0 || (len(b.known) == 0 && b.repeated > 1)
 }
 
 func (r *Release) withdraw(at time.Time, d *Decision, symptom string) {
 	in := r.incident
 	s := &r.suspects[in.metric]
+	chance := s.chance() / r.stricter()
 	switch {
-	case s.cycles == 1 && s.chance() <= atOnce, s.cycles > 1 && s.chance() <= coincidence,
-		s.cycles >= mostCycles && s.chance() <= unlikely:
+	case s.cycles == 1 && chance <= atOnce, s.cycles > 1 && chance <= coincidence,
+		s.cycles >= mostCycles && chance <= unlikely,
+		r.backgrounds[in.metric].chance() <= tooOften:
 		r.change(d, at, StatusRolledBack, r.state.Step,
 			"the whole service degrades each time the new variation is served: "+symptom)
 	default:
@@ -286,10 +309,16 @@ func (r *Release) quiet(at time.Time, d *Decision) {
 	needed := min(in.served, firstQuiet)
 	if s.cycles > 0 {
 		needed = min(max(quietTimes*in.served, time.Duration(s.cycles)*leastQuiet), longestQuiet)
-		needed = max(needed, min(time.Duration(slower*float64(s.pace())), max(r.plan.MaxStepDuration, longestQuiet)))
+		if !in.met {
+			needed = max(needed, min(time.Duration(slower*float64(s.pace())), max(r.plan.MaxStepDuration, longestQuiet)))
+		}
+	}
+	if s.cycles > 0 { // an incident that comes regularly must not stay in step with the trials
+		needed += time.Duration(r.dice() * float64(needed))
 	}
 	b := &r.backgrounds[in.metric]
-	if after := r.stopped(); b.now == nil && b.seen <= in.known && !in.returned && after.proven(at.Sub(in.start)) {
+	after, alone := r.stopped(), b.now == nil && len(b.known) <= in.known && !in.returned
+	if alone && after.proven(at.Sub(in.start), r.stricter()) {
 		r.change(d, at, StatusRolledBack, r.state.Step,
 			"the whole service degrades each time the new variation is served, and recovers without it: "+
 				h.describe(h.before()+in.peak))
@@ -313,6 +342,22 @@ func (r *Release) quiet(at time.Time, d *Decision) {
 	}
 }
 
+// stricter multiplies the chances that undo the release: the proof has to be stronger when the service had such an
+// incident without the new variation.
+func (r *Release) stricter() float64 {
+	in := r.incident
+	if r.backgrounds[in.metric].had(in.peak, max(in.probed.Sub(in.start), 0)) {
+		return hadBefore
+	}
+	return 1
+}
+
+// dice is a number from 0 to 1, the same for all the controllers, that no incident can be in step with.
+func (r *Release) dice() float64 {
+	x := uint64(r.state.Since.Unix()) * 0x9e3779b97f4a7c15 //nolint:gosec // any number
+	return float64((x^x>>32)*0xbf58476d1ce4e5b9>>40) / (1 << 24)
+}
+
 // cameBack is true when the incident of the probe also happens without the new variation. waiting says why it is not
 // known yet.
 func (r *Release) cameBack(at time.Time) (back bool, waiting string) {
@@ -320,19 +365,20 @@ func (r *Release) cameBack(at time.Time) (back bool, waiting string) {
 	b, h := &r.backgrounds[in.metric], r.health[in.metric]
 	switch {
 	case b.usual():
-		in.known = b.seen + 1
+		in.met = true
+		in.known = len(b.known) + 1
 		return false, "the service has such incidents without the new variation too"
 	case b.now != nil && b.now.idle:
 		if at.Sub(b.now.start) < min(r.plan.MaxStepDuration, longestProbes*r.plan.Probe) {
 			return false, "the incident came back without the new variation, measuring how long it lasts"
 		}
 		return true, ""
-	case b.now == nil && b.seen > in.known:
-		if b.like(in.peak, in.probed.Sub(in.start)) {
+	case b.now == nil && len(b.known) > in.known:
+		if b.had(in.peak, in.probed.Sub(in.start)) {
 			return true, ""
 		}
 		in.returned = in.returned || in.known == 0
-		in.known = b.seen // the service has incidents, but this one was worse
+		in.known = len(b.known) // the service has incidents, but this one was worse
 		return false, "the service has incidents without the new variation too, but smaller ones"
 	}
 	return h.symptom() != "" && h.excess() >= returned*in.peak, ""
@@ -383,7 +429,7 @@ func (r *Release) adopt(next State) {
 		}
 		r.suspects[in.metric] = r.stopped()
 		in.over = r.last
-	case r.backgrounds[in.metric].seen > in.known:
+	case len(r.backgrounds[in.metric].known) > in.known:
 		// This is what the service does without the new variation. It does not clear what is worse than that.
 		r.suspects[in.metric].contradicted()
 		r.incident = nil
@@ -430,7 +476,8 @@ func (r *Release) adoptProbe(next State) {
 	}
 	r.goesOn(r.last)
 	in.probed, in.cured, in.lastBad, in.sick, in.halfway = r.last, time.Time{}, time.Time{}, time.Time{}, 0
-	in.known, in.returned = r.backgrounds[in.metric].seen, false
+	in.known, in.returned = len(r.backgrounds[in.metric].known), false
+	in.met = false
 	if r.proposed.excess > 0 {
 		in.excess = r.proposed.excess
 	}

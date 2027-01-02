@@ -35,6 +35,8 @@ func main() {
 	tough := flag.Bool("tough", false, "draw the catalogue of what is easy to blame or to miss")
 	recurring := flag.Bool("recurring", false, "draw the catalogue of services that have incidents all the time")
 	slow := flag.Bool("slow", false, "draw the catalogue of services whose health changes slowly")
+	spells := flag.Bool("spells", false, "draw the catalogue of harm and incidents that come and go, use -baseline 8m")
+	withdrawal := flag.Duration("withdrawal", 0, "how late a lower percentage is served")
 	steps := flag.String("steps", "", "percentages, separated by commas")
 	baseline := flag.Duration("baseline", 0, "how long the service is watched before the first step")
 	relays := flag.Int("relays", 1, "number of controllers that run the release")
@@ -54,39 +56,46 @@ func main() {
 
 	setup := sim.Setup{Steps: percentages(*steps), StepDuration: *step, Baseline: *baseline, PerUser: *perUser,
 		Scrape: *scrape, Relays: *relays, Restart: *restart, Skew: *skew, Dies: *dies,
-		RestartEvery: *restartEvery, Unnamed: *unnamed, UnnamedEvery: *unnamedEvery}.WithDefaults()
+		RestartEvery: *restartEvery, Unnamed: *unnamed, UnnamedEvery: *unnamedEvery, Withdrawal: *withdrawal}.WithDefaults()
 	var jobs []job
+	families := func(harmless, faults []string, healthyOf, faultyOf func(*rand.Rand, string) sim.Scenario) {
+		jobs = drawFamilies(harmless, healthyOf, *healthy, 1, *seed)
+		jobs = append(jobs, drawFamilies(faults, faultyOf, *faulty*len(faults), 2, *seed)...)
+	}
 	switch {
 	case *scenarios != "":
 		jobs = readJobs(*scenarios, *seed)
 	case *recurring:
-		jobs = drawFamilies(sim.RecurringHarmless, sim.RecurringHealthy, *healthy, 1, *seed)
-		n := *faulty * len(sim.RecurringFaults)
-		jobs = append(jobs, drawFamilies(sim.RecurringFaults, sim.RecurringFaulty, n, 2, *seed)...)
+		families(sim.RecurringHarmless, sim.RecurringFaults, sim.RecurringHealthy, sim.RecurringFaulty)
 	case *slow:
-		jobs = drawFamilies(sim.SlowHarmless, sim.SlowHealthy, *healthy, 1, *seed)
-		n := *faulty * len(sim.SlowFaults)
-		jobs = append(jobs, drawFamilies(sim.SlowFaults, sim.SlowFaulty, n, 2, *seed)...)
+		families(sim.SlowHarmless, sim.SlowFaults, sim.SlowHealthy, sim.SlowFaulty)
+	case *spells:
+		families(sim.SpellsHarmless, sim.SpellsFaults, sim.SpellsHealthy, sim.SpellsFaulty)
 	default:
 		jobs = drawJobs(*harsh, *people, *tough, *healthy, *faulty, *seed)
 	}
 	results := run(jobs, setup, *policy, *limit)
 	report(jobs, results, *verbose)
-	if *drawn != "" {
-		all := make([]sim.Scenario, 0, len(jobs))
-		for _, j := range jobs {
-			all = append(all, j.scenario)
-		}
-		write(*drawn, all)
-	}
+	writeScenarios(*drawn, jobs)
 	write(*out, results)
+}
+
+func writeScenarios(file string, jobs []job) {
+	all := make([]sim.Scenario, 0, len(jobs))
+	for _, j := range jobs {
+		all = append(all, j.scenario)
+	}
+	write(file, all)
 }
 
 func write(file string, what any) {
 	if file == "" {
 		return
 	}
-	raw, _ := json.Marshal(what)
+	raw, err := json.Marshal(what)
+	if err != nil {
+		panic(err)
+	}
 	if err := os.WriteFile(file, raw, 0o600); err != nil {
 		panic(err)
 	}

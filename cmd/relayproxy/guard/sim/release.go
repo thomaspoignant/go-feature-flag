@@ -45,7 +45,7 @@ func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration,
 	w.PerUser = setup.PerUser
 	res := Result{Scenario: s.Name, Harmful: s.Harmful}
 	pipe := pipeline{setup: setup, lag: int(math.Round(float64(setup.Lag) / float64(setup.Tick)))}
-	flag := served{propagation: setup.Propagation}
+	flag := served{propagation: setup.Propagation, withdrawal: setup.Withdrawal}
 	var first, last time.Time
 	stopped := false
 	for at := Epoch; at.Sub(Epoch) < limit; at = at.Add(setup.Tick) {
@@ -97,6 +97,7 @@ func Run(s Scenario, setup Setup, p Policy, seed uint64, limit time.Duration,
 // served is the percentage that the application gets, some time after it is decided.
 type served struct {
 	propagation        time.Duration
+	withdrawal         time.Duration // the same for a lower percentage
 	percentage, wanted float64
 	pending            []applied
 	start              time.Time
@@ -126,8 +127,14 @@ func (f *served) want(at time.Time, percentage float64) (changed bool) {
 	if percentage == f.wanted {
 		return false
 	}
+	after := f.propagation
+	if percentage < f.wanted {
+		after = f.withdrawal
+	}
 	f.wanted = percentage
-	f.pending = append(f.pending, applied{at.Add(f.propagation), percentage})
+	// whoever is late reads the last version of the file
+	f.pending = slices.DeleteFunc(f.pending, func(a applied) bool { return !a.at.Before(at.Add(after)) })
+	f.pending = append(f.pending, applied{at.Add(after), percentage})
 	return true
 }
 

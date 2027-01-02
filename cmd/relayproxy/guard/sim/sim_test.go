@@ -199,6 +199,7 @@ func TestCatalogues(t *testing.T) {
 	}{
 		{sim.RecurringHarmless, sim.RecurringFaults, sim.RecurringHealthy, sim.RecurringFaulty},
 		{sim.SlowHarmless, sim.SlowFaults, sim.SlowHealthy, sim.SlowFaulty},
+		{sim.SpellsHarmless, sim.SpellsFaults, sim.SpellsHealthy, sim.SpellsFaulty},
 	} {
 		for range 10 {
 			for _, family := range c.harmless {

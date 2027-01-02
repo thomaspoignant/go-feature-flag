@@ -325,3 +325,96 @@ func TestAServiceThatDegradesSlowly(t *testing.T) {
 		})
 	}
 }
+
+// The harm of a release can come and go like an incident does. An outage before the release, or other incidents, do not
+// excuse it.
+func TestHarmInSpells(t *testing.T) {
+	during := func(second, from, lasts int, errors float64) float64 {
+		if second >= from && second < from+lasts {
+			return errors
+		}
+		return 0
+	}
+	tests := []struct {
+		name string
+		// what happens without the release, and what it adds from 25% on
+		service, harm func(second int) float64
+	}{
+		{"after an outage", func(second int) float64 {
+			return during(second, 60, 180, 0.5)
+		}, func(second int) float64 {
+			return during(second%200, 0, 90, 0.4)
+		}},
+		{"after a long outage and a deep one", func(second int) float64 {
+			return during(second, 30, 250, 0.06) + during(second, 400, 15, 0.6)
+		}, func(second int) float64 {
+			return during(second%200, 0, 90, 0.4)
+		}},
+		{"more often than the service does", func(second int) float64 {
+			return during(second%300, 200, 20, 0.4)
+		}, func(second int) float64 {
+			return during(second%60, 0, 20, 0.4)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			undone := 0
+			for phase := range 6 {
+				p := testPlan()
+				p.StepDuration, p.Baseline = 2*time.Minute, 8*time.Minute
+				d := newDriver(p, engine.State{}, healthyService())
+				second := 0
+				d.before = func(percentage float64) {
+					second++
+					shared := tt.service(second)
+					if percentage >= 25 {
+						shared = math.Max(shared, tt.harm(second+phase*30))
+					}
+					d.service.errors = [2]float64{0.01 + shared, 0.01 + shared}
+				}
+				d.until(final, 90*time.Minute)
+				assert.NotEqual(t, engine.StatusCompleted, d.release.State().Status, "+%ds", 30*phase)
+				if d.release.State().Status == engine.StatusRolledBack {
+					undone++
+				}
+			}
+			assert.GreaterOrEqual(t, undone, 4)
+		})
+	}
+}
+
+// A probe says nothing as long as some relays still serve the new variation.
+func TestTheWithdrawalIsLate(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		late  int // seconds
+		ends  engine.Status
+		waits string
+	}{
+		{"at once", 1, engine.StatusRolledBack, ""},
+		{"minutes", 300, engine.StatusRolledBack, "some users still get it"},
+		{"never", 1e6, engine.StatusProbing, "some users still get it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := healthyService()
+			r := engine.NewRelease(testPlan(), engine.State{}, time.Second)
+			served, pending, waited := 0.0, 0, ""
+			for second := range 3600 {
+				wanted := r.State().Percentage
+				if pending++; wanted >= served || pending >= tt.late {
+					served, pending = wanted, 0
+				}
+				s.errors = [2]float64{0.01 + at25(served, 0.3), 0.01 + at25(served, 0.3)}
+				d := r.Tick(s.observe(epoch.Add(time.Duration(second)*time.Second), served))
+				if d.Change {
+					r.Commit(d.Next)
+				}
+				if r.State().Status == engine.StatusProbing && served > 0 && pending > 30 {
+					waited = d.Waiting
+				}
+			}
+			assert.Equal(t, tt.ends, r.State().Status, r.State().Reason)
+			assert.Contains(t, waited, tt.waits)
+		})
+	}
+}

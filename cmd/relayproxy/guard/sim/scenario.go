@@ -54,6 +54,8 @@ type Effect struct {
 	// At is counted from the first exposed user, Duration 0 lasts forever.
 	At       Duration `json:"at"`
 	Duration Duration `json:"duration"`
+	// FromStart counts At from the start of the observation instead, before anybody gets the new variation.
+	FromStart bool `json:"fromStart,omitempty"`
 	// Ramp is the time the effect takes to reach its full size.
 	Ramp Duration `json:"ramp"`
 	// Both hits the two variations (an incident that the release does not cause).
@@ -67,6 +69,8 @@ type Effect struct {
 	Buildup  Duration `json:"buildup,omitempty"`
 	Recovery Duration `json:"recovery,omitempty"`
 	Lasting  float64  `json:"lasting,omitempty"`
+	// Echo is when the effect is felt a second time, half as strong, counted from its cause: the retries of what failed.
+	Echo Duration `json:"echo,omitempty"`
 	// Period repeats the effect: it starts again that long after it started. Duration is how long it lasts each time.
 	Period Duration `json:"period,omitempty"`
 	// Jitter delays each repetition by up to this share of the rest of the period, 0 is regular.
@@ -124,6 +128,8 @@ type Setup struct {
 	Scrape time.Duration `json:"scrape"`
 	// Propagation is the time between a decision and the last evaluation of the previous percentage.
 	Propagation time.Duration `json:"propagation"`
+	// Withdrawal is the same for a lower percentage, when some relays read the flag file late. Default: Propagation
+	Withdrawal time.Duration `json:"withdrawal"`
 	// PerUser is true when the telemetry comes from traces that carry the user, false for plain counters.
 	PerUser bool `json:"perUser"`
 	// Relays is how many controllers run the release and share the flag file. Default: 1
@@ -159,6 +165,9 @@ func (s Setup) WithDefaults() Setup {
 	}
 	if s.Propagation == 0 {
 		s.Propagation = 2 * time.Second
+	}
+	if s.Withdrawal == 0 {
+		s.Withdrawal = s.Propagation
 	}
 	return s
 }
