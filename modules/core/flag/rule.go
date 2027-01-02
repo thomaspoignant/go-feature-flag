@@ -240,13 +240,28 @@ func (r *Rule) EvaluateProgressiveRollout(
 
 // EvaluatePercentageRollout is evaluating the percentage rollout for the rule.
 func (r *Rule) EvaluatePercentageRollout(key, flagName string) (string, error) {
+	percentages := r.GetPercentages()
+
+	// we need to sort the names to be sure we are constantly affecting the users to the same bucket.
+	// Map are not ordered in GO, so we have to order the variationNames to be able to compute the same numbers for the
+	// buckets every time we are in this function.
+	var buf [16]string
+	names := buf[:0]
+	for k := range percentages {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+
+	// The sum is computed in the order of the sorted names and not in the order of the map, because adding the same
+	// floats in another order can give another result (33.3 + 33.3 + 33.4 is 100 or 99.99999999999999), and the
+	// size of the hash space must be the same every time a user is evaluated.
 	m := 0.0
-	for _, percentage := range r.GetPercentages() {
-		m += percentage
+	for _, name := range names {
+		m += percentages[name]
 	}
 	maxPercentage := uint32(m * PercentageMultiplier)
 	hashID := utils.BuildHash(flagName, key, maxPercentage)
-	variationName, err := r.getVariationFromPercentage(hashID)
+	variationName, err := getVariationFromPercentage(percentages, names, hashID)
 	if err != nil {
 		return "", err
 	}
@@ -325,28 +340,28 @@ func (r *Rule) getVariationFromProgressiveRollout(
 	return "", fmt.Errorf("error in the progressive rollout, missing params")
 }
 
-func (r *Rule) getVariationFromPercentage(hash uint32) (string, error) {
-	percentage := r.GetPercentages()
-
-	// we need to sort the names to be sure we are constantly affecting the users to the same bucket.
-	// Map are not ordered in GO, so we have to order the variationNames to be able to compute the same numbers for the
-	// buckets every time we are in this function.
-	var buf [16]string
-	names := buf[:0]
-	for k := range percentage {
-		names = append(names, k)
-	}
-	slices.Sort(names)
-
+// getVariationFromPercentage returns the variation of the bucket that contains the hash.
+// names are the names of the variations in percentages, sorted.
+func getVariationFromPercentage(percentages map[string]float64, names []string, hash uint32) (string, error) {
 	// HACK: we are iterating in reverse order to support the legacy format of the flags (before 1.0.0) and to be sure
 	// to always have "True" before "False"
 	start := float64(0)
+	last := -1
 	for i := len(names) - 1; i >= 0; i-- {
-		end := start + (percentage[names[i]] * PercentageMultiplier)
+		end := start + (percentages[names[i]] * PercentageMultiplier)
 		if uint32(start) <= hash && uint32(end) > hash {
 			return names[i], nil
 		}
+		if uint32(end) > uint32(start) {
+			last = i
+		}
 		start = end
+	}
+	// The hash is lower than the sum of the percentages, but the buckets are added one by one and the float precision
+	// can make the last one end just below this sum (2.6 + 32.3 + 65.1 is 100, but the 3 buckets end at 99999 and
+	// not at 100000). A hash above all the buckets is in this gap, so it belongs to the last bucket.
+	if last >= 0 && hash >= uint32(start) {
+		return names[last], nil
 	}
 	return "", fmt.Errorf("impossible to find the variation")
 }

@@ -933,3 +933,31 @@ func TestRule_MergeRules(t *testing.T) {
 		})
 	}
 }
+
+func TestRule_EvaluatePercentageRollout_SameVariationOnEveryEvaluation(t *testing.T) {
+	// 33.3 + 33.3 + 33.4 is 100 or 99.99999999999999 depending on the order of the sum.
+	rule := flag.Rule{Percentages: &map[string]float64{"A": 33.3, "B": 33.3, "C": 33.4}}
+	for i := range 200 {
+		key := fmt.Sprintf("user-%d", i)
+		want, err := rule.EvaluatePercentageRollout(key, "my-flag")
+		assert.NoError(t, err)
+		for range 50 {
+			got, err := rule.EvaluatePercentageRollout(key, "my-flag")
+			assert.NoError(t, err)
+			if !assert.Equal(t, want, got, "%s does not always get the same variation", key) {
+				return
+			}
+		}
+	}
+}
+
+func TestRule_EvaluatePercentageRollout_HashAboveLastBucket(t *testing.T) {
+	// 2.6 + 32.3 + 65.1 is 100, so the hash of this user is 99999 out of 100000,
+	// but the 3 buckets added one by one end at 99999.
+	rule := flag.Rule{Percentages: &map[string]float64{"A": 2.6, "B": 32.3, "C": 65.1}}
+	for range 50 {
+		got, err := rule.EvaluatePercentageRollout("user-32873", "my-flag")
+		assert.NoError(t, err)
+		assert.Equal(t, "A", got)
+	}
+}
