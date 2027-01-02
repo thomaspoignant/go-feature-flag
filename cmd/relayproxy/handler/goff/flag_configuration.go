@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"time"
 
 	"github.com/labstack/echo/v5"
 	ffclient "github.com/thomaspoignant/go-feature-flag"
@@ -68,6 +67,7 @@ type FlagConfigurationResponse struct {
 // @Success     304 {string} string "Etag: \"117-0193435c612c50d93b798619d9464856263dbf9f\""
 // @Failure     400 {object}  FlagConfigurationResponse "Invalid request, or API key not linked to a flag set"
 // @Failure     500 {object}  modeldocs.HTTPErrorDoc "Internal server error"
+// @Failure     503 {object}  FlagConfigurationResponse "The flag configuration has not been loaded yet"
 // @Router      /v1/flag/configuration [post]
 func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 	h.metrics.IncFlagConfigurationCall()
@@ -104,6 +104,16 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 		return httpErr
 	}
 
+	// The refresh date is zero until the first successful load, from a retriever or from the persisted file.
+	// It is read before the flags: once it is set, the flags always come from a loaded configuration.
+	refreshDate := flagset.GetCacheRefreshDate()
+	if refreshDate.IsZero() {
+		return c.JSON(http.StatusServiceUnavailable, FlagConfigurationResponse{
+			ErrorCode:    FlagConfigErrorRetrievingFlags,
+			ErrorDetails: "the flag configuration has not been loaded yet",
+		})
+	}
+
 	flags, err := flagsForConfiguration(flagset, reqBody.Flags, includeParents)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, FlagConfigurationResponse{
@@ -113,9 +123,7 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 	}
 
 	span.SetAttributes(attribute.Int("flagConfiguration.configurationSize", len(flags)))
-	c.Response().Header().
-		Set(echo.HeaderLastModified, flagset.GetCacheRefreshDate().
-			Format(time.RFC1123))
+	c.Response().Header().Set(echo.HeaderLastModified, refreshDate.UTC().Format(http.TimeFormat))
 	return c.JSON(
 		http.StatusOK,
 		FlagConfigurationResponse{

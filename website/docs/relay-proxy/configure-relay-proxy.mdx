@@ -163,6 +163,8 @@ By default, the **relay proxy** will crash if it is not able to retrieve the fla
 
 If you don't want your relay proxy to crash, you can set `startWithRetrieverError` to true. Until the flag is retrievable the relay proxy will only answer with default values.
 
+During this time, `POST /v1/flag/configuration` answers with a `503`, so that the providers evaluating the flags in-process keep the configuration they already have. If a configuration is available in [`persistentFlagConfigurationFile`](#persistentflagconfigurationfile), the relay proxy serves it instead.
+
 - option name: `startWithRetrieverError`
 - type: **boolean**
 - default: **`false`**

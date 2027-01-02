@@ -975,6 +975,10 @@ paths:
           description: Internal server error
           schema:
             $ref: '#/definitions/modeldocs.HTTPErrorDoc'
+        "503":
+          description: The flag configuration has not been loaded yet
+          schema:
+            $ref: '#/definitions/controller.FlagConfigurationResponse'
       security:
       - ApiKeyAuth: []
       - XApiKeyAuth: []

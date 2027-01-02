@@ -42,6 +42,13 @@ func testConfig(t *testing.T) *config.Config {
 // it is started in its own goroutine and serves the endpoints the API server no longer has.
 func startTestServer(t *testing.T, conf *config.Config) string {
 	t.Helper()
+	baseURL, _ := startTestServerWithManager(t, conf)
+	return baseURL
+}
+
+// startTestServerWithManager is startTestServer for the tests that also refresh the flag sets themselves.
+func startTestServerWithManager(t *testing.T, conf *config.Config) (string, service.FlagsetManager) {
+	t.Helper()
 	log := newTestLogger(t)
 
 	metricsV2, err := metric.NewMetrics()
@@ -66,7 +73,7 @@ func startTestServer(t *testing.T, conf *config.Config) string {
 		waitForServer(t, fmt.Sprintf("http://localhost:%d", monitoringPort))
 	}
 	waitForServer(t, baseURL)
-	return baseURL
+	return baseURL, flagsetManager
 }
 
 // doRequest performs a request with the given headers and returns the response, the body being
