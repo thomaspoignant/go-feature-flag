@@ -41,7 +41,8 @@ var guardedFields = map[string]map[string]string{
 		"traces":    "Read the metric from the OpenTelemetry traces received by the relay proxy instead of Prometheus.",
 		"tolerance": "Relative degradation accepted, 0.5 accepts 50% more. Default: 0.5 for errors, 0.2 for latency, 0.15 for conversion.",
 		"minChange": "Smallest absolute change of the rate worth a rollback. Default: 0.005 for errors, 0.02 for latency. Ignored for conversion.",
-		"delay":     "Time ignored after each step, for outcomes that come long after the evaluation. Only for conversion. Default: 30s.",
+		"delay": "Time in which at least 9 conversions out of 10 are reported, ignored after each step. " +
+			"Only for conversion. Leave it out if you do not know it: 30s is then ignored after each step.",
 	},
 	"GuardedTraces": {
 		"service":   "Only consider the spans of this service.",

@@ -1,6 +1,7 @@
 package sim_test
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -66,4 +67,53 @@ func TestOrdinaryAndSilentReleases(t *testing.T) {
 			assert.GreaterOrEqual(t, undone, harmful*3/4, c.name)
 		}
 	}
+}
+
+// A release that makes a part of the requests of both variations hang is not harmless because they are alike.
+func TestBothSilentIsUndone(t *testing.T) {
+	slow(t)
+	for _, family := range []string{"both silent", "both silent at times"} {
+		for _, traces := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, traces %t", family, traces), func(t *testing.T) {
+				r, undone, completed := rand.New(rand.NewPCG(5, 5)), 0, 0
+				for seed := range uint64(12) {
+					setup := sim.Setup{PerUser: traces}
+					res := sim.Run(sim.SilencesFaulty(r, family), setup, sim.NewGuarded(setup), seed, time.Hour, nil)
+					if res.RolledBack {
+						undone++
+					} else if res.Completed {
+						completed++
+					}
+				}
+				assert.GreaterOrEqual(t, undone, 9)
+				assert.LessOrEqual(t, completed, 2)
+			})
+		}
+	}
+}
+
+// The delay of the plan helps to find the lost sales, and a wrong one does not undo the harmless releases.
+func TestTheDelayOfThePlan(t *testing.T) {
+	slow(t)
+	run := func(s sim.Scenario, seed uint64, times float64) sim.Result {
+		setup := sim.Setup{Delay: time.Duration(times * float64(s.Service.MostReportedAfter()))}
+		return sim.Run(s, setup, sim.NewGuarded(setup), seed, time.Hour, nil)
+	}
+	r, completed := rand.New(rand.NewPCG(7, 7)), map[float64]int{}
+	for seed := range uint64(16) {
+		s := sim.OrdinaryFaulty(r, "lost sales, late")
+		for _, times := range []float64{0, 1} {
+			if run(s, seed, times).Completed {
+				completed[times]++
+			}
+		}
+	}
+	assert.Less(t, completed[1], completed[0])
+	blamed := 0
+	for seed := range uint64(14) {
+		if run(sim.OrdinaryHealthy(r, sim.OrdinaryHarmless[seed%7]), seed, 0.5).RolledBack {
+			blamed++
+		}
+	}
+	assert.LessOrEqual(t, blamed, 1)
 }

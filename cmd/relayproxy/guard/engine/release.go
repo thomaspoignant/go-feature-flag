@@ -383,7 +383,12 @@ func (r *Release) observe(o Observation) bool {
 				traffic.Control.Total, traffic.Treatment.Total = o.Reports.Control, o.Reports.Treatment
 			}
 			if fresh {
+				m.follow(o.At)
 				m.observeTraffic(o.At, traffic, o.Exposures, ph)
+			}
+			if e := o.Exposures; e != nil {
+				r.health[i].served = !r.exposed.IsZero()
+				r.health[i].observeReports(o.At, e.Control+e.Treatment, traffic.Control.Total+traffic.Treatment.Total)
 			}
 			continue
 		}
@@ -417,7 +422,7 @@ func (r *Release) observe(o Observation) bool {
 func (r *Release) compared(i int, at time.Time, s Sample, ph phase) Sample {
 	m, served := r.monitors[i], r.state.Percentage > 0
 	if m.metric.Kind != KindConversion {
-		if served && !m.mixed(ph) {
+		if served && m.arrived(s, ph) && !m.mixed(ph) {
 			r.checks[i].observe(at, s, r.plan)
 		}
 		return s
@@ -485,6 +490,9 @@ func (r *Release) checkLast(at time.Time, d *Decision) {
 		}
 		d.Change, d.Next = false, r.state
 		d.Waiting = "the new variation looks worse than the old one: " + worse.text
+		if worse.before {
+			return // it may only hold the release: what is left of other steps never fades out otherwise
+		}
 		if c.expired(r.watched, worse.certain, r.longestRefusal(c.metric.Kind)) {
 			for i := range d.Evidence {
 				if d.Evidence[i].Metric == c.metric.Name {
@@ -505,7 +513,8 @@ func (r *Release) worse(i int) difference {
 	case worse.text != "" || !m.luck.known:
 	case c.metric.Kind == KindErrors:
 		if users, proof := m.harmed(); proof > victimsDoubt {
-			return difference{text: c.describe(0, users), counts: users, certain: proof > m.threshold}
+			return difference{text: c.describe(0, users), counts: users, certain: proof > m.threshold,
+				before: !m.harmedNow()}
 		}
 	case c.metric.Kind == KindConversion && c.doubted.known && m.paired(0) && !r.acquitted[i]:
 		return c.difference(m.luck.sums(0)) // it does not go on just because the last minutes were lucky

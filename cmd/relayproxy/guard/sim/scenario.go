@@ -55,6 +55,13 @@ type Service struct {
 	// ConversionSwing is how much its average changes over ConversionPeriod.
 	ConversionSwing  float64  `json:"conversionSwing,omitempty"`
 	ConversionPeriod Duration `json:"conversionPeriod,omitempty"`
+	// ConversionJob is the average time between two runs of the job that reports the conversions, many together, and
+	// ConversionJitter how irregular they are, from 0 to 1. ConversionJobTime is how long a run takes. 0 has no job.
+	ConversionJob     Duration `json:"conversionJob,omitempty"`
+	ConversionJitter  float64  `json:"conversionJitter,omitempty"`
+	ConversionJobTime Duration `json:"conversionJobTime,omitempty"`
+	// ConversionDirect is the share of them that does not wait for the job.
+	ConversionDirect float64 `json:"conversionDirect,omitempty"`
 	// ConversionBefore is true when the visits of before the release convert too.
 	ConversionBefore bool `json:"conversionBefore,omitempty"`
 }
@@ -159,6 +166,8 @@ type Setup struct {
 	Skew time.Duration `json:"skew"`
 	// Dies is when the first controller stops for good, counted from the first probe. 0 never does.
 	Dies time.Duration `json:"dies"`
+	// Delay is the one of the conversions in the plan. 0 does not say it.
+	Delay time.Duration `json:"delay"`
 	// FalseRollback is passed to the plan.
 	FalseRollback float64 `json:"falseRollback"`
 }
@@ -194,7 +203,7 @@ func (s Setup) Plan() engine.Plan {
 		Metrics: []engine.MetricPlan{
 			{Name: metricErrors, Kind: engine.KindErrors},
 			{Name: metricLatency, Kind: engine.KindLatency},
-			{Name: metricConversion, Kind: engine.KindConversion},
+			{Name: metricConversion, Kind: engine.KindConversion, Delay: s.Delay},
 		},
 	}.WithDefaults()
 }

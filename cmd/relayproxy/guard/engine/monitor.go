@@ -91,7 +91,9 @@ type monitor struct {
 	lag    lag
 	cohort cohort
 	sales  sales
-	power  float64 // the evidence expected so far if lostConversions were lost
+	// reached is true when the percentage of the step is really served.
+	reached bool
+	power   float64 // the evidence expected so far if lostConversions were lost
 
 	luck luck
 	// victims is only for the errors, since the step that began at stepped
@@ -144,6 +146,9 @@ func newMonitor(plan Plan, m MetricPlan, tick time.Duration, nbMonitors int) *mo
 	case KindConversion:
 		add([]float64{2, 5, 50}, conversionTemper)
 		out.details[0] = "conversions"
+		if !m.guessed {
+			out.sales.delay = m.Delay.Seconds()
+		}
 	case kindTraffic:
 		add([]float64{4, 15, 300}, silentTemper)
 		add([]float64{2, 6, 300}, exposedTemper)
@@ -164,22 +169,21 @@ func (m *monitor) step() {
 		d.step()
 	}
 	m.luck.step()
-	m.victims.step(m.proof(m.victims.tally().fresh))
+	m.reached = false
+	m.victims.step(m.balance(m.victims.tally()))
 	m.stepped = m.last
 	m.sales.step(m.last)
 }
 
 func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	if s.Control.Total+s.Treatment.Total > 0 {
-		if !m.fresh.IsZero() {
-			m.arrivals.add(at.Sub(m.fresh))
-		}
-		m.fresh = at
+		m.follow(at)
 	}
 	m.last = at
 	m.luck.check(at, s, m.plan.MaxStepDuration)
 	m.crowd.observe(s, ph, ph.sinceStep >= m.plan.Settle && !m.plan.IgnoreTraffic)
 	mixed := m.mixed(ph)
+	m.arrived(s, ph)
 	switch m.metric.Kind {
 	case KindErrors:
 		if since := m.sinceChange(ph); since > 0 {
@@ -196,6 +200,14 @@ func (m *monitor) observe(at time.Time, s Sample, ph phase) {
 	case KindConversion:
 		m.observeConversion(at, s, ph)
 	}
+}
+
+// follow learns how often the telemetry comes.
+func (m *monitor) follow(at time.Time) {
+	if !m.fresh.IsZero() {
+		m.arrivals.add(at.Sub(m.fresh))
+	}
+	m.fresh = at
 }
 
 // mixed is true when a scrape can cover a change of the percentage: the outcomes of the two variations do not come from
@@ -351,7 +363,7 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 	if m.cuts != nil && ph.sinceStep >= m.plan.Settle && !m.mixed(ph) {
 		m.cross(s, ph, 1+len(m.cuts), m.slowness)
 	}
-	since := m.sinceChange(ph)
+	since, arrived := m.sinceChange(ph), m.arrived(s, ph)
 	s = lately(s, since)
 	if m.cuts == nil || ph.sinceStart < m.plan.WarmUp || since == 0 ||
 		len(s.Control.Buckets) != len(m.bounds) || len(s.Treatment.Buckets) != len(m.bounds) {
@@ -372,7 +384,26 @@ func (m *monitor) observeLatency(at time.Time, s Sample, ph phase) {
 		}
 		m.detectors[i].observe(at, all[1+i], tolerated)
 	}
-	m.luck.observe(s.Users, all, m.slowness, m.quiet())
+	if arrived {
+		m.luck.observe(s.Users, all, m.slowness, m.quiet())
+	}
+}
+
+// arrived is true once the services serve the new percentage. They read it a few seconds after the decision, and an
+// incident that starts or stops then would be compared with the seconds where the other variation was served.
+func (m *monitor) arrived(s Sample, ph phase) bool {
+	if m.reached || (s.Control.Total+s.Treatment.Total == 0 && ph.sinceStep < m.plan.Settle) {
+		return m.reached
+	}
+	share, middle := s.Treatment.Total/(s.Control.Total+s.Treatment.Total), (ph.before+ph.percentage)/200
+	m.reached = ph.sinceStep >= m.plan.Settle || (share <= middle && ph.percentage < ph.before) ||
+		(share >= middle && share > 0 && ph.percentage >= ph.before)
+	if m.reached {
+		for _, d := range m.detectors {
+			d.close() // the outcomes of the other percentage
+		}
+	}
+	return m.reached
 }
 
 // slowness is how slow an outcome is: the logarithm of its duration, then 1 for each cut that it exceeds.

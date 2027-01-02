@@ -29,8 +29,11 @@ type MetricPlan struct {
 	Tolerance float64
 	// MinChange is the smallest absolute degradation worth a rollback, 0.005 ignores less than half a point.
 	MinChange float64
-	// Delay is ignored after each step, for outcomes that come long after the exposure.
+	// Delay is ignored after each step, for outcomes that come long after the exposure. At least 9 conversions out of 10
+	// must come sooner: this is what tells the lost ones from the late ones. 0 when it is not known.
 	Delay time.Duration
+	// guessed is true when Delay is a default: nobody said how late the conversions are.
+	guessed bool
 }
 
 // Plan describes a release. The zero value of every optional field has a default, see WithDefaults.
@@ -95,6 +98,7 @@ func (p Plan) WithDefaults() Plan {
 			setDefault(&m.MinChange, 0.02)
 		case KindConversion:
 			setDefault(&m.Tolerance, 0.15)
+			m.guessed = m.guessed || m.Delay == 0
 			setDefault(&m.Delay, 30*time.Second)
 		}
 	}

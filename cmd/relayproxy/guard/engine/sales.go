@@ -18,6 +18,8 @@ type sales struct {
 	blocks  []saleBlock
 	steps   []time.Time // when the percentage changed
 	rate    float64     // visits per second at the beginning
+	delay   float64     // seconds after which few conversions come, 0 when nobody knows
+	tails   []float64   // for each lag, the share of the conversions that come after the delay
 
 	harmless fit
 	lost     fit
@@ -25,6 +27,7 @@ type sales struct {
 	value    float64   // the evidence of a loss
 	counts   Counts    // the visits that convert since then, and their conversions
 	power    float64   // the evidence expected if lostConversions were lost
+	batch    float64   // how many conversions come together, at least 1
 }
 
 // saleBlock is a few seconds: the conversions, and the visits that they come from for each lag.
@@ -56,6 +59,10 @@ const (
 	luckyFit = 2.5
 	// fitRounds is how many times a fit gets better for each block, fitMore when its evidence is about to matter.
 	fitRounds, fitMore = 6, 200
+	// mostLate is how many conversions can come after the delay that the plan says.
+	mostLate = 0.1
+	// leastBatch is how many conversions have to come together to count as one: less than that is often chance.
+	leastBatch = 3
 	// mostKept is how many times more the new variation can sell.
 	mostKept = 10
 )
@@ -79,6 +86,44 @@ func (f *lagFilter) spread(in Counts, seconds float64) Counts {
 	return in
 }
 
+// tail is the share that takes longer than a time.
+func (f *lagFilter) tail(seconds float64) float64 {
+	if f.mean == 0 {
+		return 0
+	}
+	term, out := math.Exp(-seconds/f.mean), 0.0
+	for i := range f.stages {
+		out += term
+		term *= seconds / f.mean / float64(i+1)
+	}
+	return out
+}
+
+// limit makes the lags agree with the delay of the plan: the long ones weigh less.
+func (s *sales) limit(weights []float64) {
+	var short, long, shortTail, longTail float64
+	for i, w := range weights {
+		if s.tails[i] <= mostLate {
+			short, shortTail = short+w, shortTail+w*s.tails[i]
+		} else {
+			long, longTail = long+w, longTail+w*s.tails[i]
+		}
+	}
+	if s.delay == 0 || shortTail+longTail <= mostLate {
+		return
+	}
+	average := shortTail / short
+	less := (mostLate - average) / (longTail - long*average)
+	more := (1 - less*long) / short
+	for i := range weights {
+		if s.tails[i] <= mostLate {
+			weights[i] *= more
+		} else {
+			weights[i] *= less
+		}
+	}
+}
+
 // start assumes that the visits came like this for ever.
 func (s *sales) start(in Counts, seconds float64) {
 	s.rate = (in.ControlTotal + in.TreatmentTotal) / seconds
@@ -94,11 +139,17 @@ func (s *sales) start(in Counts, seconds float64) {
 			f.stages[i] = in.scale(f.mean / seconds)
 		}
 	}
+	s.tails = s.tails[:0]
+	for i := range s.lags {
+		s.tails = append(s.tails, s.lags[i].tail(s.delay))
+	}
+	s.tails = append(s.tails, 1)
 	for _, f := range []*fit{&s.harmless, &s.lost} {
 		f.weights, f.kept = make([]float64, len(s.lags)+1), 1
 		for i := range f.weights {
 			f.weights[i] = 1 / float64(len(f.weights))
 		}
+		s.limit(f.weights)
 	}
 }
 
@@ -218,6 +269,7 @@ func (s *sales) improve(f *fit, from int, low, high float64, rounds int) float64
 		for j := range f.weights {
 			f.weights[j] = max(f.weights[j]/sum, 1e-7) // it can come back
 		}
+		s.limit(f.weights)
 		if lostDown > 0 {
 			f.kept = within(lostUp/lostDown, low, high)
 		}
@@ -249,6 +301,8 @@ func (s *sales) judge(tolerance, temper, enough float64) {
 	if len(s.steps) == 0 {
 		return
 	}
+	s.batch = s.batches()
+	temper *= s.batch
 	harmless := func(rounds int) float64 { return s.improve(&s.harmless, 0, 1-tolerance, mostKept, rounds) }
 	without := harmless(fitRounds)
 	best, from := math.Inf(-1), 0
@@ -270,7 +324,12 @@ func (s *sales) judge(tolerance, temper, enough float64) {
 	}
 	s.lost, s.since = lost, s.blocks[from].from
 	// The time it takes can change during the release, which no mixture explains: the whole service has to tell too.
-	s.value = within((with-without)/temper-luckyFit, 0, enough-leastMoved) + s.moved(tolerance, temper)
+	// With a delay it has less to tell, and not nothing: the delay can be wrong.
+	least := leastMoved
+	if s.delay > 0 {
+		least = leastMovedKnown
+	}
+	s.value = within((with-without)/temper-luckyFit, 0, enough-least) + s.moved(tolerance, temper)
 	s.power = 0
 	tolerated := 1 / (1 - tolerance)
 	for i := range s.blocks {
@@ -290,6 +349,53 @@ func (s *sales) judge(tolerance, temper, enough float64) {
 }
 
 type loss struct{ log, kept float64 }
+
+// batches is how many conversions come together: a job can report the ones of several minutes at once, and then each
+// run of it is one piece of evidence, however many it reports. It is how much the conversions go up and back down from
+// one moment to the next, compared with conversions that come one by one. What goes down and stays there, like a loss,
+// does not count, nor does what a change of the percentage can explain. Several blocks together tell about a run that
+// takes long.
+func (s *sales) batches() float64 {
+	sold, visits := 0.0, 0.0
+	for i := range s.blocks {
+		sold, visits = sold+s.blocks[i].sold(), visits+s.blocks[i].visited()
+	}
+	// what was sold and what was expected until each block
+	more, usual := make([]float64, len(s.blocks)+1), make([]float64, len(s.blocks)+1)
+	for i := range s.blocks {
+		expected := s.blocks[i].visited() * sold / visits
+		more[i+1], usual[i+1] = more[i]+s.blocks[i].sold()-expected, usual[i]+expected
+	}
+	out := 1.0
+	for _, n := range []int{1, 2, 4} {
+		sum, all := 0.0, 0.0
+		for i := 0; i+3*n < len(more); i++ {
+			if s.stepped(s.blocks[i].from, s.blocks[i+3*n-1].at) {
+				continue
+			}
+			a, b, c := more[i+n]-more[i], more[i+2*n]-more[i+n], more[i+3*n]-more[i+2*n]
+			sum -= (b - a) * (c - b)
+			all += usual[i+2*n] - usual[i+n]
+		}
+		if all > 0 {
+			out = math.Max(out, sum/all)
+		}
+	}
+	if out < leastBatch {
+		return 1
+	}
+	return out
+}
+
+// stepped is true when the percentage changed between two times, or so soon before that it still shows.
+func (s *sales) stepped(from, to time.Time) bool {
+	return slices.ContainsFunc(s.steps, func(at time.Time) bool {
+		return at.Before(to) && at.Add(movedSettle).After(from)
+	})
+}
+
+func (b *saleBlock) sold() float64    { return b.old + b.recent }
+func (b *saleBlock) visited() float64 { return b.visits[0].ControlTotal + b.visits[0].TreatmentTotal }
 
 // loss is the best one from a start, for the lags of the harmless explanation.
 func (s *sales) loss(from int, tolerance float64) loss {
@@ -329,6 +435,8 @@ const (
 	mostMoved = 3.0
 	// leastMoved is what the whole service has to prove in any case.
 	leastMoved = 2.5
+	// leastMovedKnown is the same when the plan says how late the conversions are.
+	leastMovedKnown = 1.0
 	// wanders is how much the conversions change for no reason within minutes.
 	wanders = 0.06
 )
@@ -420,7 +528,7 @@ func (s *sales) returning(kept float64) float64 {
 		return 0
 	}
 	back := math.Log(1 - with/all*(1-within(kept, 0, 1)) + neverZero)
-	return back * back / 2 / (conversionTemper*2/sold + 2*wanders*wanders)
+	return back * back / 2 / (conversionTemper*max(s.batch, 1)*2/sold + 2*wanders*wanders)
 }
 
 // compared is what the last check needs: the visits that convert, whatever the time they take, and their conversions.

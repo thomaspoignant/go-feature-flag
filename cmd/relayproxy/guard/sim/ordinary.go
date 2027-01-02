@@ -4,16 +4,24 @@ import (
 	"container/heap"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
 const (
 	lagAtOnce = "at once"
 	lagSoon   = "soon"
+	// lagBatches are sales that a job reports, many together.
+	lagBatches = "batches"
+	// ownIncidents is a service that has short incidents again and again, whoever is served.
+	ownIncidents = "own incidents"
 )
 
 // OrdinaryHarmless are the families of OrdinaryHealthy: when the purchases are reported is what differs the most.
-var OrdinaryHarmless = []string{lagAtOnce, lagSoon, "late", "very late", "two times", "next day", "changing"}
+var OrdinaryHarmless = []string{
+	lagAtOnce, lagSoon, "late", "very late", "two times", "next day", "changing", lagBatches,
+	ownIncidents,
+}
 
 // OrdinaryFaults are the families of harmful releases of OrdinaryFaulty.
 var OrdinaryFaults = []string{
@@ -66,6 +74,13 @@ func OrdinaryService(r *rand.Rand, lag string) Service {
 	case "next day":
 		s.ConversionShape, s.ConversionDelay = ShapeNextDay, seconds(between(r, 5, 60))
 		s.ConversionLater = 0.1 + 0.4*r.Float64()
+	case lagBatches:
+		s.ConversionDelay = seconds(float64(r.IntN(2)) * between(r, 2, 120))
+		s.ConversionJob, s.ConversionJitter = seconds(between(r, 20, 900)), float64(r.IntN(2))*r.Float64()
+		s.ConversionJobTime = seconds(float64(r.IntN(2)) * between(r, 1, 20))
+		s.ConversionDirect = float64(r.IntN(2)) * between(r, 0.1, 0.9)
+	case ownIncidents:
+		s.ConversionDelay = seconds(float64(r.IntN(2)) * between(r, 2, 60))
 	case "changing":
 		s.ConversionDelay = seconds(between(r, 30, 600))
 		s.ConversionSwing, s.ConversionPeriod = 0.3+0.6*r.Float64(), seconds(between(r, 300, 7200))
@@ -81,7 +96,41 @@ func ordinary(r *rand.Rand, lag string) Scenario {
 			Duration: seconds(between(r, 60, 1200)),
 			Ramp:     seconds(between(r, 5, 120)), Traffic: between(r, 0.4, 3)})
 	}
+	if lag == ownIncidents {
+		s.Effects = append(s.Effects, incidents(r)...)
+	}
 	return s
+}
+
+// incidents are short, and come back: by the clock, at any time, or several in a row.
+func incidents(r *rand.Rand) []Effect {
+	e := Effect{Both: true, Duration: seconds(between(r, 4, 60)),
+		Recovery: seconds(float64(r.IntN(2)) * r.Float64() * 15)}
+	kind := r.IntN(3)
+	if kind != 0 {
+		e.Errors = between(r, 0.05, 0.8)
+	}
+	if kind != 1 {
+		e.Slower = between(r, 2, 10)
+	}
+	apart := between(r, 60, 600)
+	if r.Float64() < 0.4 {
+		e.At, e.Period, e.Jitter = seconds(r.Float64()*apart), seconds(apart), float64(r.IntN(2))*r.Float64()*0.5
+		e.Duration = min(e.Duration, e.Period/2)
+		return []Effect{e}
+	}
+	inARow := 1 + r.IntN(2)*r.IntN(5)
+	var out []Effect
+	for at := r.ExpFloat64() * apart; at < longestRelease.Seconds(); at += r.ExpFloat64() * apart * float64(inARow) {
+		for range inARow {
+			next := e
+			next.At = seconds(at)
+			next.Duration = seconds(time.Duration(e.Duration).Seconds() * between(r, 0.6, 1.4))
+			out = append(out, next)
+			at += time.Duration(next.Duration).Seconds() + between(r, 15, 90)
+		}
+	}
+	return out
 }
 
 // OrdinaryHealthy draws a harmless release of a service whose conversions come like a family says.
@@ -138,6 +187,37 @@ func (w *World) reportedAfter(at time.Duration) time.Duration {
 	return time.Duration(out * float64(time.Second))
 }
 
+// reportedAt is when a conversion is reported: by the next run of the job, if there is one.
+func (w *World) reportedAt(at time.Duration) time.Duration {
+	every := time.Duration(w.scenario.Service.ConversionJob)
+	if every == 0 || w.rng.Float64() < w.scenario.Service.ConversionDirect {
+		return at
+	}
+	run := func(n int64) time.Duration {
+		r := rand.New(rand.NewPCG(uint64(every), uint64(n))) //nolint:gosec // a simulation that can be repeated
+		return time.Duration((float64(n) + w.scenario.Service.ConversionJitter*r.Float64()) * float64(every))
+	}
+	n := int64(at/every) - 1
+	for run(n) < at {
+		n++
+	}
+	return run(n) + time.Duration(w.rng.Float64()*float64(w.scenario.Service.ConversionJobTime))
+}
+
+// MostReportedAfter is the time in which 9 conversions out of 10 are reported: the delay that the plan should have.
+func (sv Service) MostReportedAfter() time.Duration {
+	const draws = 4000
+	rng := rand.New(rand.NewPCG(1, 1)) //nolint:gosec // a simulation that can be repeated
+	w := World{scenario: Scenario{Service: sv}, rng: rng}
+	all := make([]time.Duration, draws)
+	for i := range all {
+		at := max(time.Duration(sv.ConversionPeriod), 10*time.Duration(sv.ConversionJob)) * time.Duration(i) / draws
+		all[i] = w.reportedAt(at+w.reportedAfter(at)) - at
+	}
+	slices.Sort(all)
+	return max(all[draws*9/10], 5*time.Second)
+}
+
 // before draws the conversions to come of the visits of before the release was watched.
 func (w *World) before() {
 	sv := w.scenario.Service
@@ -154,13 +234,13 @@ func (w *World) before() {
 	}
 	if sv.ConversionShape == ShapeNextDay { // as many each second during the whole release
 		for range poisson(w.rng, perSecond*sv.ConversionLater*longestRelease.Seconds()) {
-			add(time.Duration(w.rng.Float64() * float64(longestRelease)))
+			add(w.reportedAt(time.Duration(w.rng.Float64() * float64(longestRelease))))
 		}
 	}
-	past := 8 * time.Duration(sv.ConversionDelay)
+	past := 8*time.Duration(sv.ConversionDelay) + 2*time.Duration(sv.ConversionJob)
 	for range poisson(w.rng, perSecond*past.Seconds()) {
 		ago := time.Duration(w.rng.Float64() * float64(past))
-		if after := w.reportedAfter(-ago) - ago; after > 0 && after < longestRelease {
+		if after := w.reportedAt(w.reportedAfter(-ago) - ago); after > 0 && after < longestRelease {
 			add(after)
 		}
 	}

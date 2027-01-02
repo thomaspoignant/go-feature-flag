@@ -49,6 +49,7 @@ type difference struct {
 	latency bool
 	bound   int // for a latency
 	counts  Counts
+	before  bool // only the steps before this one show it
 }
 
 type compared struct {
@@ -156,7 +157,7 @@ func (l *lastCheck) worse(minSamples float64) difference {
 		chance := l.chance(c)
 		certain := chance < lastCheckChance || l.score(c) > lastCheckScore
 		if certain || (c.TreatmentTotal < minSamples && chance < doubtfulChance) {
-			return difference{l.describe(i, c), certain, l.bounds != nil, i, c}
+			return difference{text: l.describe(i, c), certain: certain, latency: l.bounds != nil, bound: i, counts: c}
 		}
 	}
 	return difference{}

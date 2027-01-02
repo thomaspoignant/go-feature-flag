@@ -186,7 +186,7 @@
                     "type": "string",
                     "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$",
                     "title": "delay",
-                    "description": "Time ignored after each step, for outcomes that come long after the evaluation. Only for conversion. Default: 30s."
+                    "description": "Time in which at least 9 conversions out of 10 are reported, ignored after each step. Only for conversion. Leave it out if you do not know it: 30s is then ignored after each step."
                 }
             },
             "additionalProperties": false,

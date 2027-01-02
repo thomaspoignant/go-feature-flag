@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -75,6 +76,97 @@ func TestTheSplitAloneProvesNothing(t *testing.T) {
 	assert.LessOrEqual(t, s.value, 9-leastMoved+mostMoved)
 	s.steps = nil
 	assert.Zero(t, s.moved(0.05, conversionTemper))
+}
+
+// A delay makes the proof cheaper, and not free: it can be wrong.
+func TestTheDelayIsNotAProof(t *testing.T) {
+	s := &sales{delay: 30}
+	shopWeek{visits: 1000, kept: 0, steps: map[int]float64{5: 50}}.run(s, 600)
+	assert.LessOrEqual(t, s.value, 9-leastMovedKnown+mostMoved)
+	assert.Less(t, 9-leastMoved, 9-leastMovedKnown)
+}
+
+func TestTheDelayLimitsTheLags(t *testing.T) {
+	s := &sales{delay: 60}
+	shopWeek{visits: 100, kept: 1, steps: map[int]float64{60: 50}}.run(s, 300)
+	late := func(weights []float64) (out float64) {
+		for i, w := range weights {
+			out += w * s.tails[i]
+		}
+		return out
+	}
+	for name, weights := range map[string][]float64{
+		"nothing was learned": func() []float64 {
+			w := make([]float64, len(s.tails))
+			for i := range w {
+				w[i] = 1 / float64(len(w))
+			}
+			s.limit(w)
+			return w
+		}(),
+		"harmless": s.harmless.weights,
+		"lost":     s.lost.weights,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sum := 0.0
+			for _, w := range weights {
+				sum += w
+				assert.Positive(t, w)
+			}
+			assert.InDelta(t, 1, sum, 1e-5)
+			assert.LessOrEqual(t, late(weights), mostLate+1e-5)
+		})
+	}
+	assert.Zero(t, newMonitor(Plan{}.WithDefaults(), MetricPlan{Kind: KindConversion, guessed: true}, time.Second, 1).sales.delay)
+	for configured, want := range map[time.Duration]float64{0: 0, time.Minute: 60} {
+		plan := Plan{Metrics: []MetricPlan{{Name: "c", Kind: KindConversion, Delay: configured}}}.WithDefaults().WithDefaults()
+		assert.InDelta(t, want, newMonitor(plan, plan.Metrics[0], time.Second, 1).sales.delay, 0)
+	}
+}
+
+// What a job reports at once is one piece of evidence. A loss goes down and stays there, it is not a batch.
+func TestBatches(t *testing.T) {
+	noise := rand.New(rand.NewPCG(1, 1))
+	tests := []struct {
+		name string
+		sold func(block int) float64
+		want float64
+	}{
+		{"one by one", func(int) float64 { return 40 + 6*noise.NormFloat64() }, 1},
+		{"lost in the middle", func(i int) float64 {
+			if i > 60 {
+				return 10 + 3*noise.NormFloat64()
+			}
+			return 40 + 6*noise.NormFloat64()
+		}, 1},
+		{"a job each minute", func(i int) float64 {
+			if i%12 == 11 {
+				return 480
+			}
+			return 0
+		}, 480},
+		{"a job that takes ten seconds", func(i int) float64 {
+			if i%24 > 21 {
+				return 480
+			}
+			return 0
+		}, 960},
+		{"a half waits for the job", func(i int) float64 {
+			if i%12 == 11 {
+				return 260
+			}
+			return 20
+		}, 120},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &sales{}
+			for i := range 120 {
+				s.blocks = append(s.blocks, saleBlock{old: tt.sold(i), visits: []Counts{{ControlTotal: 400}}})
+			}
+			assert.InEpsilon(t, tt.want, s.batches(), 0.5)
+		})
+	}
 }
 
 func TestReturning(t *testing.T) {

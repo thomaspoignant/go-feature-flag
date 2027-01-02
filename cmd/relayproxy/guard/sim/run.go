@@ -385,11 +385,12 @@ func (w *World) report(u *user, r request, t *telemetry) {
 		if sv.Sated > 0 {
 			u.rested = w.now + time.Duration(w.rng.ExpFloat64()*float64(sv.Sated))
 		}
-		if sv.ConversionDelay == 0 && sv.ConversionShape == ShapeExponential {
+		if sv.ConversionDelay == 0 && sv.ConversionShape == ShapeExponential && sv.ConversionJob == 0 {
 			c.Bad++
 			converted = 1
 		} else {
-			heap.Push(&w.later, conversion{w.now + w.reportedAfter(w.now), r.treated, u.id, u.habits.anonymous})
+			at := w.reportedAt(w.now + w.reportedAfter(w.now))
+			heap.Push(&w.later, conversion{at, r.treated, u.id, u.habits.anonymous})
 		}
 	}
 	seen(&t.conversion, 1, converted, 0)

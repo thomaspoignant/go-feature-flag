@@ -30,6 +30,9 @@ const (
 type moment struct {
 	at     time.Time
 	counts Counts
+	// reports is what was served, in the total, and what was reported, for the traffic only.
+	reports Counts
+	seconds float64
 }
 
 // health compares the outcomes of both variations together with their recent past. Unlike the detectors it can be
@@ -38,6 +41,13 @@ type health struct {
 	kind      Kind
 	temper    float64
 	minChange float64
+
+	// waiting is what was served and reported since the last moment, and reports the same while the service was healthy:
+	// how many outcomes an evaluation has is different for each service.
+	waiting, reports Counts
+	// seconds is how long it took, and reported when the last moment was.
+	seconds  float64
+	reported time.Time
 
 	window []moment // the last seconds, the oldest first
 	past   Counts
@@ -60,7 +70,10 @@ type health struct {
 
 func newHealth(p Plan, m MetricPlan) *health {
 	h := &health{kind: m.Kind, temper: healthTemper, minChange: m.MinChange, slow: -1}
-	if p.PerUser {
+	switch {
+	case m.Kind == kindTraffic:
+		h.minChange = silentFloor / 4 // see degraded
+	case p.PerUser:
 		h.temper = 1
 	}
 	return h
@@ -86,7 +99,36 @@ func (h *health) observe(at time.Time, s Sample) {
 	default:
 		return
 	}
-	h.window = append(h.window, moment{at, c})
+	h.add(moment{at: at, counts: c})
+}
+
+// observeReports follows the share of the outcomes that are missing. What was served and what was reported may not be
+// scraped together, so they are compared when something is reported.
+func (h *health) observeReports(at time.Time, served, reported float64) {
+	h.waiting = h.waiting.add(Counts{ControlTotal: served, ControlBad: reported})
+	if h.waiting.ControlTotal == 0 || h.waiting.ControlBad == 0 {
+		return
+	}
+	m := moment{at: at, reports: h.waiting}
+	if !h.reported.IsZero() {
+		m.seconds = at.Sub(h.reported).Seconds()
+	}
+	h.waiting, h.reported = Counts{}, at
+	if ratio := h.reports.ControlRate(); h.reports.ControlTotal >= healthMinPast && h.seconds > 0 {
+		expected := m.reports.ControlTotal * ratio
+		if math.Abs(ratio-1) > silentFloor {
+			// The clients keep the value of the flag for a while, and ask for it again when it changes: more evaluations
+			// are no proof that outcomes are missing, there must be fewer outcomes than before too.
+			expected = math.Min(expected, h.reports.ControlBad/h.seconds*m.seconds)
+		}
+		m.counts = Counts{ControlTotal: expected, ControlBad: math.Max(expected-m.reports.ControlBad, 0)}
+	}
+	h.add(m)
+}
+
+func (h *health) add(m moment) {
+	at := m.at
+	h.window = append(h.window, m)
 	leaving := 0
 	for leaving < len(h.window)-1 && at.Sub(h.window[leaving].at) >= healthWindow {
 		leaving++
@@ -117,6 +159,8 @@ func (h *health) remember(m moment) {
 	if !h.served || h.origin.ControlTotal < healthMinPast {
 		h.origin = h.origin.add(m.counts)
 	}
+	h.reports = h.reports.scale(decay).add(m.reports)
+	h.seconds = h.seconds*decay + m.seconds
 	h.past = Counts{ControlTotal: h.past.ControlTotal*decay + m.counts.ControlTotal,
 		ControlBad: h.past.ControlBad*decay + m.counts.ControlBad}
 }
@@ -238,8 +282,12 @@ func (h *health) symptom() string {
 
 func (h *health) describe(rate float64) string {
 	what := "failures"
-	if h.kind == KindLatency {
+	switch h.kind {
+	case KindLatency:
 		what = "slow requests"
+	case kindTraffic:
+		what = "missing outcomes"
+	default:
 	}
 	return fmt.Sprintf("%.1f%% of %s instead of %.1f%% with both variations", 100*rate, what, 100*h.before())
 }

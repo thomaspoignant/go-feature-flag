@@ -49,6 +49,7 @@ func main() {
 	skew := flag.Duration("skew", 0, "how much the clock of each controller is ahead of the next one")
 	dies := flag.Duration("dies", 0, "stop the first controller that long after the first probe")
 	scrape := flag.Duration("scrape", 0, "time between two scrapes of the telemetry, 0 reads it each second")
+	delay := flag.Float64("delay", 0, "delay of the plan, 1 is when 9 conversions out of 10 came, 0 does not set it")
 	verbose := flag.Bool("v", false, "print the releases that went wrong")
 	scenarios := flag.String("scenarios", "", "JSON array of scenarios to run instead of the generated ones")
 	out := flag.String("out", "", "write the results as JSON")
@@ -68,7 +69,7 @@ func main() {
 	case jobs == nil:
 		jobs = drawJobs(*harsh, *people, *tough, *healthy, *faulty, *seed)
 	}
-	results := run(jobs, setup, *policy, *limit)
+	results := run(jobs, setup, *delay, *policy, *limit)
 	report(jobs, results, *verbose)
 	writeScenarios(*drawn, jobs)
 	write(*out, results)
@@ -119,14 +120,16 @@ func write(file string, what any) {
 	}
 }
 
-func run(jobs []job, setup sim.Setup, policy string, limit time.Duration) []sim.Result {
+func run(jobs []job, setup sim.Setup, delay float64, policy string, limit time.Duration) []sim.Result {
 	results := make([]sim.Result, len(jobs))
 	var wg sync.WaitGroup
 	next := make(chan int)
 	for range runtime.NumCPU() {
 		wg.Go(func() {
 			for i := range next {
-				results[i] = sim.Run(jobs[i].scenario, setup, newPolicy(policy, setup), jobs[i].seed, limit, nil)
+				own := setup
+				own.Delay = time.Duration(delay * float64(jobs[i].scenario.Service.MostReportedAfter()))
+				results[i] = sim.Run(jobs[i].scenario, own, newPolicy(policy, own), jobs[i].seed, limit, nil)
 			}
 		})
 	}

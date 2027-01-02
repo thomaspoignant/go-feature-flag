@@ -17,8 +17,14 @@ const (
 // SilencesHarmless are the kinds of releases of SilencesHealthy.
 var SilencesHarmless = []string{silenceWhole, silencePart, silenceOften, silenceSlow, silenceFailing}
 
+const (
+	faultSilentBoth  = "both silent"
+	faultSilentOften = "both silent at times"
+)
+
 // SilencesFaults are the families of harmful releases of SilencesFaulty.
-var SilencesFaults = []string{faultErrors, faultCrash, faultSlow, faultSilent, faultShared}
+var SilencesFaults = []string{faultErrors, faultCrash, faultSlow, faultSilent, faultShared,
+	faultSilentBoth, faultSilentOften}
 
 func silence(r *rand.Rand, kind string) Effect {
 	e := Effect{Both: true, At: seconds(r.Float64() * 600), Duration: seconds(between(r, 8, 240)), Silent: 1}
@@ -48,8 +54,20 @@ func SilencesHealthy(r *rand.Rand, kind string) Scenario {
 	return s
 }
 
-// SilencesFaulty draws a harmful release that meets such a silence too.
+// SilencesFaulty draws a harmful release that meets such a silence too, or causes it.
 func SilencesFaulty(r *rand.Rand, family string) Scenario {
+	if family == faultSilentBoth || family == faultSilentOften {
+		// what the release does to the service makes a part of all the requests hang
+		s := quietService(r)
+		e := Effect{Shared: true, FromLoad: []float64{1, 5, 25, 50}[r.IntN(4)], Silent: between(r, 0.25, 0.95),
+			At: seconds(r.Float64() * 120), Buildup: seconds(between(r, 0, 60)), Recovery: seconds(between(r, 0, 30))}
+		if family == faultSilentOften {
+			e.Duration = seconds(between(r, 45, 180))
+			e.Period = e.Duration + seconds(between(r, 30, 240))
+		}
+		s.Name, s.Harmful, s.Effects = family, true, []Effect{e}
+		return s
+	}
 	s := Faulty(r, family)
 	e := silence(r, SilencesHarmless[r.IntN(len(SilencesHarmless))])
 	e.Duration = min(e.Duration, Duration(time.Minute))

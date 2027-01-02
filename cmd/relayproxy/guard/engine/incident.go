@@ -62,6 +62,9 @@ const (
 	// times longer than the time between the two.
 	twice, twiceSharply, sharply = 0.0008, 0.0045, 0.62
 	calmer                       = 1.75
+	// alike is how much longer one of the two can take to show up than the other one: an effect of the release takes
+	// about the same time, two incidents of a service that has several in a row do not. Otherwise it takes unalike.
+	alike, unalike = 1.3, 0.0015
 	// After mostCycles the new variation is not served again if a coincidence is unlikely.
 	mostCycles, unlikely = 4, 0.03
 	// tooOften is the highest chance that undoes the release when incidents start more often each time that the new
@@ -120,6 +123,10 @@ func (s *suspect) proven(healthy time.Duration, strict float64) bool {
 		return false
 	}
 	if s.cycles == 2 && s.ended <= math.Log(sharply) && max(s.calm, healthy).Seconds() >= calmer*s.pace().Seconds() {
+		first, second := s.starts[0].served, s.starts[1].served
+		if max(first, second) > alike*min(first, second) {
+			return s.chance() <= unalike*strict
+		}
 		return s.chance() <= twiceSharply*strict
 	}
 	return s.chance() <= twice*strict
@@ -221,6 +228,12 @@ func (r *Release) withdraw(at time.Time, d *Decision, symptom string) {
 	}
 }
 
+// lastWord is how long the service stays healthy without the new variation before the release is undone for its
+// incidents. Nobody suffers meanwhile, and a service that has its own shows one.
+func (r *Release) lastWord(s suspect) time.Duration {
+	return min(max(time.Duration(calmer*float64(s.pace())), leastQuiet), longestQuiet)
+}
+
 // recovering waits a bit after an incident, in case it comes back. symptom is what is left of it.
 func (r *Release) recovering(at time.Time, d *Decision, symptom string) bool {
 	if r.incident == nil {
@@ -318,12 +331,7 @@ func (r *Release) quiet(at time.Time, d *Decision) {
 	}
 	b := &r.backgrounds[in.metric]
 	after, alone := r.stopped(), b.now == nil && len(b.known) <= in.known && !in.returned
-	if alone && after.proven(at.Sub(in.start), r.stricter()) {
-		r.change(d, at, StatusRolledBack, r.state.Step,
-			"the whole service degrades each time the new variation is served, and recovers without it: "+
-				h.describe(h.before()+in.peak))
-		return
-	}
+	guilty := alone && after.proven(at.Sub(in.start), r.stricter())
 	if s.cycles == 0 && r.repeats(in.metric) {
 		needed = max(needed, min(time.Duration(usually*float64(b.gap)), longestQuiet))
 	}
@@ -334,6 +342,13 @@ func (r *Release) quiet(at time.Time, d *Decision) {
 		r.proposed.innocent = true
 		r.change(d, at, StatusRamping, r.state.Step,
 			"the incident came back without the new variation, the release is not the cause")
+	case guilty && at.Sub(in.cured) >= r.lastWord(after):
+		r.change(d, at, StatusRolledBack, r.state.Step,
+			"the whole service degrades each time the new variation is served, and recovers without it: "+
+				h.describe(h.before()+in.peak))
+	case guilty:
+		r.healthy += r.tick
+		d.Waiting = "the service recovered without the new variation, making sure that it has no such incident by itself"
 	case at.Sub(in.cured) >= needed && (h.symptom() == "" || at.Sub(in.cured) >= needed+leastQuiet):
 		r.change(d, at, StatusRamping, r.state.Step, "the service recovered, serving the new variation again to confirm")
 	default:
