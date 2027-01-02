@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.62.0](https://github.com/thomaspoignant/go-feature-flag/compare/v1.61.0...v1.62.0) (2027-01-02)
+
+
+### 🚀 New Features
+
+* **relayproxy:** optionally return the direct parents in the flag configuration ([#6850](https://github.com/thomaspoignant/go-feature-flag/issues/6850)) ([f616d7e](https://github.com/thomaspoignant/go-feature-flag/commit/f616d7e19fa48753b398dba3f181a5073f7e2868))
+
+
+### 🐛 Bug Fixes
+
+* **relayproxy:** return a 503 until the flag configuration is loaded ([#6856](https://github.com/thomaspoignant/go-feature-flag/issues/6856)) ([8f50e26](https://github.com/thomaspoignant/go-feature-flag/commit/8f50e26379839c5564577a2f117509d4cbc404dc))
+* **relayproxy:** return an empty flags object when no flag matches ([#6851](https://github.com/thomaspoignant/go-feature-flag/issues/6851)) ([20051cc](https://github.com/thomaspoignant/go-feature-flag/commit/20051cc89a7d54d2461efc91fffa98780ea06944))
+
+
+### 🔧 Chores
+
+* Bump @typescript-eslint/eslint-plugin ([#6842](https://github.com/thomaspoignant/go-feature-flag/issues/6842)) ([569edab](https://github.com/thomaspoignant/go-feature-flag/commit/569edab8372ffc40236d9375354be92904680f0b))
+* Bump @vitejs/plugin-react ([#6844](https://github.com/thomaspoignant/go-feature-flag/issues/6844)) ([57eb1e4](https://github.com/thomaspoignant/go-feature-flag/commit/57eb1e49e3fa44978825f5c54728e09dfc6cdd9d))
+* Bump codecov/codecov-action from 7.1.1 to 7.2.0 ([#6846](https://github.com/thomaspoignant/go-feature-flag/issues/6846)) ([e5e67e3](https://github.com/thomaspoignant/go-feature-flag/commit/e5e67e3d1de790d67e957d85a4471c898ab590a1))
+* Bump github.com/aws/smithy-go ([#6834](https://github.com/thomaspoignant/go-feature-flag/issues/6834)) ([8ed3070](https://github.com/thomaspoignant/go-feature-flag/commit/8ed307035b0c7349f3b4d29ff0809230395e373d))
+* Bump github.com/prometheus/common from 0.74.0 to 0.75.0 ([#6835](https://github.com/thomaspoignant/go-feature-flag/issues/6835)) ([9576211](https://github.com/thomaspoignant/go-feature-flag/commit/95762117a3a6b765f418310805eb2bad31e29d8d))
+* Bump googleapis/release-please-action from 5.0.3 to 5.0.4 ([#6848](https://github.com/thomaspoignant/go-feature-flag/issues/6848)) ([4347e4b](https://github.com/thomaspoignant/go-feature-flag/commit/4347e4bc9b4289001cbe6ee65efa3cfad35f702c))
+* Bump peter-evans/create-pull-request from 8.1.4 to 8.1.5 ([#6847](https://github.com/thomaspoignant/go-feature-flag/issues/6847)) ([77a208a](https://github.com/thomaspoignant/go-feature-flag/commit/77a208a9e800c80e2f715b565bd626ea98261b5f))
+* Bump posthtml in /examples/openfeature_web/webapp ([#6841](https://github.com/thomaspoignant/go-feature-flag/issues/6841)) ([5d26d54](https://github.com/thomaspoignant/go-feature-flag/commit/5d26d5476c7f2dc62a185c53e4c683cc63fdb90e))
+* Bump sass from 2.1.0 to 2.3.0 in /examples/openfeature_web/webapp ([#6838](https://github.com/thomaspoignant/go-feature-flag/issues/6838)) ([356d856](https://github.com/thomaspoignant/go-feature-flag/commit/356d85678e5d135b3eb4842a9206d2f630b06f84))
+* Bump stylelint in /examples/openfeature_web/webapp ([#6840](https://github.com/thomaspoignant/go-feature-flag/issues/6840)) ([6429496](https://github.com/thomaspoignant/go-feature-flag/commit/6429496fd173ea615daaac0c4b120de26803102d))
+* Bump vite in /examples/openfeature_react/react-app ([#6843](https://github.com/thomaspoignant/go-feature-flag/issues/6843)) ([b4b69df](https://github.com/thomaspoignant/go-feature-flag/commit/b4b69df84c56f997ac5d101b6ba10e1f35fa8d20))
+* Bump webpack in /examples/openfeature_web/webapp ([#6839](https://github.com/thomaspoignant/go-feature-flag/issues/6839)) ([2ccc7e8](https://github.com/thomaspoignant/go-feature-flag/commit/2ccc7e8b348dba9705876d0dea392a354df46758))
+* Bump webpack-cli in /examples/openfeature_web/webapp ([#6837](https://github.com/thomaspoignant/go-feature-flag/issues/6837)) ([7607216](https://github.com/thomaspoignant/go-feature-flag/commit/760721681465491dbd69e108b927b34b487da81c))
+* **lint:** enable errorlint ([#6857](https://github.com/thomaspoignant/go-feature-flag/issues/6857)) ([be6d129](https://github.com/thomaspoignant/go-feature-flag/commit/be6d129547a0f5690e3dd5eb30b26158e94fa427))
+* **lint:** enable testifylint ([#6852](https://github.com/thomaspoignant/go-feature-flag/issues/6852)) ([3468de3](https://github.com/thomaspoignant/go-feature-flag/commit/3468de3a9d761b6500297e505a69ba2aa092d81e))
+
 ## [1.61.0](https://github.com/thomaspoignant/go-feature-flag/compare/v1.60.0...v1.61.0) (2026-12-30)
 
 
