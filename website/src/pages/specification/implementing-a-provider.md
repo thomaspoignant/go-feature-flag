@@ -453,7 +453,9 @@ Cover at minimum, in both modes:
 
 - the four-case matrix per type — valid, disabled, wrong type, not found
 - a `304` **with no `ETag` header** — the flag map must survive
-- a `200` with an empty or null flag map — configuration must survive and the ETag must not advance
+- a `200` whose `flags` is missing or `null` — configuration must survive and the ETag must not advance
+- a `200` with `"flags": {}` — configuration must be replaced, so that deleted flags disappear, and
+  the ETag must advance
 - an engine trap — the instance must be replaced, not reused
 - a flag with `trackEvents: false` — no feature event
 - a flag absent from configuration — still trackable
