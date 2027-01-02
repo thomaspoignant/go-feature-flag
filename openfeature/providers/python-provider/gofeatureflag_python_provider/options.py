@@ -54,8 +54,8 @@ class GoFeatureFlagOptions(BaseModel):
     # default: 120 seconds
     flag_config_poll_interval_seconds: typing.Optional[int] = 120
 
-    # evaluation_flag_list (optional) restricts the flag configuration fetched from
-    # the relay proxy to these keys. Unset or empty means every flag.
+    # evaluation_flag_list (optional) restricts evaluation to these keys. Direct
+    # parents are fetched automatically. Unset or empty means every flag.
     # Used only when evaluation_type is INPROCESS.
     # default: empty (all flags)
     evaluation_flag_list: typing.Optional[typing.List[str]] = None

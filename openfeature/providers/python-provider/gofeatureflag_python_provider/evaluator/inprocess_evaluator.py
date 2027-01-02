@@ -30,6 +30,7 @@ from gofeatureflag_python_provider.evaluator.util import changed_flag_keys, matc
 from gofeatureflag_python_provider.exceptions import UnauthorizedError
 from gofeatureflag_python_provider.options import GoFeatureFlagOptions
 from gofeatureflag_python_provider.services.api import GoFeatureFlagApi
+from gofeatureflag_python_provider.services.model import FlagConfigResponse
 from gofeatureflag_python_provider.services.ofrep import build_ofrep_provider
 from gofeatureflag_python_provider.wasm import (
     EvaluateWasm,
@@ -91,6 +92,17 @@ _DEFAULT_POLL_INTERVAL_SECONDS = 120
 _POLL_JITTER_RATIO = 0.1
 
 
+def _parent_keys(flag: dict[str, Any]) -> set[str]:
+    dependencies = flag.get("dependsOn")
+    if not isinstance(dependencies, list):
+        return set()
+    return {
+        dep["flag"]
+        for dep in dependencies
+        if isinstance(dep, dict) and isinstance(dep.get("flag"), str)
+    }
+
+
 class InProcessEvaluator(AbstractEvaluator):
     """Evaluates flags in-process via the WASM module. Fetches and polls flag configuration."""
 
@@ -118,6 +130,7 @@ class InProcessEvaluator(AbstractEvaluator):
         # "loaded and empty" and must be reported as PROVIDER_NOT_READY rather
         # than blamed on the caller's flag key.
         self._flags: Optional[dict[str, Any]] = None
+        self._parents: dict[str, dict[str, Any]] = {}
         self._etag: Optional[str] = None
         self._evaluation_context_enrichment: dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -153,15 +166,14 @@ class InProcessEvaluator(AbstractEvaluator):
 
         try:
             self._wasm.initialize()
-            response = self._api.retrieve_flag_configuration(
-                flags=self._options.evaluation_flag_list
-            )
+            response = self._fetch_configuration()
             if response is None:
                 # No If-None-Match was sent, so 304 is a protocol violation here.
                 raise GeneralError(
                     "relay proxy answered 304 Not Modified to an unconditional "
                     "flag configuration request"
                 )
+            self._apply_configuration(response)
         except UnauthorizedError as exc:
             # Credentials cannot be repaired by retrying, so this has to be
             # fatal rather than an error the provider retries unattended.
@@ -183,13 +195,81 @@ class InProcessEvaluator(AbstractEvaluator):
                 f"failed to initialize the in-process evaluator: {exc}"
             ) from exc
 
-        with self._lock:
-            self._flags = response.flags or {}
-            self._etag = response.etag
-            self._evaluation_context_enrichment = (
-                response.evaluation_context_enrichment or {}
-            )
         self._start_polling()
+
+    def _fetch_configuration(
+        self, *, refresh: bool = False
+    ) -> Optional[FlagConfigResponse]:
+        with self._lock:
+            previous = self._flags
+            etag = self._etag if refresh else None
+        requested = self._options.evaluation_flag_list
+        if not requested:
+            return self._api.retrieve_flag_configuration(flags=requested, etag=etag)
+
+        def with_parents(flags: dict[str, Any]) -> list[str]:
+            parents = {
+                name for key in requested for name in _parent_keys(flags.get(key) or {})
+            }
+            return [*requested, *sorted(parents.difference(requested))]
+
+        keys = with_parents(previous or {})
+        response = self._api.retrieve_flag_configuration(flags=keys, etag=etag)
+        if response is None:
+            return None
+
+        # If the parent list changed, read the children and their parents in
+        # one snapshot. The previous ETag belongs to a different filter.
+        required = with_parents(response.flags)
+        if required != keys:
+            response = self._api.retrieve_flag_configuration(flags=required)
+            if response is None or with_parents(response.flags) != required:
+                raise GeneralError(
+                    "Could not load a consistent flag configuration with parents"
+                )
+        return response
+
+    def _apply_configuration(self, response: FlagConfigResponse) -> list[str]:
+        definitions = response.flags
+        requested = self._options.evaluation_flag_list
+        flags = (
+            {key: definitions[key] for key in requested if key in definitions}
+            if requested
+            else definitions
+        )
+        # Resolve direct parents once per refresh. Leave missing definitions out
+        # so the engine can distinguish them from a variation mismatch.
+        parents = {
+            key: {
+                name: definitions[name]
+                for name in _parent_keys(flag)
+                if definitions.get(name) is not None
+            }
+            for key, flag in flags.items()
+            if isinstance(flag, dict) and flag.get("dependsOn")
+        }
+        enrichment = response.evaluation_context_enrichment or {}
+        with self._lock:
+            previous = self._flags
+            previous_parents = self._parents
+            previous_enrichment = self._evaluation_context_enrichment
+            self._flags = flags
+            self._parents = parents
+            self._evaluation_context_enrichment = enrichment
+            self._etag = response.etag
+
+        # Configuration maps are replaced, never mutated. Comparing them
+        # outside the lock keeps evaluations moving during a large refresh.
+        if previous is None:
+            return []
+        changed = changed_flag_keys(previous, flags)
+        if previous_parents or parents:
+            changed = sorted(
+                set(changed).union(changed_flag_keys(previous_parents, parents))
+            )
+        if enrichment != previous_enrichment:
+            changed = changed or ["evaluationContextEnrichment"]
+        return changed
 
     def _start_polling(self) -> None:
         """Start the background polling thread."""
@@ -241,39 +321,18 @@ class InProcessEvaluator(AbstractEvaluator):
         provider to state it never received, after which the server answers 304
         forever and the stale configuration becomes permanent.
         """
-        with self._lock:
-            etag = self._etag
         try:
-            # The flag list applies to every fetch. Sending it only at startup
-            # would silently widen the configuration on the first poll.
-            response = self._api.retrieve_flag_configuration(
-                etag=etag, flags=self._options.evaluation_flag_list
+            response = self._fetch_configuration(refresh=True)
+            # A 304 leaves the snapshot untouched. An empty flag map is a
+            # real configuration that replaces the previous one.
+            changed_flags = (
+                self._apply_configuration(response) if response is not None else []
             )
         except Exception:
             logger.exception("Failed to refresh flag configuration")
             self._record_refresh_failure("failed to fetch the flag configuration")
             return
 
-        if response is None:
-            # 304 Not Modified: nothing changed, so touch nothing. The server
-            # answered, so this is a successful refresh, not a failure.
-            self._record_refresh_success(changed_flags=[])
-            return
-        # A missing flag map never reaches here: the API rejects that response as
-        # malformed, which is a failed fetch above. An empty one is a relay proxy
-        # that legitimately serves no flags, and is applied as-is — treating it
-        # as a failure would drive a correctly-configured provider to STALE and
-        # answer PROVIDER_NOT_READY instead of FLAG_NOT_FOUND, forever.
-        enrichment = response.evaluation_context_enrichment or {}
-        with self._lock:
-            changed_flags = changed_flag_keys(self._flags or {}, response.flags)
-            if enrichment != self._evaluation_context_enrichment:
-                # Enrichment feeds every evaluation, so a change to it changes
-                # the effective configuration even when no flag differs.
-                changed_flags = changed_flags or ["evaluationContextEnrichment"]
-            self._flags = response.flags
-            self._evaluation_context_enrichment = enrichment
-            self._etag = response.etag
         self._record_refresh_success(changed_flags=changed_flags)
 
     def _record_refresh_success(self, changed_flags: list[str]) -> None:
@@ -419,6 +478,7 @@ class InProcessEvaluator(AbstractEvaluator):
     ) -> FlagResolutionDetails[T]:
         with self._lock:
             flags = self._flags
+            parents = self._parents.get(flag_key)
             enrichment = dict(self._evaluation_context_enrichment)
 
         if flags is None:
@@ -436,6 +496,7 @@ class InProcessEvaluator(AbstractEvaluator):
         wasm_input = WasmInput(
             flagKey=flag_key,
             flag=flag,
+            dependsOn=parents,
             evalContext=self._build_eval_context(evaluation_context),
             flagContext=WasmFlagContext(
                 defaultSdkValue=default_value,
@@ -499,6 +560,8 @@ class InProcessEvaluator(AbstractEvaluator):
 
         resolved_value = value if value is not None else default_value
         flag_metadata = dict(response.metadata or {})
+        if response.cacheable:
+            flag_metadata["gofeatureflag_cacheable"] = True
         # The engine reports the flag version top-level rather than inside its
         # metadata block. Surface it alongside the rest, but never over a key the
         # flag itself defined.

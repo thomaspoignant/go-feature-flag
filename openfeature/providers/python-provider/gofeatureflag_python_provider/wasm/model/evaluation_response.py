@@ -16,6 +16,7 @@ class WasmEvaluationResponse(BaseModel):
     errorCode: Optional[str] = None
     errorDetails: Optional[str] = None
     trackEvents: bool = False
+    cacheable: bool = False
     metadata: Optional[dict[str, Any]] = None
     # Top-level on the engine response, not inside `metadata`. A scheduled
     # rollout step can override it at evaluation time, so this value — not the
