@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.4.0...cmd/wasm/v0.4.1) (2027-01-02)
+
+
+### 🔧 Chores
+
+* **lint:** enable testifylint ([#6852](https://github.com/thomaspoignant/go-feature-flag/issues/6852)) ([3468de3](https://github.com/thomaspoignant/go-feature-flag/commit/3468de3a9d761b6500297e505a69ba2aa092d81e))
+
 ## [0.4.0](https://github.com/thomaspoignant/go-feature-flag/compare/cmd/wasm/v0.3.2...cmd/wasm/v0.4.0) (2026-12-30)
 
 
