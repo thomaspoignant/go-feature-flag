@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/configfile"
 	"github.com/thomaspoignant/go-feature-flag/model/dto"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
@@ -226,9 +227,9 @@ func TestLoadConfigFile(t *testing.T) {
 				// the Windows "file in use" errors from renaming an open handle.
 				dir := t.TempDir()
 				content, err := os.ReadFile(tt.inputFilePath)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				err = os.WriteFile(filepath.Join(dir, "flags.goff.yaml"), content, 0600)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				tt.inputFilePath = ""
 				tt.defaultLocations = []string{dir + "/"}
 			}
@@ -239,9 +240,9 @@ func TestLoadConfigFile(t *testing.T) {
 				tt.defaultLocations,
 			)
 			if tt.expectErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.Equal(t, tt.expected, result)
 			}
 		})
@@ -273,7 +274,7 @@ func TestParseConfig(t *testing.T) {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assert.Len(t, got, len(tt.wantFlags))
 			for _, k := range tt.wantFlags {
 				assert.Contains(t, got, k)

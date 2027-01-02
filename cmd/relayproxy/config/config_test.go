@@ -133,10 +133,10 @@ func TestConfig_ExporterCleanQueueInterval(t *testing.T) {
 	assertIsValid := func(t *testing.T, conf *config.Config, wantErr string) {
 		t.Helper()
 		if wantErr == "" {
-			assert.NoError(t, conf.IsValid())
+			require.NoError(t, conf.IsValid())
 			return
 		}
-		assert.EqualError(t, conf.IsValid(), wantErr)
+		require.EqualError(t, conf.IsValid(), wantErr)
 	}
 
 	for _, tt := range tests {
@@ -2155,7 +2155,7 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 		f := pflag.NewFlagSet("config", pflag.ContinueOnError)
 
 		got, err := config.New(f, zap.L(), "1.X.X")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		assert.Equal(t, retrieverconf.FileRetriever, (*got.Retrievers)[0].Kind)
 		assert.Equal(t, "examples/retriever_file/flags.goff.yaml", (*got.Retrievers)[0].Path)
@@ -2167,7 +2167,7 @@ func TestConfigOnlyEnvVars(t *testing.T) {
 
 		f := pflag.NewFlagSet("config", pflag.ContinueOnError)
 		got, err := config.New(f, zap.L(), "1.X.X")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		assert.Equal(t, retrieverconf.HTTPRetriever, (*got.FlagSets[0].Retrievers)[0].Kind)
 		assert.Equal(t, "https://example.com/flags.goff.yaml", (*got.FlagSets[0].Retrievers)[0].URL)

@@ -471,7 +471,7 @@ func TestCmdEvaluate(t *testing.T) {
 			}
 
 			if tt.expectedErr != "" {
-				assert.EqualError(t, err, tt.expectedErr)
+				require.EqualError(t, err, tt.expectedErr)
 			}
 		})
 	}

@@ -20,7 +20,7 @@ func TestValidateFlags_RejectsParentChain(t *testing.T) {
 	errs := configfile.ValidateFlags(flags)
 	require.Len(t, errs, 1)
 	assert.Equal(t, "child", errs[0].Flag)
-	assert.EqualError(t, errs[0].Err, `cannot depend on flag "parent1" because it depends on "parent0"`)
+	require.EqualError(t, errs[0].Err, `cannot depend on flag "parent1" because it depends on "parent0"`)
 }
 
 func TestValidateFlags(t *testing.T) {
@@ -116,7 +116,7 @@ child:
 				if got[i].Err.Error() == "invalid progressive rollout, initial and end steps are required" {
 					got[i].Err = w.Err
 				}
-				assert.EqualError(t, got[i].Err, w.Err.Error())
+				require.EqualError(t, got[i].Err, w.Err.Error())
 			}
 		})
 	}
@@ -157,7 +157,7 @@ func TestFlagError(t *testing.T) {
 			assert.Equal(t, tt.wantMsg, err.Error())
 			assert.Equal(t, tt.err, errors.Unwrap(err))
 			if tt.wantIsErr != nil {
-				assert.ErrorIs(t, err, tt.wantIsErr)
+				require.ErrorIs(t, err, tt.wantIsErr)
 			}
 			var ce customError
 			assert.Equal(t, tt.wantAs, errors.As(err, &ce))

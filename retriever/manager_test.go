@@ -140,9 +140,9 @@ func TestManagerInit_AllRetrieverTypes(t *testing.T) {
 
 			// Assert
 			if tt.expectError {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			// Verify that Init was called on the expected retrievers
@@ -262,9 +262,9 @@ variation = "A"
 			err := manager.Init(ctx)
 
 			if tt.expectError {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 			_ = manager.Shutdown(ctx)
 		})
@@ -291,7 +291,7 @@ parent:
 		logger,
 	)
 	require.NoError(t, manager.Init(t.Context()))
-	defer func() { assert.NoError(t, manager.Shutdown(t.Context())) }()
+	defer func() { require.NoError(t, manager.Shutdown(t.Context())) }()
 
 	definitions, err := manager.GetFlagDefinitions()
 	require.NoError(t, err)
@@ -324,15 +324,15 @@ func TestManagerFlagLookupsWithoutCache(t *testing.T) {
 	var manager retriever.Manager
 
 	definitions, err := manager.GetFlagDefinitions()
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, definitions)
 
 	all, err := manager.GetAllFlagsForEvaluation()
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, all)
 
 	filtered, err := manager.GetListOfFlagsForEvaluation([]string{"child"})
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, filtered)
 }
 

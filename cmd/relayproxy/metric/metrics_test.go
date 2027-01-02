@@ -6,11 +6,12 @@ import (
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMetrics_IncAllFlag(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncAllFlag()
 	metricSrv.IncAllFlag()
@@ -23,7 +24,7 @@ func TestMetrics_IncAllFlag_WithBulkMetricEnabled(t *testing.T) {
 	metricSrv, err := NewMetrics(MetricsOpts{
 		EnableBulkMetricFlagNames: true,
 	})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	metricSrv.IncAllFlag("test-flag")
 	metricSrv.IncAllFlag("test-flag")
 	metricSrv.IncAllFlag("test-flag", "test-flag2")
@@ -43,7 +44,7 @@ func TestMetrics_IncAllFlag_WithBulkMetricEnabled(t *testing.T) {
 
 func TestMetrics_IncCollectEvalData(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncCollectEvalData(123)
 	metricSrv.IncCollectEvalData(2)
@@ -53,7 +54,7 @@ func TestMetrics_IncCollectEvalData(t *testing.T) {
 
 func TestMetrics_IncFlagEvaluation(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagEvaluation("test-flag")
 	metricSrv.IncFlagEvaluation("test-flag")
@@ -73,7 +74,7 @@ func TestMetrics_IncFlagEvaluation(t *testing.T) {
 
 func TestMetrics_IncFlagNotFoundEvaluation(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagNotFoundEvaluation()
 	metricSrv.IncFlagNotFoundEvaluation()
@@ -89,7 +90,7 @@ func TestMetrics_IncFlagNotFoundEvaluation(t *testing.T) {
 
 func TestMetrics_IncFlagCreated(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagCreated("test-flag")
 	metricSrv.IncFlagCreated("test-flag2")
@@ -109,7 +110,7 @@ func TestMetrics_IncFlagCreated(t *testing.T) {
 
 func TestMetrics_IncFlagUpdated(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagUpdated("test-flag")
 	metricSrv.IncFlagUpdated("test-flag2")
@@ -129,7 +130,7 @@ func TestMetrics_IncFlagUpdated(t *testing.T) {
 
 func TestMetrics_IncFlagDeleted(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagDeleted("test-flag")
 	metricSrv.IncFlagDeleted("test-flag2")
@@ -149,7 +150,7 @@ func TestMetrics_IncFlagDeleted(t *testing.T) {
 
 func TestMetrics_IncFlagChange(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagChange()
 	metricSrv.IncFlagChange()
@@ -160,7 +161,7 @@ func TestMetrics_IncFlagChange(t *testing.T) {
 
 func TestMetrics_IncForceRefresh(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncForceRefresh()
 	metricSrv.IncForceRefresh()
@@ -171,7 +172,7 @@ func TestMetrics_IncForceRefresh(t *testing.T) {
 
 func TestMetrics_IncValidateFlags(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncValidateFlags(ValidateFlagsOutcomeValid)
 	metricSrv.IncValidateFlags(ValidateFlagsOutcomeValid)
@@ -191,7 +192,7 @@ func TestMetrics_IncValidateFlags(t *testing.T) {
 
 func TestMetrics_IncFlagConfigurationCall(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagConfigurationCall()
 	metricSrv.IncFlagConfigurationCall()
@@ -202,7 +203,7 @@ func TestMetrics_IncFlagConfigurationCall(t *testing.T) {
 
 func TestMetrics_IncFlagChangeCall(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncFlagChangeCall()
 	metricSrv.IncFlagChangeCall()
@@ -215,7 +216,7 @@ func TestMetrics_IncFlagChangeCall(t *testing.T) {
 
 func TestMetrics_IncGetManifestCall(t *testing.T) {
 	metricSrv, err := NewMetrics()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	metricSrv.IncGetManifestCall()
 	metricSrv.IncGetManifestCall()

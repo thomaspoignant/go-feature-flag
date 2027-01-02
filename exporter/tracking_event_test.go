@@ -5,6 +5,7 @@ import (
 	"text/template"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/exporter"
 )
 
@@ -54,7 +55,7 @@ func TestTrackingEvent_FormatInCSV(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			csvTemplate, err := template.New("test").Parse(tt.template)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			got, err := tt.trackingEvent.FormatInCSV(csvTemplate)
 			tt.wantErr(t, err)
 			if err == nil {

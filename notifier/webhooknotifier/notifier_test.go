@@ -270,7 +270,7 @@ func Test_webhookNotifier_Notify(t *testing.T) {
 			if tt.expected.err {
 				assert.ErrorContains(t, err, tt.expected.errorMsg)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				content, _ := os.ReadFile(tt.expected.bodyPath)
 				assert.JSONEq(t, string(content), mockHTTPClient.Body)
 				assert.Equal(t, tt.expected.signature, mockHTTPClient.Signature)
@@ -329,7 +329,7 @@ func Test_webhookNotifier_no_meta_data(t *testing.T) {
 
 	err := c.Notify(diff)
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	var m map[string]any
 	_ = json.Unmarshal([]byte(mockHTTPClient.Body), &m)
 
@@ -344,12 +344,12 @@ func Test_webhookNotifier_no_meta_data(t *testing.T) {
 		httpClient:  mockHTTPClient,
 		init:        sync.Once{},
 	}
-	assert.NoError(t, c.Notify(diff))
+	require.NoError(t, c.Notify(diff))
 	assert.Equal(t, map[string]string{"env": "prod"}, callerMeta)
 	var sent struct {
 		Meta map[string]string `json:"meta"`
 	}
-	assert.NoError(t, json.Unmarshal([]byte(mockHTTPClient.Body), &sent))
+	require.NoError(t, json.Unmarshal([]byte(mockHTTPClient.Body), &sent))
 	assert.Equal(t, "prod", sent.Meta["env"])
 	assert.NotEmpty(t, sent.Meta["hostname"])
 }

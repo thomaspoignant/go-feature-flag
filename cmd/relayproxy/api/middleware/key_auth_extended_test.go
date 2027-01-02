@@ -121,12 +121,12 @@ func TestKeyAuthExtended(t *testing.T) {
 			err := handler(c)
 
 			if tt.expectedError {
-				assert.Error(t, err)
+				require.Error(t, err)
 				if httpErr, ok := err.(*echo.HTTPError); ok {
 					assert.Equal(t, tt.expectedStatus, httpErr.Code)
 				}
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.Equal(t, tt.expectedStatus, rec.Code)
 			}
 		})
@@ -235,7 +235,7 @@ func TestKeyAuthExtended_SetDefaults(t *testing.T) {
 
 		// Default KeyLookup should work with Authorization header
 		err := handler(c)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, rec.Code)
 	})
 
@@ -289,7 +289,7 @@ func TestKeyAuthExtended_SetDefaults(t *testing.T) {
 
 		// Custom skipper should skip authentication
 		err := handler(c)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, rec.Code)
 	})
 
@@ -313,7 +313,7 @@ func TestKeyAuthExtended_SetDefaults(t *testing.T) {
 
 		// Custom KeyLookup should work with query parameter
 		err := handler(c)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, rec.Code)
 	})
 
@@ -371,10 +371,10 @@ func TestKeyAuthExtended_InvalidXAPIKey_NilErrorHandler(t *testing.T) {
 			assert.NotPanics(t, func() {
 				err := handler(c)
 				if tt.expectedStatus == http.StatusOK {
-					assert.NoError(t, err)
+					require.NoError(t, err)
 					assert.Equal(t, http.StatusOK, rec.Code)
 				} else {
-					assert.Error(t, err)
+					require.Error(t, err)
 					assert.Equal(t, tt.expectedStatus, echo.StatusCode(err))
 				}
 			})
@@ -422,7 +422,7 @@ func TestKeyAuthExtended_ValidatorError(t *testing.T) {
 		})
 
 		err := handler(c)
-		assert.Error(t, err)
+		require.Error(t, err)
 		httpErr, ok := err.(*echo.HTTPError)
 		require.True(t, ok)
 		assert.Equal(t, http.StatusUnauthorized, httpErr.Code)

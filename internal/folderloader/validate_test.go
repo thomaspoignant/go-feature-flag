@@ -3,7 +3,6 @@ package folderloader_test
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/internal/folderloader"
 )
@@ -56,7 +55,7 @@ func TestValidate(t *testing.T) {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
 			}
-			assert.NoError(t, err)
+			require.NoError(t, err)
 		})
 	}
 }

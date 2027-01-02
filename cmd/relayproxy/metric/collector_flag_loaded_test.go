@@ -77,7 +77,7 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="team-a"}
 gofeatureflag_flag_loaded{disabled="true",flag_name="flag-off",flagset="team-a"} 1
 gofeatureflag_flag_loaded{disabled="false",flag_name="other-flag",flagset="team-b"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_DisabledReflectsScheduledStepsAndExperimentation(t *testing.T) {
@@ -178,7 +178,7 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="percentage-with-nested-buc
 gofeatureflag_flag_loaded{disabled="true",flag_name="scheduled-off-with-bucketing-key",flagset="default"} 1
 gofeatureflag_flag_loaded{disabled="true",flag_name="experiment-over-with-nested-bucketing-key",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_DisabledReflectsParentBucketingKeys(t *testing.T) {
@@ -232,7 +232,7 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="team",flagset="default"} 1
 gofeatureflag_flag_loaded{disabled="false",flag_name="child",flagset="default"} 1
 gofeatureflag_flag_loaded{disabled="true",flag_name="blocked-child",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_ChildIsDisabledOnlyWhenOffForEveryUser(t *testing.T) {
@@ -365,7 +365,7 @@ gofeatureflag_flag_loaded{disabled="true",flag_name="needs-missing",flagset="def
 gofeatureflag_flag_loaded{disabled="true",flag_name="needs-targeted-and-switched-off",flagset="default"} 1
 gofeatureflag_flag_loaded{disabled="true",flag_name="switched-off-child",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_DeletedFlagDisappearsAfterRefresh(t *testing.T) {
@@ -393,7 +393,7 @@ flag-on:
 # TYPE gofeatureflag_flag_loaded gauge
 gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="default"} 1
 `
-	assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+	require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 }
 
 func TestFlagLoaded_NoSeriesWhenFlagsetsUnavailable(t *testing.T) {
@@ -434,10 +434,10 @@ func TestIsEffectivelyDisabled_FallsBackToRawStateOnEvaluationError(t *testing.T
 }
 
 func TestFlagLoaded_RegisterIsNoopWithoutRegistryOrSource(t *testing.T) {
-	assert.NoError(t, (&Metrics{}).RegisterFlagLoaded(fakeFlagsetSource{}))
+	require.NoError(t, (&Metrics{}).RegisterFlagLoaded(fakeFlagsetSource{}))
 	m, err := NewMetrics()
 	require.NoError(t, err)
-	assert.NoError(t, m.RegisterFlagLoaded(nil))
+	require.NoError(t, m.RegisterFlagLoaded(nil))
 }
 
 func TestFlagLoaded_SkipsSeriesWithInvalidLabelValues(t *testing.T) {
@@ -456,6 +456,6 @@ gofeatureflag_flag_loaded{disabled="false",flag_name="flag-on",flagset="team-a"}
 gofeatureflag_flag_loaded{disabled="true",flag_name="flag-off",flagset="team-a"} 1
 `
 	assert.NotPanics(t, func() {
-		assert.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
+		require.NoError(t, testutil.GatherAndCompare(m.Registry, strings.NewReader(expected), "gofeatureflag_flag_loaded"))
 	})
 }

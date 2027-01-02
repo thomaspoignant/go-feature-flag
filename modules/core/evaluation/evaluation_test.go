@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/evaluation"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/ffcontext"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
@@ -183,9 +184,9 @@ func Test_evaluate(t *testing.T) {
 			}
 			got, err := evaluation.EvaluateWithParents(query, tt.parents)
 			if tt.wantErr != "" {
-				assert.EqualError(t, err, tt.wantErr)
+				require.EqualError(t, err, tt.wantErr)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 			assert.Equal(t, tt.want, got)
 
@@ -195,7 +196,7 @@ func Test_evaluate(t *testing.T) {
 				legacyCtx.DefaultSdkValue = -1
 				got, err = evaluation.Evaluate(
 					tt.instance, "my-flag", ctx, legacyCtx, tt.expectedType, tt.flagCtx.DefaultSdkValue)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.Equal(t, tt.want, got)
 			}
 		})
@@ -255,12 +256,12 @@ func Test_evaluate_typeMisMatch(t *testing.T) {
 				ExpectedType:  "int",
 			}
 			got, err := evaluation.EvaluateWithParents(query, nil)
-			assert.EqualError(t, err, tt.wantErr)
+			require.EqualError(t, err, tt.wantErr)
 			assert.Equal(t, tt.want, got)
 
 			if fallback, ok := tt.sdkDefault.(int); ok {
 				got, err = evaluation.Evaluate(f, "my-flag", ctx, flag.Context{DefaultSdkValue: -1}, "int", fallback)
-				assert.EqualError(t, err, tt.wantErr)
+				require.EqualError(t, err, tt.wantErr)
 				assert.Equal(t, tt.want, got)
 			}
 		})
@@ -281,7 +282,7 @@ func Test_evaluate_typeMismatchReturnsACopyOfTheMetadata(t *testing.T) {
 		ExpectedType:  "bool",
 	}
 	res, err := evaluation.EvaluateWithParents(query, nil)
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Equal(t, flag.ErrorCodeTypeMismatch, res.ErrorCode)
 
 	res.Metadata["added_by_caller"] = true
@@ -315,7 +316,7 @@ func assertSDKDefault[T model.JSONType](t *testing.T, parents flag.ParentLookup,
 		ExpectedType:  expectedType,
 	}
 	got, err := evaluation.EvaluateWithParents(query, parents)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, fallback, got.Value)
 	assert.Equal(t, flag.VariationSDKDefault, got.VariationType)
 	assert.Equal(t, flag.ReasonDisabled, got.Reason)

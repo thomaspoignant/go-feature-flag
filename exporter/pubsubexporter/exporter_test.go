@@ -181,11 +181,11 @@ func TestExporter_Export(t *testing.T) {
 			err = e.Export(ctx, logger, tt.events)
 
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 				return
 			}
 
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			assertMessages(t, tt.events, server.Messages())
 			assertPublisherSettings(t, tt.fields.publishSettings, e.publisher)
 			assert.Equal(t, tt.fields.enableMessageOrdering, e.publisher.EnableMessageOrdering)
@@ -213,7 +213,7 @@ func assertMessages(
 
 		var event exporter.FeatureEvent
 		err := json.Unmarshal(message.Data, &event)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		events[i] = event
 	}

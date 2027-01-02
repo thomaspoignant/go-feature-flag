@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/internal/flagstate"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
 )
@@ -12,7 +13,7 @@ import (
 func TestAllFlags(t *testing.T) {
 	afs := flagstate.NewAllFlags()
 	assert.NotNil(t, afs.GetFlags())
-	assert.Equal(t, 0, len(afs.GetFlags()))
+	assert.Empty(t, afs.GetFlags())
 	assert.True(t, afs.IsValid())
 
 	fs := flagstate.FlagState{
@@ -24,7 +25,7 @@ func TestAllFlags(t *testing.T) {
 		Reason:        flag.ReasonStatic,
 	}
 	afs.AddFlag("my-key", fs)
-	assert.Equal(t, 1, len(afs.GetFlags()))
+	assert.Len(t, afs.GetFlags(), 1)
 	assert.True(t, afs.IsValid())
 	fs2 := flagstate.FlagState{
 		Value:         20,
@@ -37,11 +38,11 @@ func TestAllFlags(t *testing.T) {
 		Reason:        flag.ReasonError,
 	}
 	afs.AddFlag("my-key-2", fs2)
-	assert.Equal(t, 2, len(afs.GetFlags()))
+	assert.Len(t, afs.GetFlags(), 2)
 	assert.False(t, afs.IsValid())
 
 	want := "{\"flags\":{\"my-key\":{\"value\":20,\"timestamp\":1659312010,\"variationType\":\"var_a\",\"trackEvents\":false,\"errorCode\":\"\",\"reason\":\"STATIC\"},\"my-key-2\":{\"value\":20,\"timestamp\":1659312010,\"variationType\":\"var_a\",\"trackEvents\":false,\"errorCode\":\"TARGETING_KEY_MISSING\",\"errorDetails\":\"The targeting key is missing\",\"reason\":\"ERROR\"}},\"valid\":false}\n"
 	got, err := afs.MarshalJSON()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.JSONEq(t, want, string(got))
 }

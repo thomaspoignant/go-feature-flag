@@ -42,9 +42,9 @@ func Test_Evaluate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			content, err := os.ReadFile(tt.inputLocation)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			want, err := os.ReadFile(tt.wantLocation)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			got := Evaluate(string(content))
 			assert.JSONEq(t, string(want), got)
 		})

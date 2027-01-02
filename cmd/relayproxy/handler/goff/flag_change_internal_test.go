@@ -159,8 +159,9 @@ func TestFlagChangeAPICtrl_flagChange_concurrent(t *testing.T) {
 	for range 50 {
 		wg.Go(func() {
 			got, err := ctrl.flagChange(name, flagset)
-			assert.NoError(t, err)
-			assert.Equal(t, want, got)
+			if assert.NoError(t, err) {
+				assert.Equal(t, want, got)
+			}
 		})
 	}
 	assert.True(t, flagset.ForceRefresh())

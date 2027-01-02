@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/wasm/helpers"
 )
 
@@ -22,7 +23,7 @@ func Test_evaluatePanicOutput_isStructuredError(t *testing.T) {
 	assert.Equal(t, uint32(len(evaluatePanicBuffer)), outputLen)
 
 	var result map[string]any
-	assert.NoError(t, json.Unmarshal(evaluatePanicBuffer, &result))
+	require.NoError(t, json.Unmarshal(evaluatePanicBuffer, &result))
 	assert.Equal(t, "GENERAL", result["errorCode"])
 	assert.Contains(t, result["errorDetails"], "recovered from panic during evaluation")
 
@@ -41,7 +42,7 @@ func Test_safeEvaluation_recovers_from_panic(t *testing.T) {
 	got := safeEvaluation((*uint32)(nil), 0)
 
 	var result map[string]any
-	assert.NoError(t, json.Unmarshal([]byte(got), &result))
+	require.NoError(t, json.Unmarshal([]byte(got), &result))
 	assert.Equal(t, "GENERAL", result["errorCode"])
 	assert.Contains(t, result["errorDetails"], "boom during evaluation")
 }

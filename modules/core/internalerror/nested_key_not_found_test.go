@@ -3,7 +3,7 @@ package internalerror
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNestedKeyNotFoundError_Error(t *testing.T) {
@@ -41,7 +41,7 @@ func TestNestedKeyNotFoundError_Error(t *testing.T) {
 			e := &NestedKeyNotFoundError{
 				Key: tt.fields.Key,
 			}
-			assert.EqualError(t, e, tt.want)
+			require.EqualError(t, e, tt.want)
 		})
 	}
 }

@@ -92,14 +92,14 @@ func TestGetCompiledQuery_OnlyEvaluationStores(t *testing.T) {
 	query := "{\n  \"==\": [{\"var\": \"key\"}, \"abc\"]\n}"
 	r := Rule{Query: &query, VariationResult: testconvert.String("A")}
 
-	assert.NoError(t, r.isQueryValid(false))
+	require.NoError(t, r.isQueryValid(false))
 	assert.Equal(t, JSONLogicQueryFormat, r.GetQueryFormat())
 	assert.Equal(t, `{"==": [{"var": "key"}, "abc"]}`, r.GetTrimmedQuery())
 	assert.Zero(t, compiledQueryCacheLen(), "validation must not store queries")
 
 	ctx := ffcontext.NewEvaluationContext("abc")
 	_, err := r.Evaluate("abc", ctx, "flag", false)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, 1, compiledQueryCacheLen(), "a multi-line query is stored once")
 }
 
@@ -146,9 +146,9 @@ func TestAsJSONData(t *testing.T) {
 				return
 			}
 			raw, err := json.Marshal(tt.value)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			var want any
-			assert.NoError(t, json.Unmarshal(raw, &want))
+			require.NoError(t, json.Unmarshal(raw, &want))
 			assert.Equal(t, want, got)
 		})
 	}

@@ -22,15 +22,15 @@ func compareJSONWithTimestampHandling(t *testing.T, expectedFilePath string, act
 	t.Helper()
 
 	expected, err := os.ReadFile(expectedFilePath)
-	assert.NoError(t, err, "Failed to read expected JSON file")
+	require.NoError(t, err, "Failed to read expected JSON file")
 
 	var expectedFlags map[string]any
 	err = json.Unmarshal(expected, &expectedFlags)
-	assert.NoError(t, err, "Failed to unmarshal expected JSON")
+	require.NoError(t, err, "Failed to unmarshal expected JSON")
 
 	var actualFlags map[string]any
 	err = json.Unmarshal(actualJSON, &actualFlags)
-	assert.NoError(t, err, "Failed to unmarshal actual JSON")
+	require.NoError(t, err, "Failed to unmarshal actual JSON")
 
 	// Handle cases where there might not be a "flags" field (e.g., offline, module_not_init)
 	expectedFlagData, hasExpectedFlags := expectedFlags["flags"].(map[string]any)
@@ -65,7 +65,7 @@ func compareJSONWithTimestampHandling(t *testing.T, expectedFilePath string, act
 
 	// Now compare the full JSON structures
 	expectedJSON, err := json.Marshal(expectedFlags)
-	assert.NoError(t, err, "Failed to marshal normalized expected JSON")
+	require.NoError(t, err, "Failed to marshal normalized expected JSON")
 	assert.JSONEq(t, string(expectedJSON), string(actualJSON), "JSON structures should match after timestamp normalization")
 }
 
@@ -126,7 +126,7 @@ func TestAllFlagsState(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 			} else {
 				// we close directly so we can test with module not init
@@ -140,12 +140,12 @@ func TestAllFlagsState(t *testing.T) {
 
 			// Compare JSON output with proper timestamp handling
 			marshaled, err := allFlagsState.MarshalJSON()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			compareJSONWithTimestampHandling(t, tt.jsonOutput, marshaled)
 
 			// no data exported
 			files, _ := os.ReadDir(exportDir)
-			assert.Equal(t, 0, len(files))
+			assert.Empty(t, files)
 		})
 	}
 }
@@ -230,7 +230,7 @@ func TestGetFlagStates(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 			} else {
 				// we close directly so we can test with module not init
@@ -246,12 +246,12 @@ func TestGetFlagStates(t *testing.T) {
 
 			// Compare JSON output with proper timestamp handling
 			marshaled, err := allFlagsState.MarshalJSON()
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			compareJSONWithTimestampHandling(t, tt.jsonOutput, marshaled)
 
 			// no data exported
 			files, _ := os.ReadDir(exportDir)
-			assert.Equal(t, 0, len(files))
+			assert.Empty(t, files)
 		})
 	}
 }
@@ -303,7 +303,7 @@ func TestAllFlagsFromCache(t *testing.T) {
 			var err error
 			if tt.initModule {
 				goff, err = ffclient.New(tt.config)
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				defer goff.Close()
 
 				flags, err := goff.GetFlagDefinitions()
@@ -315,7 +315,7 @@ func TestAllFlagsFromCache(t *testing.T) {
 				goff.Close()
 
 				_, err := goff.GetFlagDefinitions()
-				assert.Error(t, err)
+				require.Error(t, err)
 			}
 		})
 	}
@@ -352,11 +352,11 @@ func TestOfflineClientFlagLookups(t *testing.T) {
 	t.Cleanup(client.Close)
 
 	all, err := client.GetAllFlagsForEvaluation()
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, all)
 
 	filtered, err := client.GetListOfFlagsForEvaluation([]string{"child"})
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, filtered)
 }
 

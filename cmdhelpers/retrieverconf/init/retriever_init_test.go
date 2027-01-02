@@ -480,9 +480,9 @@ func Test_InitRetriever_Redis(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := InitRetriever(tt.conf)
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.NotNil(t, got)
 				assert.IsType(t, &redisretriever.Retriever{}, got)
 				if tt.validateRetriever != nil {

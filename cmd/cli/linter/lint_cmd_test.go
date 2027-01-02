@@ -66,7 +66,7 @@ func TestCmdLint(t *testing.T) {
 
 			// If we expect an error string, check it separately
 			if tt.expectedErrString != "" {
-				assert.EqualError(t, err, tt.expectedErrString)
+				require.EqualError(t, err, tt.expectedErrString)
 			}
 		})
 	}

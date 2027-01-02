@@ -3,7 +3,7 @@ package proxynotifier_test
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/proxynotifier"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/service/stream"
 	"github.com/thomaspoignant/go-feature-flag/modules/core/flag"
@@ -44,7 +44,7 @@ func TestNotifierSSE_Notify(t *testing.T) {
 			defer sseService.Close()
 
 			n := proxynotifier.NewNotifierSSE(sseService, tt.flagsetName)
-			assert.NoError(t, n.Notify(tt.diff))
+			require.NoError(t, n.Notify(tt.diff))
 		})
 	}
 }

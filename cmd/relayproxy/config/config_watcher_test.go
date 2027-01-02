@@ -80,7 +80,7 @@ loglevel: debug`
 				assert.Equal(t, "debug", receivedConfig.LogLevel, "LogLevel should be updated")
 
 				err := cfg.StopConfigChangeWatcher()
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				return
 			}
 			mu.Unlock()
@@ -120,9 +120,9 @@ loglevel: info`)
 			err := cfg.StopConfigChangeWatcher()
 
 			if tt.wantErr {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 		})
 	}
@@ -177,7 +177,7 @@ loglevel: error`
 				assert.True(t, callback2Called, "Second callback should be called")
 
 				err := cfg.StopConfigChangeWatcher()
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				return
 			}
 			mu.Unlock()
