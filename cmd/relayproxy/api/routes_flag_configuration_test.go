@@ -2,16 +2,19 @@ package api_test
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
 	"github.com/thomaspoignant/go-feature-flag/cmdhelpers/retrieverconf"
 )
 
@@ -128,11 +131,7 @@ child:
 	oldETag := resp.Header.Get("ETag")
 	require.NotEmpty(t, oldETag)
 
-	// Replace the file in one step: a file read while it is written has no flags at all,
-	// and the response would be the same as the one expected after the deletion.
-	newFile := flagFile + ".new"
-	require.NoError(t, os.WriteFile(newFile, []byte(remainingFlags), 0o600))
-	require.NoError(t, os.Rename(newFile, flagFile))
+	replaceFile(t, flagFile, remainingFlags)
 
 	deadline := time.Now().Add(10 * time.Second)
 	resp, body = pollChildWithParents(t, baseURL, oldETag)
@@ -153,4 +152,210 @@ child:
 	status, all := postJSON(t, baseURL+"/v1/flag/configuration", `{}`)
 	require.Equal(t, http.StatusOK, status, string(all))
 	assert.ElementsMatch(t, []string{"parent", "standalone"}, flagKeys(string(all)))
+}
+
+// Test_FlagConfigurationEndpoint_RestartWithoutSource follows a provider that already has a configuration while
+// the relay proxy restarts without its source, recovers, loses the source again and finally loads an empty file.
+func Test_FlagConfigurationEndpoint_RestartWithoutSource(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		body  string
+	}{
+		{name: "all the flags", body: `{}`},
+		{name: "listed flags and their parents", query: "?includeParents=true", body: `{"flags": ["child"]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := startDependsOnServer(t) + "/v1/flag/configuration" + tt.query
+			resp, loaded := pollConfiguration(t, before, tt.body, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, loaded)
+			etag := resp.Header.Get("ETag")
+			require.NotEmpty(t, etag)
+
+			flagFile := filepath.Join(t.TempDir(), "flags.yaml")
+			conf := testConfig(t)
+			conf.Retrievers = &[]retrieverconf.RetrieverConf{{Kind: "file", Path: flagFile}}
+			conf.StartWithRetrieverError = true
+			conf.PollingInterval = 1000
+			baseURL, manager := startTestServerWithManager(t, conf)
+			url := baseURL + "/v1/flag/configuration" + tt.query
+
+			// Nothing was ever loaded: neither the version of the provider nor the one of an empty configuration
+			// can be confirmed, and there is no validator to store.
+			const emptyETag = `"13-8b9016fe9a531fec392aa5f3724ccd9f1c33851f"`
+			for _, known := range []string{"", etag, emptyETag} {
+				resp, body := pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {known}})
+				assertNotLoaded(t, resp, body)
+			}
+
+			// The polling loads the flags once the source is back, and the provider is up to date.
+			replaceFile(t, flagFile, dependsOnFlags)
+			deadline := time.Now().Add(10 * time.Second)
+			resp, body := pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {etag}})
+			for resp.StatusCode == http.StatusServiceUnavailable && time.Now().Before(deadline) {
+				time.Sleep(50 * time.Millisecond)
+				resp, body = pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {etag}})
+			}
+			assert.Equal(t, http.StatusNotModified, resp.StatusCode, body)
+			resp, body = pollConfiguration(t, url, tt.body, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			assert.Equal(t, loaded, body)
+			assert.Equal(t, etag, resp.Header.Get("ETag"))
+
+			// A failure after the first load does not change anything.
+			flagset, err := manager.FlagSet("")
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(flagFile))
+			require.False(t, flagset.ForceRefresh())
+			resp, body = pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {etag}})
+			assert.Equal(t, http.StatusNotModified, resp.StatusCode)
+			assert.Empty(t, body)
+			resp, body = pollConfiguration(t, url, tt.body, nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, loaded, body)
+
+			// A source that is really empty replaces the configuration of the provider.
+			replaceFile(t, flagFile, `{}`)
+			require.True(t, flagset.ForceRefresh())
+			resp, body = pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {etag}})
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			assert.JSONEq(t, `{"flags": {}}`, body)
+			assert.Equal(t, emptyETag, resp.Header.Get("ETag"))
+			resp, body = pollConfiguration(t, url, tt.body, http.Header{"If-None-Match": {emptyETag}})
+			assert.Equal(t, http.StatusNotModified, resp.StatusCode)
+			assert.Empty(t, body)
+		})
+	}
+}
+
+// Test_FlagConfigurationEndpoint_NotLoadedFlagSet checks that a flag set without configuration does not change
+// the responses of the others, and that the request is still validated first.
+func Test_FlagConfigurationEndpoint_NotLoadedFlagSet(t *testing.T) {
+	flagFile := filepath.Join(t.TempDir(), "flags.yaml")
+	replaceFile(t, flagFile, dependsOnFlags)
+	flagSet := func(name, path string) config.FlagSet {
+		return config.FlagSet{
+			Name:    name,
+			APIKeys: []string{name + "-key"},
+			CommonFlagSet: config.CommonFlagSet{
+				Retriever:               &retrieverconf.RetrieverConf{Kind: "file", Path: path},
+				StartWithRetrieverError: true,
+			},
+		}
+	}
+	conf := testConfig(t)
+	conf.Retrievers = nil
+	conf.FlagSets = []config.FlagSet{flagSet("loaded", flagFile), flagSet("missing", flagFile+".missing")}
+	conf.ForceReloadAPIKeys()
+	baseURL := startTestServer(t, conf)
+
+	tests := []struct {
+		name   string
+		apiKey string
+		query  string
+		body   string
+		want   int
+	}{
+		{name: "loaded flag set", apiKey: "loaded-key", body: `{}`, want: http.StatusOK},
+		{name: "missing flag set", apiKey: "missing-key", body: `{}`, want: http.StatusServiceUnavailable},
+		{name: "unknown API key", apiKey: "unknown-key", body: `{}`, want: http.StatusUnauthorized},
+		{name: "invalid body", apiKey: "missing-key", body: `{"flags": "child"}`, want: http.StatusBadRequest},
+		{
+			name: "invalid parameter", apiKey: "missing-key", query: "?includeParents=abc",
+			body: `{}`, want: http.StatusBadRequest,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, body := pollConfiguration(t, baseURL+"/v1/flag/configuration"+tt.query, tt.body,
+				http.Header{"X-Api-Key": {tt.apiKey}})
+			assert.Equal(t, tt.want, resp.StatusCode, body)
+			if tt.want == http.StatusServiceUnavailable {
+				assertNotLoaded(t, resp, body)
+			}
+		})
+	}
+}
+
+// Test_FlagConfigurationEndpoint_PersistedFile checks that the persisted configuration is served when the source
+// is missing, even if it has no flags, and that an unusable file is not an empty configuration.
+func Test_FlagConfigurationEndpoint_PersistedFile(t *testing.T) {
+	tests := []struct {
+		name string
+		// persisted is the content of the file, which does not exist if empty.
+		persisted string
+		wantFlags []string
+	}{
+		{
+			name:      "persisted flags",
+			persisted: dependsOnFlags,
+			wantFlags: []string{"parent", "child", "orphan", "standalone"},
+		},
+		{name: "persisted empty configuration", persisted: `{}`, wantFlags: []string{}},
+		{name: "no persisted file"},
+		{name: "unreadable persisted file", persisted: `{`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			persistedFile := filepath.Join(dir, "persisted.yaml")
+			if tt.persisted != "" {
+				require.NoError(t, os.WriteFile(persistedFile, []byte(tt.persisted), 0o600))
+			}
+			conf := testConfig(t)
+			conf.Retrievers = &[]retrieverconf.RetrieverConf{{Kind: "file", Path: filepath.Join(dir, "missing.yaml")}}
+			conf.StartWithRetrieverError = true
+			conf.CommonFlagSet.PersistentFlagConfigurationFile = persistedFile
+
+			resp, body := pollConfiguration(t, startTestServer(t, conf)+"/v1/flag/configuration", `{}`, nil)
+			if tt.wantFlags == nil {
+				assertNotLoaded(t, resp, body)
+				return
+			}
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			assert.NotEmpty(t, resp.Header.Get("ETag"))
+			var res struct {
+				Flags map[string]any `json:"flags"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(body), &res))
+			require.NotNil(t, res.Flags)
+			assert.ElementsMatch(t, tt.wantFlags, slices.Collect(maps.Keys(res.Flags)))
+		})
+	}
+}
+
+// pollConfiguration sends the body with the headers and returns the response with its body.
+func pollConfiguration(t *testing.T, url, body string, headers http.Header) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	require.NoError(t, err)
+	maps.Copy(req.Header, headers)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	content, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, string(content)
+}
+
+// assertNotLoaded checks the response of a flag set that never loaded a configuration: an error without anything
+// that a provider could store.
+func assertNotLoaded(t *testing.T, resp *http.Response, body string) {
+	t.Helper()
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, body)
+	assert.Empty(t, resp.Header.Get("ETag"))
+	assert.Empty(t, resp.Header.Get("Last-Modified"))
+	var res map[string]any
+	require.NoError(t, json.Unmarshal([]byte(body), &res))
+	assert.Equal(t, "RETRIEVING_FLAGS_ERROR", res["errorCode"])
+	assert.ElementsMatch(t, []string{"errorCode", "errorDetails"}, slices.Collect(maps.Keys(res)))
+}
+
+// replaceFile writes the file in one step: a file read while it is written has no flags at all.
+func replaceFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path+".new", []byte(content), 0o600))
+	require.NoError(t, os.Rename(path+".new", path))
 }

@@ -5,13 +5,18 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	ffclient "github.com/thomaspoignant/go-feature-flag"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/config"
 	controller "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/handler/goff"
 	"github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/metric"
@@ -59,6 +64,75 @@ func TestFlagConfigurationAPICtrl_Handler_RetrievingFlagsError(t *testing.T) {
 			assert.Equal(t, controller.FlagConfigErrorRetrievingFlags, res["errorCode"])
 			assert.NotContains(t, res, "flags")
 		})
+	}
+}
+
+// startWithoutSource starts a flag set whose flag file does not exist, and returns the flag set, the path of the
+// file and a function that calls the endpoint.
+func startWithoutSource(t *testing.T) (*ffclient.GoFeatureFlag, string, func() *httptest.ResponseRecorder) {
+	t.Helper()
+	flagFile := filepath.Join(t.TempDir(), "flags.yaml")
+	conf := config.Config{
+		CommonFlagSet: config.CommonFlagSet{
+			Retriever:               &retrieverconf.RetrieverConf{Kind: retrieverconf.FileRetriever, Path: flagFile},
+			StartWithRetrieverError: true,
+		},
+	}
+	flagsetManager, err := service.NewFlagsetManager(&conf, zap.NewNop(), nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(flagsetManager.Close)
+	ctrl := controller.NewAPIFlagConfiguration(flagsetManager, metric.Metrics{})
+	return flagsetManager.Default(), flagFile, func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/flag/configuration", strings.NewReader(`{}`))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		assert.NoError(t, ctrl.Handler(echo.New().NewContext(req, rec)))
+		return rec
+	}
+}
+
+// TestFlagConfigurationAPICtrl_Handler_FirstLoad checks that the flag set gives an error until its first
+// successful load, even if this load has no flags.
+func TestFlagConfigurationAPICtrl_Handler_FirstLoad(t *testing.T) {
+	flagset, flagFile, call := startWithoutSource(t)
+
+	rec := call()
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Empty(t, rec.Header().Get(echo.HeaderLastModified))
+	var res map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+	assert.Equal(t, controller.FlagConfigErrorRetrievingFlags, res["errorCode"])
+	assert.NotContains(t, res, "flags")
+
+	require.NoError(t, os.WriteFile(flagFile, []byte(`{}`), 0o600))
+	require.True(t, flagset.ForceRefresh())
+	rec = call()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"flags": {}}`, rec.Body.String())
+}
+
+// TestFlagConfigurationAPICtrl_Handler_ConcurrentFirstLoad checks that the first successful response has the flags
+// when the requests run at the same time as the first load. It fails if the flags are read before the refresh date.
+func TestFlagConfigurationAPICtrl_Handler_ConcurrentFirstLoad(t *testing.T) {
+	flags, err := os.ReadFile("../../../../testdata/flag-config-parent-flag.yaml")
+	require.NoError(t, err)
+	deadline := time.Now().Add(30 * time.Second)
+	for range 50 {
+		flagset, flagFile, call := startWithoutSource(t)
+		require.NoError(t, os.WriteFile(flagFile, flags, 0o600))
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				rec := call()
+				for rec.Code == http.StatusServiceUnavailable && time.Now().Before(deadline) {
+					rec = call()
+				}
+				assert.Equal(t, http.StatusOK, rec.Code)
+				assert.Contains(t, rec.Body.String(), `"child"`)
+			})
+		}
+		assert.True(t, flagset.ForceRefresh())
+		wg.Wait()
 	}
 }
 
