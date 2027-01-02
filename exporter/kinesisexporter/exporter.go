@@ -136,7 +136,7 @@ func (e *Exporter) initializeProducer(ctx context.Context) error {
 		if e.AwsConfig == nil {
 			cfg, err := config.LoadDefaultConfig(ctx)
 			if err != nil {
-				initErr = fmt.Errorf("impossible to init Kinesis exporter: %v", err)
+				initErr = fmt.Errorf("impossible to init Kinesis exporter: %w", err)
 				return
 			}
 			e.AwsConfig = &cfg

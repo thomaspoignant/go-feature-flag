@@ -2,6 +2,8 @@ package ffclient_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/thomaspoignant/go-feature-flag/notifier"
 	"github.com/thomaspoignant/go-feature-flag/retriever"
 	"github.com/thomaspoignant/go-feature-flag/retriever/fileretriever"
+	"github.com/thomaspoignant/go-feature-flag/testutils"
 	"github.com/thomaspoignant/go-feature-flag/testutils/mock"
 	"github.com/thomaspoignant/go-feature-flag/testutils/mock/mockretriever"
 	"gopkg.in/yaml.v3"
@@ -28,6 +31,38 @@ func TestStartWithoutRetriever(t *testing.T) {
 		LeveledLogger:   slog.Default(),
 	})
 	require.Error(t, err)
+}
+
+type failingRetriever struct{ err error }
+
+func (r failingRetriever) Retrieve(_ context.Context) ([]byte, error) { return nil, r.err }
+
+func TestNew_ReturnsTheOriginalError(t *testing.T) {
+	errRetriever := errors.New("retriever error")
+	tests := []struct {
+		name           string
+		persistentFile string
+	}{
+		{name: "retriever error"},
+		{
+			name:           "retriever error and invalid persistent file",
+			persistentFile: testutils.CopyContentToNewTempFile(t, "not a flag configuration").Name(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ffclient.New(ffclient.Config{
+				Retriever:                       failingRetriever{err: errRetriever},
+				PersistentFlagConfigurationFile: tt.persistentFile,
+				LeveledLogger:                   slog.New(slog.DiscardHandler),
+			})
+			require.ErrorIs(t, err, errRetriever)
+			if tt.persistentFile != "" {
+				var yamlErr *yaml.TypeError
+				require.ErrorAs(t, err, &yamlErr)
+			}
+		})
+	}
 }
 
 func TestMultipleRetrievers(t *testing.T) {

@@ -2,6 +2,7 @@ package exporter_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sync"
@@ -169,17 +170,16 @@ func Test_MultipleConsumersMultipleGORoutines(t *testing.T) {
 	var countersMu sync.Mutex
 	consumeFunc := func(eventStore exporter.EventStore[testutils.ExportableMockEvent], consumerName string, eventCounters *map[string]int) {
 		defer wg.Done()
-		err := eventStore.ProcessPendingEvents(consumerName,
+		firstErr := eventStore.ProcessPendingEvents(consumerName,
 			func(ctx context.Context, events []testutils.ExportableMockEvent) error {
 				assert.NotEmpty(t, events)
 				return nil
 			})
-		require.NoError(t, err)
 		time.Sleep(
 			50 * time.Millisecond,
 		) // we wait to be sure that the producer has produce new events
 
-		err = eventStore.ProcessPendingEvents(consumerName,
+		secondErr := eventStore.ProcessPendingEvents(consumerName,
 			func(ctx context.Context, events []testutils.ExportableMockEvent) error {
 				if eventCounters != nil {
 					countersMu.Lock()
@@ -188,7 +188,7 @@ func Test_MultipleConsumersMultipleGORoutines(t *testing.T) {
 				}
 				return nil
 			})
-		require.NoError(t, err)
+		assert.NoError(t, errors.Join(firstErr, secondErr))
 	}
 
 	wg.Add(2)
