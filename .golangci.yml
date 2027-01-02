@@ -25,7 +25,7 @@ linters:
     #    - errcheck
     #    - errchkjson
     - errname
-    #    - errorlint
+    - errorlint
     #    - exhaustive
     - exhaustruct_v5
     - exptostd

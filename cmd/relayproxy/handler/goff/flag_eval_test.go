@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -184,7 +185,7 @@ func Test_flag_eval_Handler(t *testing.T) {
 
 			if tt.want.handlerErr {
 				require.Error(t, handlerErr, "handler should return an error")
-				he, ok := handlerErr.(*echo.HTTPError)
+				he, ok := errors.AsType[*echo.HTTPError](handlerErr)
 				if ok {
 					assert.Equal(t, tt.want.errorCode, he.Code)
 					assert.Equal(t, tt.want.errorMsg, he.Message)

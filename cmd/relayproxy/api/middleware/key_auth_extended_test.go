@@ -122,9 +122,9 @@ func TestKeyAuthExtended(t *testing.T) {
 
 			if tt.expectedError {
 				require.Error(t, err)
-				if httpErr, ok := err.(*echo.HTTPError); ok {
-					assert.Equal(t, tt.expectedStatus, httpErr.Code)
-				}
+				var httpErr *echo.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, tt.expectedStatus, httpErr.Code)
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, tt.expectedStatus, rec.Code)
@@ -183,8 +183,8 @@ func TestKeyAuthExtended_SetDefaults(t *testing.T) {
 		// Request without a key falls through to Echo's KeyAuth, which returns 401.
 		err := handler(c)
 		require.Error(t, err)
-		httpErr, ok := err.(*echo.HTTPError)
-		require.True(t, ok)
+		var httpErr *echo.HTTPError
+		require.ErrorAs(t, err, &httpErr)
 		assert.Equal(t, http.StatusUnauthorized, httpErr.Code)
 	})
 
@@ -209,8 +209,8 @@ func TestKeyAuthExtended_SetDefaults(t *testing.T) {
 		// Default skipper should not skip, so request without key should fail
 		err := handler(c)
 		require.Error(t, err)
-		httpErr, ok := err.(*echo.HTTPError)
-		require.True(t, ok)
+		var httpErr *echo.HTTPError
+		require.ErrorAs(t, err, &httpErr)
 		assert.Equal(t, http.StatusUnauthorized, httpErr.Code)
 	})
 
@@ -423,8 +423,8 @@ func TestKeyAuthExtended_ValidatorError(t *testing.T) {
 
 		err := handler(c)
 		require.Error(t, err)
-		httpErr, ok := err.(*echo.HTTPError)
-		require.True(t, ok)
+		var httpErr *echo.HTTPError
+		require.ErrorAs(t, err, &httpErr)
 		assert.Equal(t, http.StatusUnauthorized, httpErr.Code)
 	})
 }

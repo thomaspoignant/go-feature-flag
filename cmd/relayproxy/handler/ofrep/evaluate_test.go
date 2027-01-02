@@ -2,6 +2,7 @@ package ofrep_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -156,7 +157,7 @@ func Test_Bulk_Evaluation(t *testing.T) {
 
 			if tt.want.handlerErr {
 				require.Error(t, handlerErr, "handler should return an error")
-				he, ok := handlerErr.(*echo.HTTPError)
+				he, ok := errors.AsType[*echo.HTTPError](handlerErr)
 				if ok {
 					assert.Equal(t, tt.want.errorCode, he.Code)
 					assert.Equal(t, tt.want.errorMsg, he.Message)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	api "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -157,17 +158,12 @@ func Test_kubernetesRetriever_Retrieve(t *testing.T) {
 				s.client = fake.NewSimpleClientset()
 			}
 			got, err := s.Retrieve(tt.fields.context)
-			assert.Equal(t, tt.wantErr, err, "retrieve() error = %v, wantErr %v", err, tt.wantErr)
-			if err == nil {
-				assert.Equal(
-					t,
-					tt.want,
-					got,
-					"retrieve() got = %v, want %v",
-					string(got),
-					string(tt.want),
-				)
+			if tt.wantErr != nil {
+				require.EqualError(t, err, tt.wantErr.Error())
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

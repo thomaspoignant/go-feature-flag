@@ -230,10 +230,9 @@ func TestFlagConfigurationAPICtrl_Handler_FlagsetMode(t *testing.T) {
 
 			if tt.want.statusCode == http.StatusBadRequest && tt.apiKey == "invalid-api-key" {
 				require.Error(t, err, "handler should return an error for invalid API key")
-				he, ok := err.(*echo.HTTPError)
-				if ok {
-					assert.Equal(t, tt.want.statusCode, he.Code)
-				}
+				var he *echo.HTTPError
+				require.ErrorAs(t, err, &he)
+				assert.Equal(t, tt.want.statusCode, he.Code)
 				return
 			}
 

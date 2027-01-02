@@ -171,8 +171,8 @@ func TestManifestCtrl_GetManifest_FlagsetMode(t *testing.T) {
 
 			if tt.want.handlerErr {
 				require.Error(t, handlerErr, "handler should return an error")
-				he, ok := handlerErr.(*echo.HTTPError)
-				assert.True(t, ok, "handler error should be an echo.HTTPError")
+				var he *echo.HTTPError
+				require.ErrorAs(t, handlerErr, &he, "handler error should be an echo.HTTPError")
 				assert.Equal(t, tt.want.errorCode, he.Code)
 				assert.Contains(t, he.Message, tt.want.errorMsgContains)
 				return
@@ -205,8 +205,8 @@ func TestManifestCtrl_GetManifest_NilFlagsetManager(t *testing.T) {
 	handlerErr := ctrl.GetManifest(c)
 
 	require.Error(t, handlerErr, "handler should return an error when flagset manager is nil")
-	he, ok := handlerErr.(*echo.HTTPError)
-	assert.True(t, ok, "handler error should be an echo.HTTPError")
+	var he *echo.HTTPError
+	require.ErrorAs(t, handlerErr, &he, "handler error should be an echo.HTTPError")
 	assert.Equal(t, http.StatusInternalServerError, he.Code)
 	assert.Equal(t, "flagset manager is not initialized", he.Message)
 }

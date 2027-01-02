@@ -233,8 +233,8 @@ func (m *Manager) handleFirstRetrieverError(ctx context.Context, err error) erro
 		errPersist := m.retrievePersistentLocalDisk(ctx)
 		if errPersist != nil {
 			if !m.config.StartWithRetrieverError {
-				return fmt.Errorf("impossible to use the persistent flag configuration file: %v "+
-					"[original error: %v]", errPersist, err)
+				return fmt.Errorf("impossible to use the persistent flag configuration file: %w "+
+					"[original error: %w]", errPersist, err)
 			}
 			// We accept to start with a retriever error, we will serve only default value
 			m.logger.Error("Impossible to use the persistent flag configuration file, starting without flags",
@@ -242,7 +242,7 @@ func (m *Manager) handleFirstRetrieverError(ctx context.Context, err error) erro
 		}
 	case !m.config.StartWithRetrieverError:
 		return fmt.Errorf(
-			"impossible to retrieve the flags, please check your configuration: %v",
+			"impossible to retrieve the flags, please check your configuration: %w",
 			err,
 		)
 	default:

@@ -2,6 +2,8 @@ package ffclient_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -28,6 +30,35 @@ func TestStartWithoutRetriever(t *testing.T) {
 		LeveledLogger:   slog.Default(),
 	})
 	require.Error(t, err)
+}
+
+type failingRetriever struct{ err error }
+
+func (r failingRetriever) Retrieve(_ context.Context) ([]byte, error) { return nil, r.err }
+
+func TestNew_ReturnsTheOriginalError(t *testing.T) {
+	errRetriever := errors.New("retriever error")
+	tests := []struct {
+		name           string
+		persistentFile string
+	}{
+		{name: "retriever error"},
+		{name: "retriever error and unreadable persistent file", persistentFile: t.TempDir()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ffclient.New(ffclient.Config{
+				Retriever:                       failingRetriever{err: errRetriever},
+				PersistentFlagConfigurationFile: tt.persistentFile,
+				LeveledLogger:                   slog.New(slog.DiscardHandler),
+			})
+			require.ErrorIs(t, err, errRetriever)
+			if tt.persistentFile != "" {
+				var pathErr *os.PathError
+				require.ErrorAs(t, err, &pathErr)
+			}
+		})
+	}
 }
 
 func TestMultipleRetrievers(t *testing.T) {
