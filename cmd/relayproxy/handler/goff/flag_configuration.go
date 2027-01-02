@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"time"
 
 	"github.com/labstack/echo/v5"
 	ffclient "github.com/thomaspoignant/go-feature-flag"
@@ -124,7 +123,7 @@ func (h *FlagConfigurationAPICtrl) Handler(c *echo.Context) error {
 	}
 
 	span.SetAttributes(attribute.Int("flagConfiguration.configurationSize", len(flags)))
-	c.Response().Header().Set(echo.HeaderLastModified, refreshDate.Format(time.RFC1123))
+	c.Response().Header().Set(echo.HeaderLastModified, refreshDate.UTC().Format(http.TimeFormat))
 	return c.JSON(
 		http.StatusOK,
 		FlagConfigurationResponse{

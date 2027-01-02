@@ -92,7 +92,7 @@ func startWithoutSource(t *testing.T) (*ffclient.GoFeatureFlag, string, func() *
 }
 
 // TestFlagConfigurationAPICtrl_Handler_FirstLoad checks that the flag set gives an error until its first
-// successful load, even if this load has no flags.
+// successful load, and then the date of this load in GMT.
 func TestFlagConfigurationAPICtrl_Handler_FirstLoad(t *testing.T) {
 	flagset, flagFile, call := startWithoutSource(t)
 
@@ -109,6 +109,14 @@ func TestFlagConfigurationAPICtrl_Handler_FirstLoad(t *testing.T) {
 	rec = call()
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"flags": {}}`, rec.Body.String())
+
+	refreshDate := flagset.GetCacheRefreshDate()
+	_, offset := refreshDate.Zone()
+	require.NotZero(t, offset, "the refresh date must not be in UTC for this test")
+	lastModified := rec.Header().Get(echo.HeaderLastModified)
+	got, err := time.Parse(http.TimeFormat, lastModified) // only accepts the GMT suffix
+	require.NoError(t, err)
+	assert.True(t, got.Equal(refreshDate.Truncate(time.Second)), "%s is not %s", lastModified, refreshDate)
 }
 
 // TestFlagConfigurationAPICtrl_Handler_ConcurrentFirstLoad checks that the first successful response has the flags
