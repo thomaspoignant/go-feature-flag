@@ -204,6 +204,11 @@ The response can then contain parents that are not in your list, here `new-check
 Use them only as parents: evaluating one of them directly must yield `FLAG_NOT_FOUND`. The
 parameter requires the relay proxy `v1.62.0` or later. Older versions ignore it.
 
+When no flag matches, for example because the last listed flag was deleted, the response is a `200`
+with an empty object: `"flags": {}`. This is a valid configuration, so replace the one you have.
+A missing or `null` `flags` is still a failed refresh (`GOFF-IP-009`). Relay proxies older than
+`v1.62.0` omit the field in this case.
+
 Errors come in two shapes, and a `400` can have either of them:
 
 | Status | Body                                                              | Cause                                                             |
@@ -448,7 +453,9 @@ Cover at minimum, in both modes:
 
 - the four-case matrix per type — valid, disabled, wrong type, not found
 - a `304` **with no `ETag` header** — the flag map must survive
-- a `200` with an empty or null flag map — configuration must survive and the ETag must not advance
+- a `200` whose `flags` is missing or `null` — configuration must survive and the ETag must not advance
+- a `200` with `"flags": {}` — configuration must be replaced, so that deleted flags disappear, and
+  the ETag must advance
 - an engine trap — the instance must be replaced, not reused
 - a flag with `trackEvents: false` — no feature event
 - a flag absent from configuration — still trackable
