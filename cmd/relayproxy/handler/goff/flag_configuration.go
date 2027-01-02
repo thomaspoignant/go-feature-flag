@@ -40,8 +40,11 @@ const (
 	FlagConfigErrorRetrievingFlags FlagConfigurationError = "RETRIEVING_FLAGS_ERROR"
 )
 
+// FlagConfigurationResponse is the body of the successful responses and of the errors.
+// Flags uses omitzero and not omitempty: a successful response without any flag must contain "flags": {},
+// because the providers reject a missing or null field, and the errors must not contain the field (nil map).
 type FlagConfigurationResponse struct {
-	Flags                       map[string]flag.Flag `json:"flags,omitempty"`
+	Flags                       map[string]flag.Flag `json:"flags,omitzero"`
 	EvaluationContextEnrichment map[string]any       `json:"evaluationContextEnrichment,omitempty"`
 	ErrorCode                   string               `json:"errorCode,omitempty"`
 	ErrorDetails                string               `json:"errorDetails,omitempty"`

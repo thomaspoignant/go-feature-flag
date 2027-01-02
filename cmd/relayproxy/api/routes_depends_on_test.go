@@ -388,26 +388,13 @@ func Test_DependsOn_FlagConfigurationEndpoint(t *testing.T) {
 // receives the changes of its parent.
 func Test_DependsOn_FlagConfigurationEndpoint_ETag(t *testing.T) {
 	baseURL, flagFile := startServerWithFlags(t, dependsOnFlags)
-	poll := func(etag string) (*http.Response, string) {
-		req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/flag/configuration?includeParents=true",
-			strings.NewReader(`{"flags": ["child"]}`))
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-None-Match", etag)
-		resp, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return resp, string(body)
-	}
 
-	resp, body := poll("")
+	resp, body := pollChildWithParents(t, baseURL, "")
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	etag := resp.Header.Get("ETag")
 	require.NotEmpty(t, etag)
 
-	resp, body = poll(etag)
+	resp, body = pollChildWithParents(t, baseURL, etag)
 	require.Equal(t, http.StatusNotModified, resp.StatusCode, body)
 
 	updated := strings.Replace(dependsOnFlags, `tier eq "beta"`, `tier eq "gold"`, 1)
@@ -417,7 +404,7 @@ func Test_DependsOn_FlagConfigurationEndpoint_ETag(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(body, "gold") && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
-		resp, body = poll(etag)
+		resp, body = pollChildWithParents(t, baseURL, etag)
 	}
 	require.Equal(t, http.StatusOK, resp.StatusCode, "the change of the parent was not detected")
 	assert.Contains(t, body, "gold")
@@ -442,6 +429,23 @@ func startServerWithFlags(t *testing.T, flags string) (baseURL, flagFile string)
 	conf.Retrievers = &[]retrieverconf.RetrieverConf{{Kind: "file", Path: flagFile}}
 	conf.PollingInterval = 1000
 	return startTestServer(t, conf), flagFile
+}
+
+// pollChildWithParents requests the configuration of the flag child and its parents like a provider
+// that already has the version etag, and returns the response with its body.
+func pollChildWithParents(t *testing.T, baseURL, etag string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/flag/configuration?includeParents=true",
+		strings.NewReader(`{"flags": ["child"]}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-None-Match", etag)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, string(body)
 }
 
 // postJSON sends the body and returns the status code and the body of the response.
